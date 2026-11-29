@@ -182,11 +182,11 @@ export const UsherTool: React.FC = () => {
   const attendancePercentage = Math.min(Math.round((totalCheckedInCount / (expectedAttendance || 1)) * 100), 100);
 
   return (
-    <main className="relative max-w-[1360px] w-[calc(100%-12px)] sm:w-[calc(100%-24px)] lg:w-[calc(100%-32px)] mx-auto my-1.5 sm:my-3 lg:my-4 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl lg:rounded-[36px] pt-4 sm:pt-6 pb-24 sm:pb-28 lg:pb-8 px-3 sm:px-6 lg:pl-[88px] lg:pr-8 shadow-lg lg:shadow-[0_20px_60px_rgba(60,50,140,0.12)] border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-all duration-200">
+    <main className="relative max-w-[1360px] w-[calc(100%-12px)] sm:w-[calc(100%-24px)] lg:w-[calc(100%-32px)] mx-auto my-1.5 sm:my-3 lg:my-4 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl lg:rounded-[36px] pt-4 sm:pt-6 pb-24 sm:pb-28 lg:pb-8 px-3 sm:px-6 lg:pl-[88px] lg:pr-8 shadow-lg lg:shadow-[0_20px_60px_rgba(60,50,140,0.12)] border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-colors duration-150">
       {/* Signature Purple Navigation Bar - Responsive Floating Dock on Mobile & Left Tab on Desktop */}
       <aside
         aria-label="Usher Station Navigation"
-        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] bg-[#6D5CF2]/95 dark:bg-[#5E4EE0]/95 backdrop-blur-xl rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-center justify-items-center sm:justify-center lg:justify-start gap-1 sm:gap-2 lg:gap-2.5 px-1.5 py-1.5 sm:px-4 sm:py-2 lg:py-5 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-5 shadow-[0_12px_36px_rgba(40,30,120,0.35)] lg:shadow-[0_12px_32px_rgba(40,30,120,0.25)] border border-white/20 lg:border-none transition-all duration-200 select-none touch-manipulation"
+        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] bg-[#6D5CF2]/95 dark:bg-[#5E4EE0]/95 backdrop-blur-md rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-center justify-items-center sm:justify-center lg:justify-start gap-1 sm:gap-2 lg:gap-2.5 px-1.5 py-1.5 sm:px-4 sm:py-2 lg:py-5 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-5 shadow-[0_12px_36px_rgba(40,30,120,0.35)] lg:shadow-[0_12px_32px_rgba(40,30,120,0.25)] border border-white/20 lg:border-none transition-colors duration-150 select-none touch-manipulation"
       >
         {/* 1. Roster */}
         <div className="relative group w-full min-w-0 flex justify-center">
@@ -198,16 +198,16 @@ export const UsherTool: React.FC = () => {
             }}
             aria-label="Door Roster"
             aria-current={filterMode === 'all' && !isVisitorSheetOpen ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-w-0 min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
+            className={`w-full max-w-[56px] min-w-0 min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
               filterMode === 'all' && !isVisitorSheetOpen
                 ? 'bg-white text-[#6D5CF2] shadow-[0_4px_12px_rgba(40,30,120,0.25)] font-bold'
                 : 'text-white/80 hover:text-white hover:bg-white/15'
             }`}
           >
             <Users className="w-4.5 h-4.5 sm:w-5 sm:h-5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight truncate max-w-full">Roster</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight whitespace-nowrap">Roster</span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50 animate-in fade-in slide-in-from-left-2 duration-150">
+          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50">
             <span>Roster</span>
           </span>
         </div>
@@ -225,16 +225,16 @@ export const UsherTool: React.FC = () => {
             }}
             aria-label="Camera Scanner"
             aria-current={isCameraActive ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
+            className={`w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
               isCameraActive
                 ? 'bg-white text-[#6D5CF2] shadow-[0_4px_12px_rgba(40,30,120,0.25)] font-bold'
                 : 'text-white/80 hover:text-white hover:bg-white/15'
             }`}
           >
             <Camera className="w-4.5 h-4.5 sm:w-5 sm:h-5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight">Camera</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight whitespace-nowrap">Camera</span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50 animate-in fade-in slide-in-from-left-2 duration-150">
+          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50">
             <span>{isCameraActive ? 'Stop Camera' : 'Camera Scanner'}</span>
           </span>
         </div>
@@ -245,16 +245,16 @@ export const UsherTool: React.FC = () => {
             onClick={() => setIsVisitorSheetOpen(true)}
             aria-label="Register Visitor"
             aria-current={isVisitorSheetOpen ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
+            className={`w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
               isVisitorSheetOpen
                 ? 'bg-white text-[#6D5CF2] shadow-[0_4px_12px_rgba(40,30,120,0.25)] font-bold'
                 : 'text-white/80 hover:text-white hover:bg-white/15'
             }`}
           >
             <UserPlus className="w-4.5 h-4.5 sm:w-5 sm:h-5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight">Visitor</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight whitespace-nowrap">Visitor</span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50 animate-in fade-in slide-in-from-left-2 duration-150">
+          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50">
             <span>Register Visitor</span>
           </span>
         </div>
@@ -267,7 +267,7 @@ export const UsherTool: React.FC = () => {
               showToast(count > 0 ? `Synced ${count} check-ins to cloud` : 'Offline queue already in sync');
             }}
             aria-label="Sync Offline Queue"
-            className="relative w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 text-white/80 hover:text-white hover:bg-white/15 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95"
+            className="relative w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 text-white/80 hover:text-white hover:bg-white/15 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95"
           >
             <RefreshCw className="w-4.5 h-4.5 sm:w-5 sm:h-5 shrink-0" />
             {pendingSyncCount > 0 && (
@@ -275,9 +275,9 @@ export const UsherTool: React.FC = () => {
                 {pendingSyncCount}
               </span>
             )}
-            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight">Sync</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight whitespace-nowrap">Sync</span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50 animate-in fade-in slide-in-from-left-2 duration-150">
+          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50">
             <span>Sync Queue</span>
             {pendingSyncCount > 0 && (
               <span className="px-1.5 py-0.2 bg-red-500 text-white text-[10px] rounded-full font-black">
@@ -293,16 +293,16 @@ export const UsherTool: React.FC = () => {
             onClick={() => setIsSettingsModalOpen(true)}
             aria-label="Station Settings"
             aria-current={isSettingsModalOpen ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-all duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
+            className={`w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
               isSettingsModalOpen
                 ? 'bg-white text-[#6D5CF2] shadow-[0_4px_12px_rgba(40,30,120,0.25)] font-bold'
                 : 'text-white/80 hover:text-white hover:bg-white/15'
             }`}
           >
             <Settings className="w-4.5 h-4.5 sm:w-5 sm:h-5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight">Settings</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight whitespace-nowrap">Settings</span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50 animate-in fade-in slide-in-from-left-2 duration-150">
+          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-slate-200 dark:border-white/10 text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50">
             <span>Station Settings</span>
           </span>
         </div>
@@ -343,27 +343,26 @@ export const UsherTool: React.FC = () => {
                 </p>
               ) : null;
             })()}
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <h1 className="text-base sm:text-lg font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                Door Steward & Check-in Station
+                Door Steward &amp; Check-in Station
               </h1>
-              <span className="hidden sm:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                Live Entrance Station
+              <span className="hidden sm:inline-block text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                · Entrance Station
               </span>
             </div>
           </div>
         </div>
 
         {/* Controls: Service Selector & Network Toggle */}
-        <div className="flex items-center gap-2.5 self-stretch sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto">
           {/* Service Selector */}
           {services.length > 0 ? (
             <select
               id="svc-select"
               value={activeServiceId}
               onChange={(e) => setActiveServiceId(e.target.value)}
-              className="flex-1 sm:flex-none bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] rounded-2xl px-3.5 py-2 text-xs font-bold outline-none focus:ring-2 focus:ring-[#6C5CE7]"
+              className="w-full sm:w-auto sm:max-w-[240px] min-h-[40px] bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] rounded-2xl px-3.5 py-2 text-xs font-bold outline-none focus:ring-2 focus:ring-[#6C5CE7]"
             >
               {services.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -372,7 +371,7 @@ export const UsherTool: React.FC = () => {
               ))}
             </select>
           ) : (
-            <div className="flex-1 sm:flex-none bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 rounded-2xl px-3.5 py-2 text-xs font-bold">
+            <div className="w-full sm:w-auto min-h-[40px] flex items-center bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200 rounded-2xl px-3.5 py-2 text-xs font-bold">
               No Service Scheduled
             </div>
           )}
@@ -382,7 +381,7 @@ export const UsherTool: React.FC = () => {
             <button
               type="button"
               onClick={() => setIsServiceQrModalOpen(true)}
-              className="px-3 py-2 rounded-2xl bg-[#EEEBFF] dark:bg-[#2A2A55] text-[#6C5CE7] dark:text-[#9D90FF] border border-[#6C5CE7]/25 text-xs font-bold flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[40px] px-3 py-2 rounded-2xl bg-[#EEEBFF] dark:bg-[#2A2A55] text-[#6C5CE7] dark:text-[#9D90FF] border border-[#6C5CE7]/25 text-xs font-bold flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer whitespace-nowrap shrink-0"
               title={`Show Check-In QR Poster for ${currentService.name}`}
             >
               <QrCode className="w-3.5 h-3.5" />
@@ -397,7 +396,7 @@ export const UsherTool: React.FC = () => {
               setIsUsherOnline(next);
               showToast(next ? 'Connection restored (Online Mode)' : 'Switched to Offline Mode');
             }}
-            className={`px-3 py-2 rounded-2xl text-xs font-bold border transition-all flex items-center gap-1.5 shadow-sm ${
+            className={`min-h-[40px] px-3 py-2 rounded-2xl text-xs font-bold border transition-colors duration-150 flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap shrink-0 ${
               isUsherOnline
                 ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
                 : 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300'

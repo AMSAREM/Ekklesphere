@@ -980,7 +980,7 @@ export const UserManagement: React.FC = () => {
           )}
 
           {/* Target Enrolled Member Picker */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-3">
             <div className="sm:col-span-2 lg:col-span-2">
               <label className="block text-[11px] font-bold text-[#666A86] dark:text-[#A9ACC8] mb-1">
                 Target Member / User

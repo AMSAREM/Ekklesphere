@@ -349,7 +349,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
     'block text-xs font-semibold text-[#1f3145] dark:text-[#D9DCF0] mb-1.5';
 
   return (
-    <main className="w-full min-h-screen flex items-center justify-center py-4 sm:py-8 px-3 sm:px-6 bg-[#f7f3ec] dark:bg-[#0D0D22] transition-colors">
+    <main className="w-full min-h-dvh overflow-x-clip flex items-center justify-center py-4 sm:py-8 px-3 sm:px-6 bg-[#f7f3ec] dark:bg-[#0D0D22]">
       <div className="w-full max-w-[1060px] bg-[#fffdf9] dark:bg-[#14142E] rounded-3xl border border-[#e3ddd2] dark:border-[#2A2A4F] shadow-[0_24px_64px_-24px_rgba(11,31,51,0.18)] dark:shadow-[0_24px_64px_-24px_rgba(0,0,0,0.65)] overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch">
         {/* Left Sanctuary Storytelling Panel */}
         <aside className="lg:col-span-5 relative min-h-[210px] sm:min-h-[240px] lg:min-h-[600px] bg-gradient-to-br from-[#0b1f33] via-[#132c47] to-[#1a2244] text-white flex flex-col justify-between p-6 sm:p-8 overflow-hidden">

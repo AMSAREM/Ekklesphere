@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
 import {
+  SettingsTabId,
   filterMembersForLeaderPicker,
   getMemberFullName,
   isAssignedLeaderName,
@@ -11,6 +12,7 @@ import {
 import { getCanonicalMemberId } from '../member/DigitalMemberCard';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { UserManagement } from '../UserManagement';
+import { ProximitySimulator } from '../simulator/ProximitySimulator';
 import { compressImageFile } from '../../utils/imageCompression';
 import { resolveDisplayImageUrl } from '../../utils/imageUrl';
 import {
@@ -92,6 +94,7 @@ import {
   Copy,
   Lock,
   Upload,
+  Radar,
 } from 'lucide-react';
 
 interface SystemSettingsPanelProps {
@@ -150,7 +153,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
     currentUser?.role === 'super_admin' ||
     currentUser?.role === 'creator';
 
-  const [activeTab, setActiveTab] = useState<'general' | 'groups' | 'proximity' | 'pastoral' | 'privacy' | 'gateways' | 'staff' | 'billing'>(
+  const [activeTab, setActiveTab] = useState<SettingsTabId>(
     requestedSettingsTab?.tab || 'general'
   );
 
@@ -1694,12 +1697,12 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   return (
-    <div className="space-y-4 sm:space-y-5 w-full min-w-0 animate-in fade-in duration-200">
+    <div className="space-y-4 sm:space-y-5 w-full min-w-0 ekkle-panel-enter">
       {/* Top Header Card */}
       <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl p-4 sm:p-6 border border-[#E9EBF5] dark:border-[#2D2D55] shadow-xs flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 min-w-0">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0" />
             <span className="text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8]">
               System & Campus Parameters
             </span>
@@ -1726,7 +1729,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           <button
             type="button"
             onClick={handleReset}
-            className={`min-h-[38px] px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
               confirmReset
                 ? 'bg-rose-600 text-white border-rose-600'
                 : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-slate-200 dark:hover:bg-white/10 text-[#666A86] dark:text-[#A9ACC8] border-[#E9EBF5] dark:border-[#2D2D55]'
@@ -1739,7 +1742,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             type="button"
             disabled={isSyncingSystemSettings}
             onClick={() => handleSave()}
-            className={`min-h-[38px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 ${
+            className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 ${
               hasChanges
                 ? 'bg-[#6D5CF2] hover:bg-[#5b4be0] text-white'
                 : 'bg-[#6D5CF2]/90 hover:bg-[#6D5CF2] text-white'
@@ -1753,7 +1756,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
               type="button"
               onClick={onClose}
               aria-label="Close Settings"
-              className="min-h-[38px] min-w-[38px] p-2 rounded-xl text-[#666A86] hover:text-[#1D1B3A] dark:text-[#A9ACC8] dark:hover:text-white bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-slate-200 dark:hover:bg-white/10 border border-[#E9EBF5] dark:border-[#2D2D55] transition-all flex items-center justify-center cursor-pointer"
+              className="min-h-[40px] min-w-[40px] p-2 rounded-xl text-[#666A86] hover:text-[#1D1B3A] dark:text-[#A9ACC8] dark:hover:text-white bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-slate-200 dark:hover:bg-white/10 border border-[#E9EBF5] dark:border-[#2D2D55] transition-colors duration-150 flex items-center justify-center cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -1772,7 +1775,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           role="tab"
           aria-selected={activeTab === 'general'}
           onClick={() => setActiveTab('general')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'general'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -1787,7 +1790,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           role="tab"
           aria-selected={activeTab === 'groups'}
           onClick={() => setActiveTab('groups')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'groups'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -1811,7 +1814,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           role="tab"
           aria-selected={activeTab === 'proximity'}
           onClick={() => setActiveTab('proximity')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'proximity'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -1824,9 +1827,24 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
         <button
           type="button"
           role="tab"
+          aria-selected={activeTab === 'radar'}
+          onClick={() => setActiveTab('radar')}
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
+            activeTab === 'radar'
+              ? 'bg-[#6D5CF2] text-white shadow-xs'
+              : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
+          }`}
+        >
+          <Radar className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Campus Radar</span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
           aria-selected={activeTab === 'pastoral'}
           onClick={() => setActiveTab('pastoral')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'pastoral'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -1841,7 +1859,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           role="tab"
           aria-selected={activeTab === 'privacy'}
           onClick={() => setActiveTab('privacy')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'privacy'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -1856,7 +1874,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           role="tab"
           aria-selected={activeTab === 'gateways'}
           onClick={() => setActiveTab('gateways')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'gateways'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -1871,7 +1889,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           role="tab"
           aria-selected={activeTab === 'staff'}
           onClick={() => setActiveTab('staff')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'staff'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -1886,7 +1904,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           role="tab"
           aria-selected={activeTab === 'billing'}
           onClick={() => setActiveTab('billing')}
-          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-all cursor-pointer ${
+          className={`min-h-[40px] min-w-0 flex items-center justify-start xl:justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-xs font-bold transition-colors duration-150 cursor-pointer ${
             activeTab === 'billing'
               ? 'bg-[#6D5CF2] text-white shadow-xs'
               : 'bg-[#F6F7FC]/70 dark:bg-[#14142E]/70 xl:bg-transparent xl:dark:bg-transparent text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-[#F2F2FA] hover:bg-[#F6F7FC] dark:hover:bg-[#14142E]'
@@ -4314,9 +4332,19 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
         )}
       </form>
 
+      {/* TAB: Live Campus Radar & Proximity Simulator */}
+      {activeTab === 'radar' && (
+        <div className="ekkle-panel-enter">
+          <ProximitySimulator
+            embedded
+            onOpenGeofenceSettings={() => setActiveTab('proximity')}
+          />
+        </div>
+      )}
+
       {/* TAB: Church Staff & RBAC Provisioning */}
       {activeTab === 'staff' && (
-        <div className="animate-in fade-in duration-200">
+        <div className="ekkle-panel-enter">
           <UserManagement />
         </div>
       )}

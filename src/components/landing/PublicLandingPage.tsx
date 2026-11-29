@@ -76,7 +76,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onNavigate
   return (
     <div
       data-landing-root
-      className="min-h-screen w-full overflow-x-clip bg-[#f7f3ec] text-[#0b1f33]"
+      className="min-h-dvh w-full overflow-x-clip bg-[#f7f3ec] text-[#0b1f33]"
     >
       <LandingHeader
         onNavigate={handleNavigate}

@@ -34,9 +34,11 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
 }) => {
   const candidates = useMemo(() => getImageFallbackUrls(src, sizeHint), [src, sizeHint]);
   const [attemptIndex, setAttemptIndex] = useState(0);
+  const [isLoaded, setIsLoaded] = useState(false);
 
   useEffect(() => {
     setAttemptIndex(0);
+    setIsLoaded(false);
     if (candidates.length === 0) {
       onImageStatusChange?.('idle');
     }
@@ -46,6 +48,7 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
   const displayInitials = (initials || 'MB').slice(0, 2).toUpperCase();
 
   const handleImageLoad = () => {
+    setIsLoaded(true);
     if (resolvedSrc) {
       rememberWorkingImageUrl(src, sizeHint, resolvedSrc);
     }
@@ -53,6 +56,7 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
   };
 
   const handleImageError = () => {
+    setIsLoaded(false);
     setAttemptIndex((prev) => {
       const next = prev + 1;
       if (next >= candidates.length) {
@@ -63,13 +67,16 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
   };
 
   if (resolvedSrc) {
-    return onClick ? (
-      <button
-        type="button"
-        onClick={onClick}
-        title={title || (name ? `View ${name}'s photo` : 'View member photo')}
-        className={`${sizeClass} rounded-full overflow-hidden shrink-0 ${borderClass} cursor-pointer hover:ring-2 hover:ring-[#6D5CF2] transition-all focus-visible:outline-2 focus-visible:outline-[#6D5CF2]`}
-      >
+    const imgElement = (
+      <span className={`relative block w-full h-full rounded-full overflow-hidden ${bgClass}`}>
+        {!isLoaded && (
+          <span
+            aria-hidden="true"
+            className={`absolute inset-0 flex items-center justify-center ${textClass} select-none`}
+          >
+            {displayInitials}
+          </span>
+        )}
         <img
           src={resolvedSrc}
           alt={name || 'Member photo'}
@@ -78,20 +85,26 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
           decoding="async"
           onLoad={handleImageLoad}
           onError={handleImageError}
-          className="w-full h-full object-cover"
+          className={`relative w-full h-full object-cover transition-opacity duration-150 ${
+            isLoaded ? 'opacity-100' : 'opacity-0'
+          }`}
         />
+      </span>
+    );
+
+    return onClick ? (
+      <button
+        type="button"
+        onClick={onClick}
+        title={title || (name ? `View ${name}'s photo` : 'View member photo')}
+        className={`${sizeClass} rounded-full overflow-hidden shrink-0 ${borderClass} cursor-pointer hover:ring-2 hover:ring-[#6D5CF2] transition-shadow duration-150 focus-visible:outline-2 focus-visible:outline-[#6D5CF2]`}
+      >
+        {imgElement}
       </button>
     ) : (
-      <img
-        src={resolvedSrc}
-        alt={name || 'Member photo'}
-        referrerPolicy="no-referrer"
-        loading="lazy"
-        decoding="async"
-        onLoad={handleImageLoad}
-        onError={handleImageError}
-        className={`${sizeClass} rounded-full object-cover shrink-0 ${borderClass}`}
-      />
+      <span className={`${sizeClass} rounded-full overflow-hidden shrink-0 ${borderClass} inline-block`}>
+        {imgElement}
+      </span>
     );
   }
 
@@ -101,7 +114,7 @@ export const MemberAvatar: React.FC<MemberAvatarProps> = ({
         type="button"
         onClick={onClick}
         title={title || (name ? `View ${name}'s image URL` : 'View image URL')}
-        className={`${sizeClass} rounded-full ${bgClass} ${textClass} ${borderClass} flex items-center justify-center shrink-0 select-none cursor-pointer hover:ring-2 hover:ring-[#6D5CF2] transition-all focus-visible:outline-2 focus-visible:outline-[#6D5CF2]`}
+        className={`${sizeClass} rounded-full ${bgClass} ${textClass} ${borderClass} flex items-center justify-center shrink-0 select-none cursor-pointer hover:ring-2 hover:ring-[#6D5CF2] transition-shadow duration-150 focus-visible:outline-2 focus-visible:outline-[#6D5CF2]`}
       >
         {displayInitials}
       </button>

@@ -66,7 +66,7 @@ const EkklesphereMain: React.FC = () => {
   if (viewMode === 'creator') {
     if (isVerifyingSession) {
       return (
-        <div className="min-h-screen w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0B0B1A] text-[#1D1B3A] dark:text-[#F2F2FA]">
+        <div className="min-h-dvh w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0B0B1A] text-[#1D1B3A] dark:text-[#F2F2FA]">
           <div className="flex flex-col items-center gap-3">
             <div className="w-8 h-8 rounded-full border-2 border-[#6D5CF2] border-t-transparent animate-spin" />
             <p className="text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8]">
@@ -85,7 +85,7 @@ const EkklesphereMain: React.FC = () => {
 
     if (!isCreatorAllowed) {
       return (
-        <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#f7f3ec] dark:bg-[#0D0D22] text-[#0b1f33] dark:text-[#F2F2FA]">
+        <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col bg-[#f7f3ec] dark:bg-[#0D0D22] text-[#0b1f33] dark:text-[#F2F2FA]">
           <div className="w-full px-3 sm:px-6 pt-5 flex justify-center">
             <div className="max-w-[1060px] w-full p-3.5 rounded-2xl bg-[#fffdf9] dark:bg-[#191938] border border-[#e3ddd2] dark:border-[#2E2E58] text-[#0b1f33] dark:text-[#D9DCF0] text-xs text-center font-medium shadow-xs">
               The Creator Console is restricted to Platform Creators. Sign in with your Creator credentials below.
@@ -99,7 +99,7 @@ const EkklesphereMain: React.FC = () => {
     }
 
     return (
-      <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F8F9FD] dark:bg-[#0B0B1A] text-[#1D1B3A] dark:text-[#F2F2FA] transition-colors duration-200">
+      <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col bg-[#F8F9FD] dark:bg-[#0B0B1A] text-[#1D1B3A] dark:text-[#F2F2FA]">
         {currentUser && <ChangePasswordModal />}
         {currentUser && <SessionTimeoutModal />}
         <CreatorsPanel />
@@ -107,10 +107,10 @@ const EkklesphereMain: React.FC = () => {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-white dark:bg-[#1D1B3A] text-[#1D1B3A] dark:text-white px-5 py-2.5 rounded-2xl text-xs font-bold shadow-xl z-50 animate-in fade-in slide-in-from-bottom-2 border border-slate-200 dark:border-white/10 flex items-center gap-2"
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 max-w-[calc(100vw-24px)] bg-white dark:bg-[#1D1B3A] text-[#1D1B3A] dark:text-white px-4 sm:px-5 py-2.5 rounded-2xl text-xs font-bold shadow-xl z-50 border border-slate-200 dark:border-white/10 flex items-center gap-2 text-center"
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-500" />
-            <span>{toastMessage}</span>
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <span className="truncate">{toastMessage}</span>
           </div>
         )}
       </div>
@@ -120,16 +120,16 @@ const EkklesphereMain: React.FC = () => {
   // Public / Member Church Home route (/home or ?church=slug)
   if (viewMode === 'home') {
     return (
-      <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col transition-colors duration-200">
+      <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col">
         <ChurchHomePage />
         {toastMessage && (
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-20 min-[760px]:bottom-6 left-1/2 -translate-x-1/2 bg-white dark:bg-[#15221D] text-[#16221D] dark:text-white px-5 py-2.5 rounded-2xl text-xs font-bold shadow-xl z-50 border border-black/10 dark:border-white/15 flex items-center gap-2"
+            className="fixed bottom-20 min-[760px]:bottom-6 left-1/2 -translate-x-1/2 max-w-[calc(100vw-24px)] bg-white dark:bg-[#15221D] text-[#16221D] dark:text-white px-4 sm:px-5 py-2.5 rounded-2xl text-xs font-bold shadow-xl z-50 border border-black/10 dark:border-white/15 flex items-center gap-2 text-center"
           >
-            <span className="w-2 h-2 rounded-full bg-emerald-500" />
-            <span>{toastMessage}</span>
+            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+            <span className="truncate">{toastMessage}</span>
           </div>
         )}
       </div>
@@ -139,7 +139,7 @@ const EkklesphereMain: React.FC = () => {
   // Standard Church Application Portals View (viewMode === 'app')
   if (isVerifyingSession) {
     return (
-      <div className="min-h-screen w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA]">
+      <div className="min-h-dvh w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA]">
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 rounded-full border-2 border-[#6D5CF2] border-t-transparent animate-spin" />
           <p className="text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8]">
@@ -151,7 +151,7 @@ const EkklesphereMain: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-clip flex flex-col bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA] transition-colors duration-200">
+    <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA]">
       {/* Help Modal */}
       {currentUser && <HelpDocsModal />}
 
@@ -210,10 +210,10 @@ const EkklesphereMain: React.FC = () => {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-6 left-1/2 -translate-x-1/2 bg-[#1D1B3A] text-white px-5 py-2.5 rounded-2xl text-xs font-bold shadow-2xl z-50 animate-in fade-in slide-in-from-bottom-2 border border-white/10 flex items-center gap-2"
+          className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] lg:bottom-6 left-1/2 -translate-x-1/2 max-w-[calc(100vw-24px)] bg-[#1D1B3A] text-white px-4 sm:px-5 py-2.5 rounded-2xl text-xs font-bold shadow-2xl z-50 border border-white/10 flex items-center gap-2 text-center"
         >
-          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-          <span>{toastMessage}</span>
+          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+          <span className="truncate">{toastMessage}</span>
         </div>
       )}
     </div>
@@ -240,7 +240,7 @@ class AppErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA] p-4">
+        <div className="min-h-dvh w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA] p-4">
           <div className="max-w-md w-full rounded-3xl bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] p-6 shadow-xl text-center space-y-4">
             <h1 className="text-lg font-bold">Something went wrong</h1>
             <p className="text-xs text-[#5B5F7A] dark:text-[#A9ACC8]">

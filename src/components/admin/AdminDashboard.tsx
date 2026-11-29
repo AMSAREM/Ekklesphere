@@ -121,6 +121,117 @@ function shuffleMembersRandomly(list: Person[]): Person[] {
   return copy;
 }
 
+interface CongregationPortraitsStripProps {
+  uploadedPhotoMembers: Person[];
+  totalMembersCount: number;
+  isPreviewOpen: boolean;
+  onOpenPhotoDirectory: () => void;
+  onSelectMember: (member: Person) => void;
+  onEmptyAction: () => void;
+}
+
+const CongregationPortraitsStrip: React.FC<CongregationPortraitsStripProps> = React.memo(
+  ({
+    uploadedPhotoMembers,
+    totalMembersCount,
+    isPreviewOpen,
+    onOpenPhotoDirectory,
+    onSelectMember,
+    onEmptyAction,
+  }) => {
+    const [shuffleSeed, setShuffleSeed] = useState(0);
+
+    useEffect(() => {
+      if (isPreviewOpen || uploadedPhotoMembers.length <= 10) {
+        return;
+      }
+      const timer = window.setInterval(() => {
+        if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        setShuffleSeed((n) => n + 1);
+      }, 20_000);
+      return () => window.clearInterval(timer);
+    }, [isPreviewOpen, uploadedPhotoMembers.length]);
+
+    const visibleMembers = useMemo(() => {
+      void shuffleSeed;
+      return uploadedPhotoMembers.length > 10
+        ? shuffleMembersRandomly(uploadedPhotoMembers).slice(0, 10)
+        : uploadedPhotoMembers.slice(0, 10);
+    }, [uploadedPhotoMembers, shuffleSeed]);
+
+    return (
+      <section
+        aria-label="Uploaded Member Photos"
+        className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5 shadow-xs my-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+          <div className="flex items-center gap-2">
+            <Camera className="w-4 h-4 text-[#6D5CF2] shrink-0" />
+            <h2 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+              Congregation Portraits
+            </h2>
+            <span className="text-xs font-mono font-semibold text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
+              ({uploadedPhotoMembers.length}/{totalMembersCount})
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onOpenPhotoDirectory}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Full Photo Directory</span>
+            <ArrowUpRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        {uploadedPhotoMembers.length === 0 ? (
+          <div className="py-3.5 px-4 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-dashed border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+              <span className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] block">
+                No uploaded member photos yet
+              </span>
+              Upload photos when adding or editing a member and they appear here automatically.
+            </div>
+            <button
+              type="button"
+              onClick={onEmptyAction}
+              className="px-3 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {totalMembersCount > 0 ? 'Upload Photo' : 'Add Member'}
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-8 lg:grid-cols-10 gap-2">
+            {visibleMembers.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => onSelectMember(m)}
+                className="group text-left p-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2]/60 transition-colors cursor-pointer"
+              >
+                <div className="flex items-center justify-center mb-1">
+                  <MemberAvatar
+                    src={m.imageUrl}
+                    name={`${m.firstName} ${m.lastName}`}
+                    initials={m.avatarInitials}
+                    sizeClass="w-10 h-10"
+                    textClass="text-xs font-bold"
+                  />
+                </div>
+                <span className="block text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] truncate text-center">
+                  {m.firstName}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+);
+CongregationPortraitsStrip.displayName = 'CongregationPortraitsStrip';
+
 export const AdminDashboard: React.FC = () => {
   const {
     theme,
@@ -217,8 +328,9 @@ export const AdminDashboard: React.FC = () => {
 
   useEffect(() => {
     const timer = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       setTickNowMs(Date.now());
-    }, 30_000);
+    }, 60_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -327,29 +439,6 @@ export const AdminDashboard: React.FC = () => {
     () => members.filter((m) => Boolean(m.imageUrl && m.imageUrl.trim().length > 0)),
     [members]
   );
-
-  const [photoShuffleTick, setPhotoShuffleTick] = useState<number>(() => Math.random());
-
-  useEffect(() => {
-    if (activeTab !== 'dashboard') return;
-    setPhotoShuffleTick((n) => n + 1);
-  }, [activeTab]);
-
-  useEffect(() => {
-    if (activeTab !== 'dashboard' || photoPreviewMember || uploadedPhotoMembers.length <= 1) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      setPhotoShuffleTick((n) => n + 1);
-    }, 10_000);
-    return () => window.clearInterval(timer);
-  }, [activeTab, photoPreviewMember, uploadedPhotoMembers.length]);
-
-  const shuffledPhotoMembers = useMemo(() => {
-    void photoShuffleTick;
-    return shuffleMembersRandomly(uploadedPhotoMembers);
-  }, [uploadedPhotoMembers, photoShuffleTick]);
 
   const [isAddMemberOpen, setIsAddMemberOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<Person | null>(null);
@@ -719,13 +808,13 @@ export const AdminDashboard: React.FC = () => {
       </aside>
 
       {/* Main Content */}
-      <div className="flex-1 min-w-0 w-full">
+      <div key={activeTab} className="flex-1 min-w-0 w-full ekkle-panel-enter">
         {activeTab === 'dashboard' && (
           <>
             {/* 1. DOMINANT FOCAL ANCHOR: Active Service / Event Command Hero */}
             <section
               aria-label="Active Service and Event Command Hero"
-              className="bg-[#1D1B3A] dark:bg-[#19193A] text-white rounded-3xl border border-[#2F2D59] p-5 sm:p-6 my-2 sm:my-4"
+              className="bg-[#1D1B3A] dark:bg-[#19193A] text-white rounded-3xl border border-[#2F2D59] p-4 sm:p-6 my-2 sm:my-4"
             >
               <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-white/10">
                 <div className="min-w-0 flex-1 flex items-start sm:items-center gap-3 sm:gap-3.5">
@@ -811,7 +900,7 @@ export const AdminDashboard: React.FC = () => {
                         const target = services.find((s) => s.id === nextId);
                         if (target?.date) setSelectedDateIso(target.date);
                       }}
-                      className="h-8 bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-lg px-2.5 text-[11px] font-semibold outline-none focus:ring-2 focus:ring-[#8C7DFF] cursor-pointer max-w-full sm:max-w-[220px] truncate"
+                      className="w-full sm:w-auto sm:max-w-[220px] min-h-[36px] bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-lg px-2.5 text-[11px] font-semibold outline-none focus:ring-2 focus:ring-[#8C7DFF] cursor-pointer truncate"
                     >
                       {services.map((svc) => (
                         <option key={svc.id} value={svc.id} className="bg-[#1D1B3A] text-white">
@@ -1370,82 +1459,23 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             {/* 4. COMPACT UPLOADED PORTRAITS STRIP */}
-            <section
-              aria-label="Uploaded Member Photos"
-              className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5 shadow-xs my-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                <div className="flex items-center gap-2">
-                  <Camera className="w-4 h-4 text-[#6D5CF2] shrink-0" />
-                  <h2 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                    Congregation Portraits
-                  </h2>
-                  <span className="text-xs font-mono font-semibold text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
-                    ({uploadedPhotoMembers.length}/{members.length})
-                  </span>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    openFilteredDirectory({
-                      department: 'all',
-                      group: 'all',
-                      displayMode: 'photos',
-                    })
-                  }
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span>Full Photo Directory</span>
-                  <ArrowUpRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-
-              {uploadedPhotoMembers.length === 0 ? (
-                <div className="py-3.5 px-4 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-dashed border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
-                    <span className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] block">
-                      No uploaded member photos yet
-                    </span>
-                    Upload photos when adding or editing a member and they appear here automatically.
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingMember(members[0] || null);
-                      setIsAddMemberOpen(true);
-                    }}
-                    className="px-3 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {members.length > 0 ? 'Upload Photo' : 'Add Member'}
-                  </button>
-                </div>
-              ) : (
-                <div className="grid grid-cols-3 sm:grid-cols-6 md:grid-cols-8 lg:grid-cols-10 gap-2">
-                  {shuffledPhotoMembers.slice(0, 10).map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setPhotoPreviewMember(m)}
-                      className="group text-left p-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2]/60 transition-colors cursor-pointer"
-                    >
-                      <div className="flex items-center justify-center mb-1">
-                        <MemberAvatar
-                          src={m.imageUrl}
-                          name={`${m.firstName} ${m.lastName}`}
-                          initials={m.avatarInitials}
-                          sizeClass="w-10 h-10"
-                          textClass="text-xs font-bold"
-                        />
-                      </div>
-                      <span className="block text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] truncate text-center">
-                        {m.firstName}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
+            <CongregationPortraitsStrip
+              uploadedPhotoMembers={uploadedPhotoMembers}
+              totalMembersCount={members.length}
+              isPreviewOpen={Boolean(photoPreviewMember)}
+              onOpenPhotoDirectory={() =>
+                openFilteredDirectory({
+                  department: 'all',
+                  group: 'all',
+                  displayMode: 'photos',
+                })
+              }
+              onSelectMember={(member) => setPhotoPreviewMember(member)}
+              onEmptyAction={() => {
+                setEditingMember(members[0] || null);
+                setIsAddMemberOpen(true);
+              }}
+            />
 
             {/* 5. DENSE EXECUTIVE ANALYTICS COCKPIT + TREND CHARTS */}
             {(sectionFilter === 'all' || sectionFilter === 'analytics') && (

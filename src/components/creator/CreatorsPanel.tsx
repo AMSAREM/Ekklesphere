@@ -1812,7 +1812,7 @@ export const CreatorsPanel: React.FC = () => {
   const activeModuleItem = moduleItems.find((m) => m.id === activeTab) || moduleItems[0];
 
   return (
-    <div className="min-h-screen w-full flex flex-col bg-[#E6E7F0] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA] transition-colors duration-200 overflow-x-clip">
+    <div className="min-h-dvh w-full flex flex-col bg-[#E6E7F0] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA] overflow-x-clip">
       {/* 1. PERSISTENT AUDITED SUPPORT ACCESS BANNER ("View as Organisation Admin") */}
       {activeSupportGrant && (
         <aside
@@ -1856,7 +1856,7 @@ export const CreatorsPanel: React.FC = () => {
           {/* Profile & Account */}
           <button
             onClick={() => setActiveTab('profile')}
-            className={`inline-flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+            className={`inline-flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors duration-150 cursor-pointer ${
               activeTab === 'profile'
                 ? 'bg-[#EFEDFF] dark:bg-[#202046] text-[#6D5CF2] dark:text-[#A594FD]'
                 : 'text-[#666A86] dark:text-[#8D92B5] hover:text-[#1D1B3A] dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5'
@@ -1872,7 +1872,7 @@ export const CreatorsPanel: React.FC = () => {
           {/* Primary Action Button */}
           <button
             onClick={() => setViewMode('app')}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#6D5CF2] hover:bg-[#5b4be0] text-white transition-all cursor-pointer whitespace-nowrap shadow-xs active:scale-[0.98]"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[#6D5CF2] hover:bg-[#5b4be0] text-white transition-[transform,background-color] duration-150 cursor-pointer whitespace-nowrap shadow-xs active:scale-[0.98]"
             title="Switch to Church Sanctuary Portal"
           >
             <span>Launch App</span>
@@ -2017,7 +2017,7 @@ export const CreatorsPanel: React.FC = () => {
       <nav
         aria-label="Desktop Console Modules"
         aria-expanded={!isSidebarCollapsed}
-        className={`hidden md:flex bg-white dark:bg-[#13132B] border-r border-[#E2E4F0] dark:border-[#202046] transition-all duration-200 ease-in-out z-30 fixed top-14 sm:top-16 bottom-0 left-0 flex-col justify-between overflow-y-auto ${
+        className={`hidden md:flex bg-white dark:bg-[#13132B] border-r border-[#E2E4F0] dark:border-[#202046] transition-[width] duration-200 ease-in-out z-30 fixed top-14 sm:top-16 bottom-0 left-0 flex-col justify-between overflow-y-auto ${
           isSidebarCollapsed ? 'w-[68px]' : 'w-64'
         }`}
       >
@@ -2235,7 +2235,7 @@ export const CreatorsPanel: React.FC = () => {
                   <Server className="w-4 h-4 text-emerald-500" />
                 </div>
                 <div className="mt-2 text-2xl font-black text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
                   <span className="text-lg">Healthy</span>
                 </div>
                 <div className="text-[11px] text-[#666A86] mt-0.5 font-mono truncate">
