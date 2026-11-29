@@ -64,7 +64,7 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
   embedded = false,
   onOpenGeofenceSettings,
 }) => {
-  const [viewMode, setViewMode] = useState<'radar' | 'apiConsole' | 'qrCheckin'>('apiConsole');
+  const [viewMode, setViewMode] = useState<'radar' | 'apiConsole' | 'qrCheckin'>('radar');
   const {
     systemSettings,
     currentUser,
@@ -191,6 +191,24 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (viewMode !== 'radar' || typeof navigator === 'undefined' || !navigator.geolocation) return;
+    let cancelled = false;
+    const perms = (navigator as Navigator & { permissions?: Permissions }).permissions;
+    if (!perms?.query) return;
+    perms
+      .query({ name: 'geolocation' as PermissionName })
+      .then((status) => {
+        if (!cancelled && status.state === 'granted' && watchRef.current === null) {
+          startLiveRadar();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [viewMode]);
+
   const targetPersonId = currentUser?.memberId || currentUser?.id || 'live-device-user';
   const userInitials = currentUser?.initials || 'ME';
   const userName = currentUser?.name || 'Active Device';
@@ -312,9 +330,15 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
 
     setRadarVerifying(true);
     try {
+      const token =
+        currentUser?.token ||
+        (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
       const res = await fetch('/api/attendance/events', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({
           clientEventId: crypto.randomUUID(),
           siteId: PRIMARY_CAMPUS_SITE_ID,
@@ -341,7 +365,11 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
         }
         const accepted =
           data.status === 'accepted' ||
-          (data.status === 'flagged' && !data.flag_reasons?.includes('outside_site'));
+          (data.status === 'flagged' &&
+            !data.flag_reasons?.some(
+              (r: string) =>
+                r.startsWith('outside_') || r.includes('mock') || r === 'premise_not_configured'
+            ));
         if (accepted) {
           const started = checkInPerson(
             targetPersonId,
@@ -478,20 +506,8 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
           <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
             <button
               type="button"
-              onClick={() => setViewMode('apiConsole')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
-                viewMode === 'apiConsole'
-                  ? 'bg-[#6D5CF2] text-white shadow-sm'
-                  : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
-              }`}
-            >
-              <Server className="w-3.5 h-3.5" />
-              <span>Live GPS Console & Shifts</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setViewMode('radar')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-colors duration-150 flex items-center gap-1.5 cursor-pointer ${
                 viewMode === 'radar'
                   ? 'bg-[#6D5CF2] text-white shadow-sm'
                   : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
@@ -502,8 +518,20 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setViewMode('apiConsole')}
+              className={`px-3 py-1.5 rounded-xl transition-colors duration-150 flex items-center gap-1.5 cursor-pointer ${
+                viewMode === 'apiConsole'
+                  ? 'bg-[#6D5CF2] text-white shadow-sm'
+                  : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
+              }`}
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>Live GPS Console & Shifts</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setViewMode('qrCheckin')}
-              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
+              className={`px-3 py-1.5 rounded-xl transition-colors duration-150 flex items-center gap-1.5 cursor-pointer ${
                 viewMode === 'qrCheckin'
                   ? 'bg-[#6D5CF2] text-white shadow-sm'
                   : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'

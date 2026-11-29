@@ -494,7 +494,11 @@ export const GeofenceApiConsole: React.FC = () => {
         );
         const isAccepted =
           data.status === 'accepted' ||
-          (data.status === 'flagged' && !data.flag_reasons?.includes('outside_site'));
+          (data.status === 'flagged' &&
+            !data.flag_reasons?.some(
+              (r: string) =>
+                r.startsWith('outside_') || r.includes('mock') || r === 'premise_not_configured'
+            ));
 
         if (eventType === 'enter' && isAccepted) {
           if (data.checkin_recorded === false || data.checkin_blocked_reason || !hasScheduledService) {
@@ -578,7 +582,11 @@ export const GeofenceApiConsole: React.FC = () => {
             );
             const isAccepted =
               data.status === 'accepted' ||
-              (data.status === 'flagged' && !data.flag_reasons?.includes('outside_site'));
+              (data.status === 'flagged' &&
+                !data.flag_reasons?.some(
+                  (r: string) =>
+                    r.startsWith('outside_') || r.includes('mock') || r === 'premise_not_configured'
+                ));
             if (type === 'manual_in' && isAccepted) {
               if (data.checkin_recorded === false || data.checkin_blocked_reason || !hasScheduledService) {
                 const blockedMsg = data.checkin_blocked_message || checkInEligibility.message;

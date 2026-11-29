@@ -3202,9 +3202,11 @@ async function handleAttendanceEvent(req: Request, res: Response) {
   ]);
   const site = sites.find((s) => s.id === e.siteId) || sites[0] || null;
   const siteRadius = site?.radius_m || premiseData.premiseSettings?.innerGeofenceMeters || 50;
+  const targetLat = site?.lat ?? premiseData.premiseSettings?.lat ?? null;
+  const targetLng = site?.lng ?? premiseData.premiseSettings?.lng ?? null;
 
-  if (site && e.lat != null && e.lng != null) {
-    distance = computeDistanceMeters(e.lat, e.lng, site.lat, site.lng);
+  if (targetLat != null && targetLng != null && e.lat != null && e.lng != null) {
+    distance = computeDistanceMeters(e.lat, e.lng, targetLat, targetLng);
     if (distance <= siteRadius) {
       if (status !== 'rejected') status = 'accepted';
     } else if (distance <= siteRadius + 25) {
@@ -3213,6 +3215,13 @@ async function handleAttendanceEvent(req: Request, res: Response) {
       status = 'rejected';
       reasons.push(`outside_fence_${distance}m`);
     }
+  } else if (
+    status !== 'rejected' &&
+    (e.source === 'geofence' || e.source === 'web') &&
+    (targetLat == null || targetLng == null)
+  ) {
+    status = 'rejected';
+    reasons.push('premise_not_configured');
   }
 
   if (e.accuracyM != null && e.accuracyM > MAX_ACCURACY_M) {
@@ -3247,14 +3256,19 @@ async function handleAttendanceEvent(req: Request, res: Response) {
 
   const isApproved =
     status !== 'rejected' &&
-    !reasons.some((r) => r.startsWith('outside_') || r.includes('mock')) &&
+    !reasons.some(
+      (r) => r.startsWith('outside_') || r.includes('mock') || r === 'premise_not_configured'
+    ) &&
     (distance === null || distance <= siteRadius + 25);
 
   let checkinRecorded = false;
   let checkinBlockedReason: string | null = null;
   let checkinBlockedMessage: string | null = null;
 
-  if (isApproved && e.personId) {
+  if (reasons.includes('premise_not_configured')) {
+    checkinBlockedReason = 'PREMISE_NOT_CONFIGURED';
+    checkinBlockedMessage = 'Church premise GPS coordinates have not been set by Admin yet.';
+  } else if (isApproved && e.personId) {
     const targetServiceInstanceId =
       typeof e.serviceInstanceId === 'string' ? e.serviceInstanceId.trim() : '';
     if (

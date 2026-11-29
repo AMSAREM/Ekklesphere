@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import {
   Home,
@@ -106,6 +106,7 @@ export const MemberApp: React.FC = () => {
     setChurchPremiseLocation,
     updateMember,
     currentUser,
+    isSessionVerified,
     setCurrentUser,
     logout,
     switchUserRole,
@@ -141,8 +142,18 @@ export const MemberApp: React.FC = () => {
   } | null>(null);
   const [gpsFeedback, setGpsFeedback] = useState<string | null>(null);
   const [rejectionReason, setRejectionReason] = useState<string | null>(null);
+  const [isAutoRadarPreferred, setIsAutoRadarPreferred] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return localStorage.getItem('ekklesphere_geofence_radar_enabled') !== 'false';
+  });
   const watchIdRef = useRef<number | null>(null);
   const autoVerifiedRef = useRef<boolean>(false);
+  const verifyArrivalRef = useRef<
+    ((lat: number, lng: number, accuracy: number, source: 'geofence' | 'web') => Promise<void>) | null
+  >(null);
+  const canConfigurePremise = ['admin', 'super_admin', 'creator'].includes(
+    String(currentUser?.verifiedRole || currentUser?.role || '').toLowerCase()
+  );
 
   const currency = getCurrencyDisplay(systemSettings.currency);
 
@@ -607,6 +618,7 @@ export const MemberApp: React.FC = () => {
       setGpsStatus(watchIdRef.current !== null ? 'watching' : 'error');
     }
   };
+  verifyArrivalRef.current = verifyArrivalWithServer;
 
   const handleVerifyMyGpsNow = () => {
     if (!isPremiseConfigured) {
@@ -660,32 +672,41 @@ export const MemberApp: React.FC = () => {
     );
   };
 
-  const startAutoProximityRadar = () => {
-    if (!isPremiseConfigured) {
-      setRejectionReason('Church premise GPS location has not been set by the Admin yet.');
-      return;
-    }
-    if (!hasScheduledService) {
-      setRejectionReason(checkInEligibility.message);
-      showToast(checkInEligibility.message);
-      return;
-    }
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsStatus('error');
-      setRejectionReason('Geolocation is not supported on this device/browser.');
-      return;
-    }
+  const startAutoProximityRadar = useCallback(
+    (options?: { silentIfBlocked?: boolean; verifyOnceImmediately?: boolean }) => {
+      if (!isPremiseConfigured) {
+        if (!options?.silentIfBlocked) {
+          setRejectionReason('Church premise GPS location has not been set by the Admin yet.');
+        }
+        return;
+      }
+      if (!hasScheduledService) {
+        if (!options?.silentIfBlocked) {
+          setRejectionReason(checkInEligibility.message);
+          showToast(checkInEligibility.message);
+        }
+        return;
+      }
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        setGpsStatus('error');
+        setRejectionReason('Geolocation is not supported on this device/browser.');
+        return;
+      }
 
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-    }
+      if (typeof window !== 'undefined' && !options?.silentIfBlocked) {
+        localStorage.setItem('ekklesphere_geofence_radar_enabled', 'true');
+        setIsAutoRadarPreferred(true);
+      }
 
-    setGpsStatus('acquiring');
-    setRejectionReason(null);
-    setGpsFeedback('Live GPS proximity radar active — monitoring real distance to church premise...');
+      if (watchIdRef.current !== null) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+      }
 
-    const id = navigator.geolocation.watchPosition(
-      (pos) => {
+      setGpsStatus('acquiring');
+      setRejectionReason(null);
+      setGpsFeedback('Live GPS geofence active — monitoring real distance to church premise...');
+
+      const handlePosition = (pos: GeolocationPosition, immediateVerify = false) => {
         const dist =
           systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null
             ? computeDistanceMeters(
@@ -704,35 +725,167 @@ export const MemberApp: React.FC = () => {
         });
         setGpsStatus('watching');
 
+        const speedKmh =
+          typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed)
+            ? pos.coords.speed * 3.6
+            : null;
+        if (systemSettings.driveByProtection && speedKmh !== null && speedKmh > 15) {
+          setGpsFeedback(
+            `Driving speed detected (${Math.round(speedKmh)} km/h) — drive-by protection paused auto check-in.`
+          );
+          return;
+        }
+
         if (
-          memberConsents.autoCheckin &&
+          dist !== null &&
+          dist > systemSettings.innerGeofenceMeters &&
+          dist <= systemSettings.outerGeofenceMeters
+        ) {
+          setGpsFeedback(
+            `Approaching ${systemSettings.campusName} (${dist}m away) — auto check-in armed within ${systemSettings.innerGeofenceMeters}m.`
+          );
+        }
+
+        const innerMargin =
+          systemSettings.innerGeofenceMeters + Math.min(Math.round(pos.coords.accuracy), 50);
+        if (
+          (immediateVerify || memberConsents.autoCheckin) &&
           !isCheckedIn &&
           !autoVerifiedRef.current &&
           dist !== null &&
-          dist <= systemSettings.innerGeofenceMeters + Math.min(Math.round(pos.coords.accuracy), 50)
+          dist <= innerMargin
         ) {
           autoVerifiedRef.current = true;
-          verifyArrivalWithServer(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy, 'geofence');
+          verifyArrivalRef.current?.(
+            pos.coords.latitude,
+            pos.coords.longitude,
+            pos.coords.accuracy,
+            'geofence'
+          );
         }
-      },
-      (err) => {
-        setGpsStatus('error');
-        setRejectionReason(`Live GPS stream interrupted: ${err.message}`);
-      },
-      { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
-    );
+      };
 
-    watchIdRef.current = id;
-  };
+      if (options?.verifyOnceImmediately) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => handlePosition(pos, true),
+          () => {},
+          { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+        );
+      }
 
-  const stopAutoProximityRadar = () => {
+      const id = navigator.geolocation.watchPosition(
+        (pos) => handlePosition(pos, false),
+        (err) => {
+          setGpsStatus('error');
+          if (err.code === err.PERMISSION_DENIED) {
+            setRejectionReason('Location permission denied. Allow location access in your browser to use Live Geofence.');
+          } else {
+            setRejectionReason(`Live GPS stream interrupted: ${err.message}`);
+          }
+        },
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 }
+      );
+
+      watchIdRef.current = id;
+    },
+    [
+      isPremiseConfigured,
+      hasScheduledService,
+      checkInEligibility.message,
+      systemSettings.campusLatitude,
+      systemSettings.campusLongitude,
+      systemSettings.campusName,
+      systemSettings.innerGeofenceMeters,
+      systemSettings.outerGeofenceMeters,
+      systemSettings.driveByProtection,
+      memberConsents.autoCheckin,
+      isCheckedIn,
+      showToast,
+    ]
+  );
+
+  const stopAutoProximityRadar = useCallback((options?: { persistOff?: boolean }) => {
     if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
       navigator.geolocation.clearWatch(watchIdRef.current);
       watchIdRef.current = null;
     }
+    if (options?.persistOff && typeof window !== 'undefined') {
+      localStorage.setItem('ekklesphere_geofence_radar_enabled', 'false');
+      setIsAutoRadarPreferred(false);
+    }
     setGpsStatus('idle');
-    setGpsFeedback('Live proximity radar paused.');
-  };
+    setGpsFeedback('Live geofence radar paused.');
+  }, []);
+
+  // Automatically activate live geofence radar when location permission is already granted
+  useEffect(() => {
+    const canAutoRun =
+      isSessionVerified &&
+      isPremiseConfigured &&
+      hasScheduledService &&
+      memberConsents.autoCheckin &&
+      !isCheckedIn &&
+      isAutoRadarPreferred;
+
+    if (!canAutoRun) {
+      if (watchIdRef.current !== null && (!memberConsents.autoCheckin || !isPremiseConfigured || !hasScheduledService)) {
+        stopAutoProximityRadar({ persistOff: false });
+      }
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+
+    let cancelled = false;
+    let permStatusRef: PermissionStatus | null = null;
+    const handlePermChange = () => {
+      if (cancelled || !permStatusRef) return;
+      if (permStatusRef.state === 'granted' && watchIdRef.current === null) {
+        startAutoProximityRadar({ silentIfBlocked: true, verifyOnceImmediately: true });
+      } else if (permStatusRef.state === 'denied' && watchIdRef.current !== null) {
+        stopAutoProximityRadar({ persistOff: false });
+      }
+    };
+
+    const perms = (navigator as Navigator & { permissions?: Permissions }).permissions;
+    if (perms?.query) {
+      perms
+        .query({ name: 'geolocation' as PermissionName })
+        .then((status) => {
+          if (cancelled) return;
+          permStatusRef = status;
+          if (status.state === 'granted' && watchIdRef.current === null) {
+            startAutoProximityRadar({ silentIfBlocked: true, verifyOnceImmediately: true });
+          }
+          if (typeof status.addEventListener === 'function') {
+            status.addEventListener('change', handlePermChange);
+          } else {
+            status.onchange = handlePermChange;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      if (permStatusRef) {
+        if (typeof permStatusRef.removeEventListener === 'function') {
+          permStatusRef.removeEventListener('change', handlePermChange);
+        } else {
+          permStatusRef.onchange = null;
+        }
+      }
+    };
+  }, [
+    isSessionVerified,
+    isPremiseConfigured,
+    hasScheduledService,
+    memberConsents.autoCheckin,
+    isCheckedIn,
+    isAutoRadarPreferred,
+    startAutoProximityRadar,
+    stopAutoProximityRadar,
+  ]);
 
   const eventsList = services.map((svc) => {
     let parsedDate: Date | null = null;
@@ -1050,7 +1203,7 @@ export const MemberApp: React.FC = () => {
         )}
 
         {/* Real Hardware GPS Proximity & Live Attendance Card */}
-        <div className="bg-[#6C5CE7] dark:bg-[#7D6DF8] text-white rounded-3xl p-5 sm:p-6 shadow-md transition-all space-y-4">
+        <div className="bg-[#6C5CE7] dark:bg-[#7D6DF8] text-white rounded-3xl p-5 sm:p-6 shadow-md transition-colors duration-150 space-y-4">
           {!isPremiseConfigured ? (
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-3">
@@ -1271,7 +1424,7 @@ export const MemberApp: React.FC = () => {
                 <button
                   onClick={handleVerifyMyGpsNow}
                   disabled={gpsStatus === 'acquiring' || gpsStatus === 'verifying'}
-                  className="bg-white text-[#6C5CE7] hover:bg-slate-100 rounded-2xl px-4 py-2.5 text-xs font-bold shadow-md flex items-center gap-2 transition-colors disabled:opacity-60"
+                  className="min-h-[40px] bg-white text-[#6C5CE7] hover:bg-slate-100 rounded-2xl px-4 py-2.5 text-xs font-bold shadow-md flex items-center gap-2 transition-colors duration-150 disabled:opacity-60 cursor-pointer"
                 >
                   <Navigation className="w-4 h-4" />
                   <span>
@@ -1283,93 +1436,94 @@ export const MemberApp: React.FC = () => {
 
                 {!isRadarRunning ? (
                   <button
-                    onClick={startAutoProximityRadar}
-                    className="bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors"
+                    onClick={() => startAutoProximityRadar({ verifyOnceImmediately: true })}
+                    className="min-h-[40px] bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors duration-150 cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5" />
-                    <span>Start Auto-Proximity Radar</span>
+                    <span>Activate Live Geofence</span>
                   </button>
                 ) : (
                   <button
-                    onClick={stopAutoProximityRadar}
-                    className="bg-white/25 hover:bg-white/35 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors"
+                    onClick={() => stopAutoProximityRadar({ persistOff: true })}
+                    className="min-h-[40px] bg-emerald-500/30 hover:bg-emerald-500/40 border border-emerald-300/40 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors duration-150 cursor-pointer"
                   >
                     <Square className="w-3.5 h-3.5" />
-                    <span>Stop Radar</span>
+                    <span>Pause Live Geofence</span>
                   </button>
                 )}
 
                 <button
                   onClick={() => setIsQrSheetOpen(true)}
-                  className="bg-white/15 hover:bg-white/25 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
+                  className="min-h-[40px] bg-white/15 hover:bg-white/25 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors duration-150 cursor-pointer"
                 >
                   <QrCode className="w-4 h-4" />
                   <span>Show My Entry Code</span>
                 </button>
               </div>
 
-              {/* Live Geofence Production Test & Calibration Bar */}
-              <div className="pt-3 border-t border-white/20 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="text-white/85 font-semibold text-[11px] flex items-center gap-1.5">
-                  <Crosshair className="w-3.5 h-3.5 text-amber-300" />
-                  <span>Live Production Calibration:</span>
-                </span>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    onClick={async () => {
-                      if (livePosition) {
-                        await setChurchPremiseLocation({
-                          lat: livePosition.lat,
-                          lng: livePosition.lng,
-                          accuracyM: livePosition.accuracy,
-                        });
-                        showToast(`Church premise aligned to your live GPS coordinates!`);
-                      } else {
-                        handleVerifyMyGpsNow();
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-xl bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold transition-all cursor-pointer"
-                    title="Aligns the church campus premise to where you are standing right now for testing"
-                  >
-                    Set Premise to My GPS
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null) {
-                        verifyArrivalWithServer(
-                          systemSettings.campusLatitude,
-                          systemSettings.campusLongitude,
-                          5,
-                          'geofence'
-                        );
-                        showToast('Testing arrival inside sanctuary (0m)...');
-                      } else {
-                        showToast('Please set campus premise coordinates first');
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-xl bg-emerald-500/40 hover:bg-emerald-500/60 text-white text-[11px] font-bold transition-all cursor-pointer"
-                  >
-                    Test Inside (0m)
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null) {
-                        // Offset by ~400 meters
-                        verifyArrivalWithServer(
-                          systemSettings.campusLatitude + 0.0036,
-                          systemSettings.campusLongitude + 0.0036,
-                          10,
-                          'geofence'
-                        );
-                        showToast('Testing location outside perimeter (400m)...');
-                      }
-                    }}
-                    className="px-2.5 py-1 rounded-xl bg-rose-500/40 hover:bg-rose-500/60 text-white text-[11px] font-bold transition-all cursor-pointer"
-                  >
-                    Test Outside (400m)
-                  </button>
+              {/* Admin-Only Live Geofence Calibration & Verification Bar */}
+              {canConfigurePremise && (
+                <div className="pt-3 border-t border-white/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-white/85 font-semibold text-[11px] flex items-center gap-1.5">
+                    <Crosshair className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Admin Premise Calibration:</span>
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      onClick={async () => {
+                        if (livePosition) {
+                          await setChurchPremiseLocation({
+                            lat: livePosition.lat,
+                            lng: livePosition.lng,
+                            accuracyM: livePosition.accuracy,
+                          });
+                          showToast('Church premise aligned to your live GPS coordinates!');
+                        } else {
+                          handleVerifyMyGpsNow();
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold transition-colors duration-150 cursor-pointer"
+                      title="Aligns the church campus premise to where you are standing right now"
+                    >
+                      Set Premise to My GPS
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null) {
+                          verifyArrivalWithServer(
+                            systemSettings.campusLatitude,
+                            systemSettings.campusLongitude,
+                            5,
+                            'geofence'
+                          );
+                          showToast('Testing arrival inside sanctuary (0m)...');
+                        } else {
+                          showToast('Please set campus premise coordinates first');
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-emerald-500/40 hover:bg-emerald-500/60 text-white text-[11px] font-bold transition-colors duration-150 cursor-pointer"
+                    >
+                      Test Inside (0m)
+                    </button>
+                    <button
+                      onClick={() => {
+                        if (systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null) {
+                          verifyArrivalWithServer(
+                            systemSettings.campusLatitude + 0.0036,
+                            systemSettings.campusLongitude + 0.0036,
+                            10,
+                            'geofence'
+                          );
+                          showToast('Testing location outside perimeter (400m)...');
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-rose-500/40 hover:bg-rose-500/60 text-white text-[11px] font-bold transition-colors duration-150 cursor-pointer"
+                    >
+                      Test Outside (400m)
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
         </div>
@@ -2149,14 +2303,23 @@ export const MemberApp: React.FC = () => {
                 </span>
               </div>
               <button
-                onClick={() =>
+                onClick={() => {
+                  const next = !memberConsents.autoCheckin;
+                  if (next) {
+                    if (typeof window !== 'undefined') {
+                      localStorage.setItem('ekklesphere_geofence_radar_enabled', 'true');
+                    }
+                    setIsAutoRadarPreferred(true);
+                  } else {
+                    stopAutoProximityRadar({ persistOff: false });
+                  }
                   updateMemberConsent(
-                    !memberConsents.autoCheckin,
+                    next,
                     memberConsents.push,
                     memberConsents.sms,
                     memberConsents.email
-                  )
-                }
+                  );
+                }}
                 className={`w-12 h-6 rounded-full transition-colors relative shrink-0 ${
                   memberConsents.autoCheckin ? 'bg-[#6C5CE7]' : 'bg-slate-300 dark:bg-slate-700'
                 }`}
