@@ -34,8 +34,8 @@ import {
   Activity,
   QrCode,
   Scan,
+  Zap,
 } from 'lucide-react';
-import { ProximitySimulator } from '../simulator/ProximitySimulator';
 import { UserManagement } from '../UserManagement';
 import { AddMemberModal } from './AddMemberModal';
 import { MemberQrScannerModal } from '../member/MemberQrScannerModal';
@@ -148,6 +148,8 @@ export const AdminDashboard: React.FC = () => {
     isAutoAssigningAbsentees,
     sendLeaderCareReminders,
     communicationStatus,
+    arkeselOverview,
+    refreshArkeselOverview,
     sendCommunicationBroadcast,
     currentService,
     hasScheduledService,
@@ -197,6 +199,7 @@ export const AdminDashboard: React.FC = () => {
   const [editingServiceTarget, setEditingServiceTarget] = useState<EditableServiceTarget | null>(null);
   const [qrServiceTarget, setQrServiceTarget] = useState<ServiceQrTarget | null>(null);
   const [isAdminQrScannerOpen, setIsAdminQrScannerOpen] = useState(false);
+  const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
   const [confirmDeleteCalendarSvcId, setConfirmDeleteCalendarSvcId] = useState<string | null>(null);
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
   const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
@@ -220,6 +223,17 @@ export const AdminDashboard: React.FC = () => {
   }, []);
 
   useEffect(() => {
+    if (!isQuickActionsOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsQuickActionsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isQuickActionsOpen]);
+
+  useEffect(() => {
     if (!confirmDeleteCalendarSvcId) return;
     const timer = window.setTimeout(() => setConfirmDeleteCalendarSvcId(null), 5000);
     return () => window.clearTimeout(timer);
@@ -232,10 +246,14 @@ export const AdminDashboard: React.FC = () => {
   }, [confirmDeleteTaskId]);
 
   useEffect(() => {
+    if (adminSubTab === 'proximity') {
+      requestOpenSettings('radar');
+      return;
+    }
     if (adminSubTab) {
       setActiveTab(adminSubTab as AdminNavTab);
     }
-  }, [adminSubTab]);
+  }, [adminSubTab, requestOpenSettings]);
 
   useEffect(() => {
     if (!requestedAnalyticsTarget) return;
@@ -265,10 +283,15 @@ export const AdminDashboard: React.FC = () => {
         | 'proximity'
         | 'settings'
     ) => {
+      setIsQuickActionsOpen(false);
+      if (tab === 'proximity') {
+        requestOpenSettings('radar');
+        return;
+      }
       setActiveTab(tab);
       setAdminSubTab(tab);
     },
-    [setAdminSubTab]
+    [requestOpenSettings, setAdminSubTab]
   );
 
   const dashboardAnalytics = useMemo(
@@ -528,75 +551,81 @@ export const AdminDashboard: React.FC = () => {
 
   return (
     <main className="relative max-w-[1440px] w-[calc(100%-10px)] sm:w-[calc(100%-20px)] lg:w-[calc(100%-24px)] mx-auto my-1.5 sm:my-2.5 lg:my-3 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl pt-3 sm:pt-4 pb-24 sm:pb-24 lg:pb-6 px-3 sm:px-5 lg:pl-[80px] lg:pr-5 shadow-xs border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-colors duration-200">
-      {/* Left Navigation Rail (Desktop) & Bottom Dock (Mobile) */}
+      {/* Left Navigation Rail (Desktop) & 5-Item Bottom Dock (Small Screens) */}
       <aside
         aria-label="Admin Module Navigation"
-        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-lg lg:w-[64px] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-7 lg:flex lg:flex-col items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-3 px-1.5 py-1.5 sm:px-3 sm:py-2 lg:py-6 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-6 shadow-md border border-white/15 lg:border-none select-none touch-manipulation"
+        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-3 px-1.5 py-1.5 sm:px-3 sm:py-2 lg:py-6 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-6 shadow-md border border-white/15 lg:border-none select-none touch-manipulation"
       >
-        {/* 1. Dashboard Overview */}
+        {/* 1. Dashboard Overview (Mobile #1, Desktop #1) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
             onClick={() => navigateTab('dashboard')}
             aria-label="Dashboard Overview"
-            aria-current={activeTab === 'dashboard' ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              activeTab === 'dashboard'
+            aria-current={activeTab === 'dashboard' && !isQuickActionsOpen ? 'page' : undefined}
+            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              activeTab === 'dashboard' && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <Grid className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold truncate max-w-full">Dash</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+              Dash
+            </span>
           </button>
           <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
             Dashboard
           </span>
         </div>
 
-        {/* 2. Service History Archive */}
-        <div className="relative group w-full min-w-0 flex justify-center">
-          <button
-            type="button"
-            onClick={() => navigateTab('history')}
-            aria-label="Service History"
-            aria-current={activeTab === 'history' ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              activeTab === 'history'
-                ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
-                : 'text-white/85 hover:text-white hover:bg-white/15'
-            }`}
-          >
-            <History className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold">History</span>
-          </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50 tabular-nums">
-            <span>Service History ({services.length})</span>
-          </span>
-        </div>
-
-        {/* 3. Live Attendance Insights */}
+        {/* 2. Live Attendance Insights (Mobile #2, Desktop #2) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
             onClick={() => navigateTab('insights')}
             aria-label="Live Attendance Insights"
-            aria-current={activeTab === 'insights' ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              activeTab === 'insights'
+            aria-current={activeTab === 'insights' && !isQuickActionsOpen ? 'page' : undefined}
+            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              activeTab === 'insights' && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <PieChart className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold">Insights</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+              Insights
+            </span>
           </button>
           <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50 tabular-nums">
             Live Insights ({attendancePercentage}%)
           </span>
         </div>
 
-        {/* 4. Members Directory & Uploaded Photos */}
+        {/* Mobile #3: Quick Actions Drawer Trigger (Small screens only) */}
+        <div className="relative group w-full min-w-0 flex justify-center lg:hidden">
+          <button
+            type="button"
+            onClick={() => setIsQuickActionsOpen((prev) => !prev)}
+            aria-label="Quick Actions"
+            aria-expanded={isQuickActionsOpen}
+            className={`w-full max-w-[60px] min-w-0 min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              isQuickActionsOpen ||
+              activeTab === 'pastoral' ||
+              activeTab === 'history' ||
+              isMessageModalOpen
+                ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
+                : 'text-white/95 bg-white/15 hover:bg-white/25'
+            }`}
+          >
+            <Zap className="w-4.5 h-4.5 shrink-0" />
+            <span className="text-[10px] leading-tight font-semibold whitespace-nowrap">
+              Actions
+            </span>
+          </button>
+        </div>
+
+        {/* 3. Members Directory & Uploaded Photos (Mobile #4, Desktop #3) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
@@ -604,78 +633,84 @@ export const AdminDashboard: React.FC = () => {
               openFilteredDirectory({ department: 'all', group: 'all', displayMode: 'table' });
             }}
             aria-label="Members Directory"
-            aria-current={activeTab === 'workflows' || activeTab === 'members' ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              activeTab === 'workflows' || activeTab === 'members'
+            aria-current={
+              (activeTab === 'workflows' || activeTab === 'members') && !isQuickActionsOpen
+                ? 'page'
+                : undefined
+            }
+            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              (activeTab === 'workflows' || activeTab === 'members') && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <Users className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold">Members</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+              Members
+            </span>
           </button>
           <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50 tabular-nums">
             <span>Members &amp; Roster ({members.length})</span>
           </span>
         </div>
 
-        {/* 5. Pastoral Care Monitor */}
-        <div className="relative group w-full min-w-0 flex justify-center">
+        {/* Desktop #4: Pastoral Care Monitor (On mobile, reached via Quick Actions) */}
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
           <button
             type="button"
             onClick={() => navigateTab('pastoral')}
             aria-label="Pastoral Care Monitor"
             aria-current={activeTab === 'pastoral' ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+            className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
               activeTab === 'pastoral'
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <HeartHandshake className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold">Care</span>
           </button>
           <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50 tabular-nums">
             <span>Pastoral Care ({openFollowupCount})</span>
           </span>
         </div>
 
-        {/* 6. Proximity Radar */}
-        <div className="relative group w-full min-w-0 flex justify-center">
+        {/* Desktop #5: Broadcast Message (On mobile, reached via Quick Actions) */}
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
           <button
             type="button"
-            onClick={() => navigateTab('proximity')}
-            aria-label="Proximity Radar"
-            aria-current={activeTab === 'proximity' ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              activeTab === 'proximity'
+            onClick={() => setIsMessageModalOpen(true)}
+            aria-label="Broadcast Message"
+            aria-expanded={isMessageModalOpen}
+            className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
+              isMessageModalOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
-            <Radio className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold">Radar</span>
+            <MessageCircle className="w-4.5 h-4.5 shrink-0" />
           </button>
           <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            Proximity Radar
+            Broadcast Message
           </span>
         </div>
 
-        {/* 7. System Settings */}
+        {/* 5. System Settings (Mobile #5, Desktop #6) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
             onClick={() => navigateTab('settings')}
             aria-label="System Settings"
-            aria-current={activeTab === 'settings' ? 'page' : undefined}
-            className={`w-full max-w-[56px] min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              activeTab === 'settings'
+            aria-current={activeTab === 'settings' && !isQuickActionsOpen ? 'page' : undefined}
+            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              activeTab === 'settings' && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <Settings className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold">Settings</span>
+            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+              Settings
+            </span>
           </button>
           <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
             System Settings
@@ -1291,7 +1326,7 @@ export const AdminDashboard: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => navigateTab('proximity')}
+                  onClick={() => requestOpenSettings('radar')}
                   className="inline-flex items-center gap-1.5 bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/50 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Radio className="w-3.5 h-3.5 text-[#6D5CF2]" />
@@ -2250,21 +2285,40 @@ export const AdminDashboard: React.FC = () => {
                     </div>
 
                     <div className="space-y-2 text-[11px]">
-                      <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E]">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                          <Smartphone className="w-3.5 h-3.5 text-[#6D5CF2]" />
-                          Arkesel SMS
-                        </span>
-                        <span
-                          className={`font-bold ${
-                            communicationStatus.arkeselConfigured
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {communicationStatus.arkeselConfigured ? 'Ready' : 'Env Unset'}
-                        </span>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => requestOpenSettings('gateways')}
+                        className="w-full text-left p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] hover:ring-1 hover:ring-[#6D5CF2]/40 transition-all cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            <Smartphone className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                            Arkesel SMS
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              communicationStatus.arkeselConfigured
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {communicationStatus.arkeselConfigured ? 'Ready' : 'Env Unset'}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 flex items-center justify-between gap-2">
+                          <span>
+                            {arkeselOverview?.balance?.smsCredits != null
+                              ? `${arkeselOverview.balance.smsCredits.toLocaleString()} credits left`
+                              : communicationStatus.arkeselConfigured
+                              ? 'Live credits ready'
+                              : 'Key required'}
+                          </span>
+                          <span>
+                            {(arkeselOverview?.usage?.totalMessagesSent ?? 0).toLocaleString()} sent ·{' '}
+                            {(arkeselOverview?.purchasesSummary?.totalCreditsPurchased ?? 0).toLocaleString()} bought
+                          </span>
+                        </div>
+                      </button>
 
                       <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E]">
                         <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
@@ -2330,7 +2384,7 @@ export const AdminDashboard: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => navigateTab('proximity')}
+                      onClick={() => requestOpenSettings('radar')}
                       className="bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-1.5 text-[11px] font-bold hover:opacity-90 transition-opacity cursor-pointer"
                     >
                       Live Radar
@@ -2546,13 +2600,7 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
-        {activeTab === 'proximity' && (
-          <div className="mt-4">
-            <ProximitySimulator />
-          </div>
-        )}
-
-        {activeTab === 'settings' && (
+        {(activeTab === 'settings' || activeTab === 'proximity') && (
           <div className="mt-4">
             <SystemSettingsPanel />
           </div>
@@ -2691,6 +2739,8 @@ export const AdminDashboard: React.FC = () => {
         emailSenderName={systemSettings.emailSenderName}
         enablePushNotifications={systemSettings.enablePushNotifications}
         communicationStatus={communicationStatus}
+        arkeselOverview={arkeselOverview}
+        onRefreshArkeselOverview={refreshArkeselOverview}
         onSendBroadcast={sendCommunicationBroadcast}
         onOpenGatewaySettings={() => requestOpenSettings('gateways')}
         onNotify={showToast}
@@ -2749,6 +2799,267 @@ export const AdminDashboard: React.FC = () => {
         onImportComplete={(imported, options) => batchImportMembers(imported, options)}
         existingMembers={members}
       />
+
+      {/* Mobile Quick Actions Sheet (Small Screens & Viewports) */}
+      {isQuickActionsOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick Actions"
+          onClick={() => setIsQuickActionsOpen(false)}
+          className="fixed inset-0 z-50 lg:hidden bg-black/55 backdrop-blur-xs flex items-end justify-center sm:items-center sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg sm:max-w-md bg-white dark:bg-[#1D1D3D] rounded-t-3xl sm:rounded-3xl border-t sm:border border-[#E9EBF5] dark:border-[#2D2D55] px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl"
+          >
+            <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-600 rounded-full mx-auto mb-3 sm:hidden" />
+
+            <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                  Quick Actions
+                </h3>
+                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] truncate">
+                  {currentService.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsQuickActionsOpen(false)}
+                aria-label="Close Quick Actions"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#666A86] dark:text-[#A9ACC8] hover:bg-[#F6F7FC] dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-4.5 h-4.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-3.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  setIsMessageModalOpen(true);
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <MessageCircle className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold leading-tight whitespace-nowrap truncate">
+                    Broadcast
+                  </span>
+                  <span className="block text-[11px] text-white/80 leading-tight truncate mt-0.5">
+                    SMS, email &amp; push
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  navigateTab('pastoral');
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer tabular-nums"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <HeartHandshake className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Pastoral Care
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    {openFollowupCount} open follow-up{openFollowupCount === 1 ? '' : 's'}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  handleQuickArrivalCheckin();
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <Check className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Check People In
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    {hasScheduledService ? 'Door attendance' : 'Schedule required'}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  setIsAdminQrScannerOpen(true);
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <Scan className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Scan QR Pass
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Member or service
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  setIsAddServiceOpen(true);
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <Plus className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Add Service
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Schedule gathering
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  setEditingMember(null);
+                  setIsAddMemberOpen(true);
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <UserPlus className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Add Member
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Register profile
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!currentService?.id || isPlaceholderServiceId(currentService.id)}
+                onClick={() => {
+                  if (!currentService?.id || isPlaceholderServiceId(currentService.id)) return;
+                  setIsQuickActionsOpen(false);
+                  setQrServiceTarget({
+                    id: currentService.id,
+                    name: currentService.name,
+                    date: currentService.date,
+                    startsAt: currentService.startsAt,
+                    endsAt: currentService.endsAt,
+                    dwellMinutes:
+                      currentService.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5,
+                    status: currentService.status,
+                  });
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] disabled:opacity-45 disabled:cursor-not-allowed border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <QrCode className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Service QR
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Door display code
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  requestOpenSettings('radar');
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <Radio className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Campus Radar
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    GPS geofence live
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  navigateTab('history');
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <History className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    History
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5 tabular-nums">
+                    {services.length} service{services.length === 1 ? '' : 's'}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  setIsExportModalOpen(true);
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <Download className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Export CSV
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Attendance report
+                  </span>
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

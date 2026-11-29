@@ -33,6 +33,7 @@ export type SettingsTabId =
   | 'general'
   | 'groups'
   | 'proximity'
+  | 'radar'
   | 'pastoral'
   | 'privacy'
   | 'gateways'

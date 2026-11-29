@@ -956,3 +956,72 @@ export interface ChurchWallPost {
   createdAt: string;
   amens: string[];
 }
+
+export interface ArkeselBalanceDetails {
+  configured: boolean;
+  source: 'tenant' | 'platform_env' | 'none';
+  smsCredits: number | null;
+  mainBalance: number | null;
+  currency: string;
+  fetchedAt: string | null;
+  error?: string | null;
+}
+
+export interface ArkeselSentMessageLog {
+  id: string;
+  source: 'broadcast' | 'pastoral' | 'test' | 'arkesel_api';
+  senderId: string;
+  recipientLabel: string;
+  recipientCount: number;
+  creditsUsed: number;
+  status: 'sent' | 'failed' | 'delivered' | 'pending' | 'validated';
+  subject?: string;
+  messagePreview: string;
+  sentAt: string;
+  provider: string;
+  providerMessageId?: string;
+  errorMessage?: string;
+}
+
+export interface ArkeselCreditPurchase {
+  id: string;
+  organizationId: string;
+  purchasedAt: string;
+  packageName: string;
+  creditsAdded: number;
+  amountPaid: number;
+  currency: string;
+  paymentMethod: string;
+  reference?: string;
+  notes?: string;
+  recordedByEmail?: string;
+  createdAt: string;
+}
+
+export interface ArkeselOverviewSummary {
+  configured: boolean;
+  source: 'tenant' | 'platform_env' | 'none';
+  keyMasked: string | null;
+  defaultSenderId: string;
+  balance: ArkeselBalanceDetails;
+  usage: {
+    totalMessagesSent: number;
+    totalRecipientsReached: number;
+    totalCreditsUsed: number;
+    broadcastCount: number;
+    pastoralSmsCount: number;
+    testSmsCount: number;
+    arkeselApiLogsCount: number;
+    lastSentAt: string | null;
+  };
+  purchasesSummary: {
+    totalPurchasesCount: number;
+    totalCreditsPurchased: number;
+    totalAmountSpent: number;
+    primaryCurrency: string;
+    lastPurchaseAt: string | null;
+  };
+  recentMessages: ArkeselSentMessageLog[];
+  purchases: ArkeselCreditPurchase[];
+}
+

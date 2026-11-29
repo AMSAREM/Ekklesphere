@@ -55,7 +55,15 @@ function computeDistanceAndBearing(
   };
 }
 
-export const ProximitySimulator: React.FC = () => {
+interface ProximitySimulatorProps {
+  embedded?: boolean;
+  onOpenGeofenceSettings?: () => void;
+}
+
+export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
+  embedded = false,
+  onOpenGeofenceSettings,
+}) => {
   const [viewMode, setViewMode] = useState<'radar' | 'apiConsole' | 'qrCheckin'>('apiConsole');
   const {
     systemSettings,
@@ -425,12 +433,31 @@ export const ProximitySimulator: React.FC = () => {
       : '';
 
   return (
-    <div className="max-w-[1100px] mx-auto py-6 px-4 space-y-6">
+    <div
+      className={
+        embedded
+          ? 'space-y-5'
+          : 'max-w-[1100px] mx-auto py-6 px-4 space-y-6'
+      }
+    >
       {/* Title & View Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div
+        className={
+          embedded
+            ? 'bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl p-5 sm:p-6 border border-[#E9EBF5] dark:border-[#2D2D55] shadow-xs flex flex-wrap items-center justify-between gap-4'
+            : 'flex flex-wrap items-center justify-between gap-4'
+        }
+      >
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#1D1B3A] dark:text-[#F2F2FA]">
-            Geofence & Live Premise Verification
+          <h1
+            className={
+              embedded
+                ? 'text-base sm:text-lg font-bold tracking-tight text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-2'
+                : 'text-2xl font-bold tracking-tight text-[#1D1B3A] dark:text-[#F2F2FA]'
+            }
+          >
+            {embedded && <Radar className="w-4 h-4 text-[#6D5CF2] shrink-0" />}
+            <span>Geofence &amp; Live Premise Verification</span>
           </h1>
           <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] max-w-[65ch] mt-1 leading-relaxed">
             Pin your real church premise GPS coordinates, verify live arrivals, and test Service or Member Check-In QR codes.
@@ -438,43 +465,54 @@ export const ProximitySimulator: React.FC = () => {
         </div>
 
         {/* View Toggle */}
-        <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
-          <button
-            type="button"
-            onClick={() => setViewMode('apiConsole')}
-            className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
-              viewMode === 'apiConsole'
-                ? 'bg-[#6D5CF2] text-white shadow-sm'
-                : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
-            }`}
-          >
-            <Server className="w-3.5 h-3.5" />
-            <span>Live GPS Console & Shifts</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('radar')}
-            className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
-              viewMode === 'radar'
-                ? 'bg-[#6D5CF2] text-white shadow-sm'
-                : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
-            }`}
-          >
-            <Radar className="w-3.5 h-3.5" />
-            <span>Live 2D Premise Radar</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('qrCheckin')}
-            className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
-              viewMode === 'qrCheckin'
-                ? 'bg-[#6D5CF2] text-white shadow-sm'
-                : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
-            }`}
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>QR Check-In</span>
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {embedded && onOpenGeofenceSettings && (
+            <button
+              type="button"
+              onClick={onOpenGeofenceSettings}
+              className="px-3 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] text-xs font-bold hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              Geofence Calibration
+            </button>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 dark:bg-slate-800 p-1 rounded-2xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => setViewMode('apiConsole')}
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
+                viewMode === 'apiConsole'
+                  ? 'bg-[#6D5CF2] text-white shadow-sm'
+                  : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
+              }`}
+            >
+              <Server className="w-3.5 h-3.5" />
+              <span>Live GPS Console & Shifts</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('radar')}
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
+                viewMode === 'radar'
+                  ? 'bg-[#6D5CF2] text-white shadow-sm'
+                  : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
+              }`}
+            >
+              <Radar className="w-3.5 h-3.5" />
+              <span>Live 2D Premise Radar</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('qrCheckin')}
+              className={`px-3 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
+                viewMode === 'qrCheckin'
+                  ? 'bg-[#6D5CF2] text-white shadow-sm'
+                  : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A]'
+              }`}
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span>QR Check-In</span>
+            </button>
+          </div>
         </div>
       </div>
 

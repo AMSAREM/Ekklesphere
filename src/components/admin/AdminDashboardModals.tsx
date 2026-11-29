@@ -16,6 +16,7 @@ import {
   Bell,
 } from 'lucide-react';
 import {
+  ArkeselOverviewSummary,
   ChurchGroup,
   FollowupTask,
   Person,
@@ -743,6 +744,8 @@ export interface BroadcastModalProps {
   emailSenderName?: string;
   enablePushNotifications?: boolean;
   communicationStatus?: CommunicationStatusSnapshot;
+  arkeselOverview?: ArkeselOverviewSummary | null;
+  onRefreshArkeselOverview?: () => void;
   onSendBroadcast?: (params: {
     channel: 'push' | 'sms' | 'email';
     audience: string;
@@ -768,6 +771,8 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     emailSenderName,
     enablePushNotifications = true,
     communicationStatus,
+    arkeselOverview,
+    onRefreshArkeselOverview,
     onSendBroadcast,
     onOpenGatewaySettings,
     onNotify,
@@ -813,6 +818,17 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
       emailFromAddress || communicationStatus?.defaultFromEmail || 'Env default sender';
     const effectiveFromName =
       emailSenderName || churchName || communicationStatus?.defaultFromName || 'Church Office';
+    const smsFullText =
+      subject.trim() && !body.trim().startsWith(subject.trim())
+        ? `${subject.trim()}: ${body.trim()}`
+        : body.trim();
+    const smsSegmentsPerRecipient = Math.max(1, Math.ceil((smsFullText.length || 1) / 160));
+    const estimatedSmsCredits = recipientCount * smsSegmentsPerRecipient;
+    const arkeselCreditsRemaining = arkeselOverview?.balance?.smsCredits ?? null;
+    const isInsufficientSmsCredits =
+      channel === 'sms' &&
+      arkeselCreditsRemaining !== null &&
+      estimatedSmsCredits > arkeselCreditsRemaining;
 
     const handleSubmit = async (e: React.FormEvent) => {
       e.preventDefault();
@@ -984,6 +1000,56 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                   </button>
                 )}
               </div>
+
+              {channel === 'sms' && (
+                <div className="mt-2 p-2.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-1.5 tabular-nums">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Arkesel Account Snapshot
+                    </span>
+                    {onRefreshArkeselOverview && (
+                      <button
+                        type="button"
+                        onClick={onRefreshArkeselOverview}
+                        className="inline-flex items-center gap-1 text-[#6D5CF2] dark:text-[#9D90FF] font-semibold hover:underline cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Sync</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div>
+                      <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Credits Left</div>
+                      <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        {arkeselCreditsRemaining != null ? arkeselCreditsRemaining.toLocaleString() : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Wallet</div>
+                      <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        {arkeselOverview?.balance?.mainBalance != null
+                          ? `${arkeselOverview.balance.currency} ${arkeselOverview.balance.mainBalance.toFixed(2)}`
+                          : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Sent / Est. Cost</div>
+                      <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        {(arkeselOverview?.usage?.totalMessagesSent ?? 0).toLocaleString()} sent · ~{estimatedSmsCredits} cr
+                      </div>
+                    </div>
+                  </div>
+                  {isInsufficientSmsCredits && (
+                    <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                      <AlertCircle className="w-3 h-3 shrink-0" />
+                      <span>
+                        Estimated {estimatedSmsCredits.toLocaleString()} credits exceeds remaining balance ({arkeselCreditsRemaining?.toLocaleString()}).
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div>

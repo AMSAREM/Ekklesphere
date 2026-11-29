@@ -2165,17 +2165,18 @@ export const CreatorsPanel: React.FC = () => {
 
       {/* MAIN CONTENT AREA */}
       <main
-        className={`flex-1 max-w-7xl w-full md:w-auto mx-auto min-w-0 overflow-x-clip px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-6 transition-all duration-200 ease-in-out ${
-          isSidebarCollapsed ? 'md:ml-[68px]' : 'md:ml-64'
+        className={`flex-1 w-full min-w-0 overflow-x-clip transition-[padding] duration-200 ease-in-out ${
+          isSidebarCollapsed ? 'md:pl-[68px]' : 'md:pl-64'
         }`}
       >
+        <div className="w-full max-w-[1440px] mx-auto px-3 sm:px-5 md:px-6 lg:px-8 py-4 sm:py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 sm:space-y-6">
         {/* ============================================================== */}
         {/* MODULE 1: EXECUTIVE DASHBOARD */}
         {/* ============================================================== */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
             {/* High-Signal KPI Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
+            <div className="grid grid-cols-1 min-[380px]:grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-3 sm:gap-4 tabular-nums">
               <div className="p-4 rounded-2xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] shadow-xs">
                 <div className="flex items-center justify-between text-xs text-[#666A86] dark:text-[#A9ACC8]">
                   <span className="font-semibold">Organisations</span>
@@ -2228,7 +2229,7 @@ export const CreatorsPanel: React.FC = () => {
                 </div>
               </div>
 
-              <div className="p-4 rounded-2xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] shadow-xs col-span-2 sm:col-span-1">
+              <div className="p-4 rounded-2xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] shadow-xs min-[380px]:col-span-2 sm:col-span-1">
                 <div className="flex items-center justify-between text-xs text-[#666A86] dark:text-[#A9ACC8]">
                   <span className="font-semibold">Engine Health</span>
                   <Server className="w-4 h-4 text-emerald-500" />
@@ -2263,7 +2264,7 @@ export const CreatorsPanel: React.FC = () => {
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   onClick={() => setActiveTab('landing_leads')}
@@ -4962,6 +4963,7 @@ export const CreatorsPanel: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
       </main>
 
       {/* ============================================================== */}

@@ -231,7 +231,7 @@ export const ChurchHomePage: React.FC = () => {
         onOpenPortal={handleOpenAuthPortal}
       />
 
-      <main id="main-content">
+      <main id="main-content" className="w-full min-w-0 overflow-x-clip pb-20 min-[760px]:pb-0">
         <Hero
           church={church}
           searchQuery={searchQuery}

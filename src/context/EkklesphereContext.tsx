@@ -33,6 +33,7 @@ import {
   PastoralCareDispatch,
   PastoralCareMonitorSummary,
   ServiceAbsenceSweepResult,
+  ArkeselOverviewSummary,
 } from '../types/ekklesphere';
 import { canMonitorPastoralCare } from '../constants/portfolios';
 import { pushNotificationService } from '../services/pushNotificationService';
@@ -425,6 +426,20 @@ interface EkklesphereContextType {
   resetSystemSettings: () => Promise<boolean>;
   communicationStatus: CommunicationGatewayStatusState;
   refreshCommunicationStatus: () => Promise<void>;
+  arkeselOverview: ArkeselOverviewSummary | null;
+  isLoadingArkeselOverview: boolean;
+  refreshArkeselOverview: () => Promise<void>;
+  recordArkeselPurchase: (input: {
+    purchasedAt?: string;
+    packageName: string;
+    creditsAdded: number;
+    amountPaid: number;
+    currency?: string;
+    paymentMethod?: string;
+    reference?: string;
+    notes?: string;
+  }) => Promise<{ success: boolean; message: string }>;
+  deleteArkeselPurchase: (purchaseId: string) => Promise<{ success: boolean; message: string }>;
   saveTenantGatewayKeys: (patch: {
     arkeselApiKey?: string;
     clearArkeselApiKey?: boolean;
@@ -2482,6 +2497,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     defaultFromEmail: 'onboarding@resend.dev',
     defaultFromName: 'Ekklesphere Church',
   });
+  const [arkeselOverview, setArkeselOverview] = useState<ArkeselOverviewSummary | null>(null);
+  const [isLoadingArkeselOverview, setIsLoadingArkeselOverview] = useState(false);
   const autoAssignSyncedRef = useRef<string>('');
   const [isUsherOnline, setIsUsherOnline] = useState<boolean>(true);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
@@ -4750,6 +4767,15 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     refreshSystemSettings();
     refreshCommunicationStatus();
+    if (
+      ['admin', 'pastor', 'finance', 'super_admin', 'creator'].includes(
+        String(currentUser?.role || '').toLowerCase()
+      )
+    ) {
+      refreshArkeselOverview();
+    } else {
+      setArkeselOverview(null);
+    }
     refreshChurchGroups();
     refreshLeadershipHistory();
     refreshAuditLogs();
@@ -5015,6 +5041,105 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
+  const refreshArkeselOverview = async (): Promise<void> => {
+    const role = String(currentUser?.role || '').toLowerCase();
+    if (!['admin', 'pastor', 'finance', 'super_admin', 'creator'].includes(role)) {
+      return;
+    }
+    setIsLoadingArkeselOverview(true);
+    try {
+      const res = await fetch('/api/communications/arkesel/overview', {
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.success && data?.overview) {
+        setArkeselOverview(data.overview);
+      }
+    } catch {
+      // keep previous overview snapshot
+    } finally {
+      setIsLoadingArkeselOverview(false);
+    }
+  };
+
+  const recordArkeselPurchase = async (input: {
+    purchasedAt?: string;
+    packageName: string;
+    creditsAdded: number;
+    amountPaid: number;
+    currency?: string;
+    paymentMethod?: string;
+    reference?: string;
+    notes?: string;
+  }): Promise<{ success: boolean; message: string }> => {
+    try {
+      const res = await fetch('/api/communications/arkesel/purchases', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify(input),
+      });
+      if (handleUnauthorizedSession(res.status)) {
+        return { success: false, message: 'Your session expired. Please sign in again.' };
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const msg = data?.message || 'Could not record Arkesel credit purchase.';
+        showToast(msg);
+        return { success: false, message: msg };
+      }
+      if (data?.overview) {
+        setArkeselOverview(data.overview);
+      } else {
+        refreshArkeselOverview().catch(() => {});
+      }
+      refreshAuditLogs().catch(() => {});
+      const msg = data?.message || 'Arkesel credit purchase recorded.';
+      showToast(msg);
+      return { success: true, message: msg };
+    } catch {
+      const msg = 'Network error recording Arkesel credit purchase.';
+      showToast(msg);
+      return { success: false, message: msg };
+    }
+  };
+
+  const deleteArkeselPurchase = async (
+    purchaseId: string
+  ): Promise<{ success: boolean; message: string }> => {
+    try {
+      const res = await fetch(
+        `/api/communications/arkesel/purchases/${encodeURIComponent(purchaseId)}`,
+        {
+          method: 'DELETE',
+          headers: getAuthHeaders(),
+        }
+      );
+      if (handleUnauthorizedSession(res.status)) {
+        return { success: false, message: 'Your session expired. Please sign in again.' };
+      }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const msg = data?.message || 'Could not remove Arkesel purchase entry.';
+        showToast(msg);
+        return { success: false, message: msg };
+      }
+      if (data?.overview) {
+        setArkeselOverview(data.overview);
+      } else {
+        refreshArkeselOverview().catch(() => {});
+      }
+      refreshAuditLogs().catch(() => {});
+      const msg = data?.message || 'Arkesel credit purchase removed.';
+      showToast(msg);
+      return { success: true, message: msg };
+    } catch {
+      const msg = 'Network error removing Arkesel purchase entry.';
+      showToast(msg);
+      return { success: false, message: msg };
+    }
+  };
+
   const saveTenantGatewayKeys = async (patch: {
     arkeselApiKey?: string;
     clearArkeselApiKey?: boolean;
@@ -5048,6 +5173,9 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }));
       } else {
         await refreshCommunicationStatus();
+      }
+      if (patch.arkeselApiKey !== undefined || patch.clearArkeselApiKey) {
+        refreshArkeselOverview().catch(() => {});
       }
       refreshAuditLogs().catch(() => {});
       const msg = data?.message || 'Encrypted tenant gateway credentials saved.';
@@ -5112,6 +5240,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         data.message ||
         `Test SMS dispatched via ${provider} using Sender ID: "${senderId.toUpperCase()}"`;
       showToast(msg);
+      refreshArkeselOverview().catch(() => {});
       refreshAuditLogs().catch(() => {});
       return { success: true, message: msg };
     } catch {
@@ -5174,6 +5303,9 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       const msg = data.message || 'Broadcast sent successfully.';
       showToast(msg);
+      if (params.channel === 'sms') {
+        refreshArkeselOverview().catch(() => {});
+      }
       refreshAuditLogs().catch(() => {});
       return { success: true, sentCount: data.sentCount, message: msg };
     } catch {
@@ -6288,6 +6420,11 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       resetSystemSettings,
       communicationStatus,
       refreshCommunicationStatus,
+      arkeselOverview,
+      isLoadingArkeselOverview,
+      refreshArkeselOverview,
+      recordArkeselPurchase,
+      deleteArkeselPurchase,
       saveTenantGatewayKeys,
       testPaystackGateway,
       sendTestSmsGateway,

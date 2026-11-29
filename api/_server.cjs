@@ -1046,6 +1046,178 @@ async function sendArkeselSms(params) {
     };
   }
 }
+function estimateSmsCredits(message, recipientCount = 1) {
+  const count = Math.max(0, Number(recipientCount) || 0);
+  if (count === 0) return 0;
+  const len = String(message || "").length;
+  const segments = Math.max(1, Math.ceil(len / 160));
+  return segments * count;
+}
+function parseArkeselMonetaryValue(raw, fallbackCurrency = "GHS") {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return { amount: raw, currency: fallbackCurrency };
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return { amount: null, currency: fallbackCurrency };
+    const currencyMatch = trimmed.match(/([A-Za-z]{3})/);
+    const numMatch = trimmed.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+    return {
+      amount: numMatch ? Number(numMatch[0]) : null,
+      currency: currencyMatch ? currencyMatch[1].toUpperCase() : fallbackCurrency
+    };
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw;
+    const amt = obj.amount ?? obj.value ?? obj.balance;
+    const cur = typeof obj.currency === "string" && obj.currency.trim() ? obj.currency.trim().toUpperCase() : fallbackCurrency;
+    const num = typeof amt === "number" ? amt : Number(String(amt ?? "").replace(/,/g, ""));
+    return {
+      amount: Number.isFinite(num) ? num : null,
+      currency: cur
+    };
+  }
+  return { amount: null, currency: fallbackCurrency };
+}
+function parseArkeselCreditsValue(raw) {
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (typeof raw === "string") {
+    const match = raw.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+    if (match) {
+      const parsed = Number(match[0]);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+  }
+  return null;
+}
+async function fetchArkeselBalanceDetails(params) {
+  const apiKey = String(params.apiKey ?? process.env.ARKESEL_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      smsCredits: null,
+      mainBalance: null,
+      currency: "GHS",
+      fetchedAt: null,
+      error: null
+    };
+  }
+  const doFetch = params.fetchImpl || fetch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6e3);
+  try {
+    const resp = await doFetch("https://sms.arkesel.com/api/v2/clients/balance-details", {
+      method: "GET",
+      headers: {
+        "api-key": apiKey,
+        Accept: "application/json"
+      },
+      signal: controller.signal
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok || payload?.status && String(payload.status).toLowerCase() === "error") {
+      return {
+        ok: false,
+        configured: true,
+        smsCredits: null,
+        mainBalance: null,
+        currency: "GHS",
+        fetchedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        error: payload?.message || payload?.error || `Arkesel balance check returned HTTP ${resp.status}.`
+      };
+    }
+    const inner = payload?.data && typeof payload.data === "object" ? payload.data : payload;
+    const smsCredits = parseArkeselCreditsValue(
+      inner?.sms_balance ?? inner?.sms_credits ?? inner?.credits ?? inner?.balance
+    );
+    const defaultCur = typeof inner?.currency === "string" && inner.currency.trim() ? inner.currency.trim().toUpperCase() : "GHS";
+    const parsedMain = parseArkeselMonetaryValue(inner?.main_balance ?? inner?.wallet_balance, defaultCur);
+    return {
+      ok: true,
+      configured: true,
+      smsCredits,
+      mainBalance: parsedMain.amount,
+      currency: parsedMain.currency || defaultCur,
+      fetchedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      error: null
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      smsCredits: null,
+      mainBalance: null,
+      currency: "GHS",
+      fetchedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      error: err?.name === "AbortError" ? "Arkesel balance request timed out." : err?.message || "Unable to reach Arkesel balance API."
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function fetchArkeselSmsHistory(params) {
+  const apiKey = String(params.apiKey ?? process.env.ARKESEL_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return { ok: false, logs: [], error: null };
+  }
+  const doFetch = params.fetchImpl || fetch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6e3);
+  try {
+    const resp = await doFetch("https://sms.arkesel.com/api/v2/sms", {
+      method: "GET",
+      headers: {
+        "api-key": apiKey,
+        Accept: "application/json"
+      },
+      signal: controller.signal
+    });
+    const payload = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        ok: false,
+        logs: [],
+        error: payload?.message || payload?.error || `Arkesel SMS history returned HTTP ${resp.status}.`
+      };
+    }
+    const rawList = Array.isArray(payload?.data?.data) ? payload.data.data : Array.isArray(payload?.data) ? payload.data : Array.isArray(payload?.sms) ? payload.sms : Array.isArray(payload) ? payload : [];
+    const maxItems = Math.max(1, Math.min(params.limit || 40, 100));
+    const logs = rawList.slice(0, maxItems).map((item, idx) => {
+      const msgText = String(item?.message || item?.body || item?.content || "").trim();
+      const recipientRaw = item?.recipient || item?.to || item?.recipients || item?.msisdn || "Recipient";
+      const recipientLabel = Array.isArray(recipientRaw) ? `${recipientRaw.length} recipient${recipientRaw.length === 1 ? "" : "s"}` : String(recipientRaw);
+      const rawStatus = String(item?.status || "delivered").toLowerCase();
+      const status = rawStatus.includes("fail") || rawStatus.includes("reject") || rawStatus.includes("error") ? "failed" : rawStatus.includes("pend") || rawStatus.includes("queue") ? "pending" : rawStatus.includes("deliv") ? "delivered" : "sent";
+      const creditsVal = parseArkeselCreditsValue(item?.sms_count ?? item?.credits ?? item?.units);
+      const sentAtRaw = item?.sent_at || item?.created_at || item?.date || (/* @__PURE__ */ new Date()).toISOString();
+      return {
+        id: `ark-${String(item?.id || item?.sms_id || idx)}`,
+        source: "arkesel_api",
+        senderId: String(item?.sender || item?.sender_id || "ARKESEL").toUpperCase(),
+        recipientLabel,
+        recipientCount: Array.isArray(recipientRaw) ? recipientRaw.length : 1,
+        creditsUsed: creditsVal !== null ? creditsVal : estimateSmsCredits(msgText, 1),
+        status,
+        messagePreview: msgText.slice(0, 140),
+        sentAt: String(sentAtRaw),
+        provider: "Arkesel SMS",
+        providerMessageId: item?.id ? String(item.id) : void 0
+      };
+    });
+    return { ok: true, logs, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      logs: [],
+      error: err?.name === "AbortError" ? "Arkesel SMS log request timed out." : err?.message || "Unable to reach Arkesel SMS history API."
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 async function sendResendEmail(params) {
   const status = getCommunicationGatewayStatus();
   const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? "").trim();
@@ -2813,6 +2985,7 @@ var PlatformStore = class {
     this.userCredentials = /* @__PURE__ */ new Map();
     this.tempPasswordByCredId = /* @__PURE__ */ new Map();
     this.gatewaySecretsByOrg = /* @__PURE__ */ new Map();
+    this.arkeselPurchasesByOrg = /* @__PURE__ */ new Map();
     this.createOrganization = this.createOrganisation.bind(this);
     this.getOrganizationById = this.getOrganisationById.bind(this);
     this.listOrganizations = this.listOrganisations.bind(this);
@@ -2903,6 +3076,7 @@ var PlatformStore = class {
     this.userCredentials.clear();
     this.tempPasswordByCredId.clear();
     this.gatewaySecretsByOrg.clear();
+    this.arkeselPurchasesByOrg.clear();
     this.customSupabaseClientOverride = null;
     this.customSupabaseAuthVerifier = null;
     this.landingLeads.clear();
@@ -6151,6 +6325,318 @@ var PlatformStore = class {
       ipAddress: actor?.ipAddress || null
     });
     return this.getTenantGatewayConfigSummary(orgId);
+  }
+  normalizeArkeselPurchasesList(raw, fallbackOrgId) {
+    if (!Array.isArray(raw)) return [];
+    const normalized = raw.filter((item) => Boolean(item && typeof item === "object")).map((item) => ({
+      id: String(item.id || `ark-pur-${(0, import_crypto4.randomUUID)().slice(0, 8)}`),
+      organizationId: String(item.organizationId || fallbackOrgId),
+      purchasedAt: String(item.purchasedAt || item.createdAt || (/* @__PURE__ */ new Date()).toISOString()),
+      packageName: String(item.packageName || "SMS Credit Bundle"),
+      creditsAdded: Math.max(0, Number(item.creditsAdded) || 0),
+      amountPaid: Math.max(0, Number(item.amountPaid) || 0),
+      currency: String(item.currency || "GHS").toUpperCase(),
+      paymentMethod: String(item.paymentMethod || "Mobile Money"),
+      reference: item.reference ? String(item.reference) : void 0,
+      notes: item.notes ? String(item.notes) : void 0,
+      recordedByEmail: item.recordedByEmail ? String(item.recordedByEmail) : void 0,
+      createdAt: String(item.createdAt || item.purchasedAt || (/* @__PURE__ */ new Date()).toISOString())
+    }));
+    normalized.sort(
+      (a, b) => new Date(b.purchasedAt).getTime() - new Date(a.purchasedAt).getTime()
+    );
+    return normalized;
+  }
+  async listArkeselPurchases(organizationId) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    if (!orgId) return [];
+    const sb = this.activeSupabase;
+    if (sb && UUID_REGEX2.test(orgId)) {
+      const { data: orgRow, error } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
+      if (!error && orgRow) {
+        const rawSettings = orgRow.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
+        return this.normalizeArkeselPurchasesList(rawSettings._arkesel_purchases, orgId);
+      }
+    }
+    return this.normalizeArkeselPurchasesList(this.arkeselPurchasesByOrg.get(orgId), orgId);
+  }
+  async recordArkeselPurchase(organizationId, input, actor) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const purchasedAtRaw = (input.purchasedAt || "").trim();
+    const purchasedAt = purchasedAtRaw ? Number.isNaN(Date.parse(purchasedAtRaw)) ? nowIso : new Date(purchasedAtRaw).toISOString() : nowIso;
+    const purchase = {
+      id: `ark-pur-${(0, import_crypto4.randomUUID)().slice(0, 8)}`,
+      organizationId: orgId,
+      purchasedAt,
+      packageName: input.packageName.trim(),
+      creditsAdded: Math.max(1, Math.round(Number(input.creditsAdded) || 0)),
+      amountPaid: Math.max(0, Number(input.amountPaid) || 0),
+      currency: (input.currency || "GHS").trim().toUpperCase(),
+      paymentMethod: (input.paymentMethod || "Mobile Money").trim(),
+      reference: input.reference?.trim() || void 0,
+      notes: input.notes?.trim() || void 0,
+      recordedByEmail: actor?.email || "admin@ekklesphere.church",
+      createdAt: nowIso
+    };
+    const existing = await this.listArkeselPurchases(orgId);
+    const updatedList = this.normalizeArkeselPurchasesList([purchase, ...existing], orgId);
+    const sb = this.activeSupabase;
+    if (sb && UUID_REGEX2.test(orgId)) {
+      const { data: orgRow, error: readErr } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
+      if (readErr) {
+        throw new Error(`Failed to read organization settings in Supabase: ${readErr.message}`);
+      }
+      const rawSettings = orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
+      const nextSettings = {
+        ...rawSettings,
+        _arkesel_purchases: updatedList
+      };
+      const { error: writeErr } = await sb.from("organizations").update({ settings: nextSettings, updated_at: nowIso }).eq("id", orgId);
+      if (writeErr) {
+        throw new Error(`Failed to persist Arkesel purchase in Supabase: ${writeErr.message}`);
+      }
+    } else {
+      this.arkeselPurchasesByOrg.set(orgId, updatedList);
+    }
+    await this.appendAuditLog({
+      organizationId: orgId,
+      actorId: actor?.id || null,
+      actorEmail: actor?.email || "admin@ekklesphere.church",
+      actorRole: actor?.role || "admin",
+      action: "arkesel.purchase_recorded",
+      targetType: "sms_credits",
+      targetId: purchase.id,
+      metadata: {
+        packageName: purchase.packageName,
+        creditsAdded: purchase.creditsAdded,
+        amountPaid: purchase.amountPaid,
+        currency: purchase.currency,
+        paymentMethod: purchase.paymentMethod,
+        reference: purchase.reference || null,
+        purchasedAt: purchase.purchasedAt
+      },
+      ipAddress: actor?.ipAddress || null
+    });
+    return { purchase, purchases: updatedList };
+  }
+  async deleteArkeselPurchase(organizationId, purchaseId, actor) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    const existing = await this.listArkeselPurchases(orgId);
+    const removed = existing.find((p) => p.id === purchaseId);
+    if (!removed) {
+      return { deleted: false, purchases: existing };
+    }
+    const updatedList = existing.filter((p) => p.id !== purchaseId);
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const sb = this.activeSupabase;
+    if (sb && UUID_REGEX2.test(orgId)) {
+      const { data: orgRow, error: readErr } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
+      if (readErr) {
+        throw new Error(`Failed to read organization settings in Supabase: ${readErr.message}`);
+      }
+      const rawSettings = orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
+      const nextSettings = {
+        ...rawSettings,
+        _arkesel_purchases: updatedList
+      };
+      const { error: writeErr } = await sb.from("organizations").update({ settings: nextSettings, updated_at: nowIso }).eq("id", orgId);
+      if (writeErr) {
+        throw new Error(`Failed to delete Arkesel purchase in Supabase: ${writeErr.message}`);
+      }
+    } else {
+      this.arkeselPurchasesByOrg.set(orgId, updatedList);
+    }
+    await this.appendAuditLog({
+      organizationId: orgId,
+      actorId: actor?.id || null,
+      actorEmail: actor?.email || "admin@ekklesphere.church",
+      actorRole: actor?.role || "admin",
+      action: "arkesel.purchase_deleted",
+      targetType: "sms_credits",
+      targetId: purchaseId,
+      metadata: {
+        packageName: removed.packageName,
+        creditsAdded: removed.creditsAdded,
+        amountPaid: removed.amountPaid,
+        currency: removed.currency
+      },
+      ipAddress: actor?.ipAddress || null
+    });
+    return { deleted: true, purchases: updatedList };
+  }
+  async getArkeselOverview(organizationId) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    const [gatewaySummary, resolvedArkesel, settingsRes, auditLogs, pastoralDispatches, purchases] = await Promise.all([
+      this.getTenantGatewayConfigSummary(orgId),
+      this.getResolvedArkeselApiKey(orgId),
+      this.getSystemSettings(orgId).catch(() => null),
+      this.listAuditLogs({ organizationId: orgId, limit: 250 }).catch(() => []),
+      this.listPastoralCareDispatches(orgId, 250).catch(() => []),
+      this.listArkeselPurchases(orgId).catch(() => [])
+    ]);
+    const defaultSenderId = (settingsRes?.settings?.smsSenderId || process.env.ARKESEL_SENDER_ID || "EKKLESPHERE").trim().toUpperCase().slice(0, 11);
+    const [balanceRes, historyRes] = resolvedArkesel.apiKey ? await Promise.all([
+      fetchArkeselBalanceDetails({ apiKey: resolvedArkesel.apiKey }),
+      fetchArkeselSmsHistory({ apiKey: resolvedArkesel.apiKey, limit: 40 })
+    ]) : [
+      {
+        ok: false,
+        configured: false,
+        smsCredits: null,
+        mainBalance: null,
+        currency: settingsRes?.settings?.currency || "GHS",
+        fetchedAt: null,
+        error: null
+      },
+      { ok: false, logs: [], error: null }
+    ];
+    const orgMessages = [];
+    let broadcastCount = 0;
+    let testSmsCount = 0;
+    let pastoralSmsCount = 0;
+    let totalRecipientsReached = 0;
+    let totalCreditsUsed = 0;
+    for (const row of auditLogs) {
+      const meta = row.metadata || {};
+      if (row.action === "communication.broadcast_sms") {
+        const sentCount = Math.max(0, Number(meta.sentCount || 0));
+        const preview = String(meta.messagePreview || meta.subject || `Broadcast to ${meta.audience || "congregation"}`);
+        const credits = typeof meta.creditsUsed === "number" && meta.creditsUsed >= 0 ? meta.creditsUsed : estimateSmsCredits(preview, sentCount || 1);
+        broadcastCount += 1;
+        totalRecipientsReached += sentCount;
+        totalCreditsUsed += credits;
+        orgMessages.push({
+          id: `audit-${row.id}`,
+          source: "broadcast",
+          senderId: String(meta.senderId || defaultSenderId).toUpperCase(),
+          recipientLabel: meta.audience ? `Audience: ${String(meta.audience)}` : `${sentCount} recipient(s)`,
+          recipientCount: sentCount,
+          creditsUsed: credits,
+          status: "sent",
+          subject: meta.subject ? String(meta.subject) : void 0,
+          messagePreview: preview,
+          sentAt: row.createdAt,
+          provider: String(meta.provider || "Arkesel SMS")
+        });
+      } else if (row.action === "sms.test_sent_live" || row.action === "sms.test_dispatched") {
+        const isLive = row.action === "sms.test_sent_live";
+        const recipientCount = Math.max(0, Number(meta.recipientCount || 0));
+        const credits = isLive ? typeof meta.creditsUsed === "number" ? meta.creditsUsed : Math.max(1, recipientCount) : 0;
+        if (isLive) {
+          testSmsCount += 1;
+          totalRecipientsReached += recipientCount;
+          totalCreditsUsed += credits;
+        }
+        orgMessages.push({
+          id: `audit-${row.id}`,
+          source: "test",
+          senderId: String(meta.senderId || defaultSenderId).toUpperCase(),
+          recipientLabel: meta.recipientPhoneMasked ? `Test (${String(meta.recipientPhoneMasked)})` : isLive ? `${recipientCount || 1} test recipient` : "Payload validation check",
+          recipientCount,
+          creditsUsed: credits,
+          status: isLive ? "sent" : "validated",
+          messagePreview: String(
+            meta.messagePreview || (isLive ? "Live Arkesel test SMS verification" : "Gateway configuration validation test")
+          ),
+          sentAt: String(meta.dispatchedAt || row.createdAt),
+          provider: String(meta.provider || "Arkesel SMS")
+        });
+      }
+    }
+    for (const d of pastoralDispatches) {
+      if (d.channel !== "sms") continue;
+      if (d.provider && !d.provider.toLowerCase().includes("arkesel")) continue;
+      const isSent = d.status === "sent";
+      const credits = isSent ? estimateSmsCredits(d.messageBody || "", 1) : 0;
+      if (isSent) {
+        pastoralSmsCount += 1;
+        totalRecipientsReached += 1;
+        totalCreditsUsed += credits;
+      }
+      orgMessages.push({
+        id: `disp-${d.id}`,
+        source: "pastoral",
+        senderId: defaultSenderId,
+        recipientLabel: d.recipientName ? `${d.recipientName}${d.recipientPhone ? ` \xB7 ${d.recipientPhone}` : ""}` : d.recipientPhone || "Member",
+        recipientCount: 1,
+        creditsUsed: credits,
+        status: isSent ? "sent" : "failed",
+        subject: d.dispatchType === "leader_reminder" ? "Leader Care Reminder" : d.dispatchType === "absent_member_alert" ? "Absentee Care Alert" : "Pastoral SMS",
+        messagePreview: String(d.messageBody || "").slice(0, 140),
+        sentAt: d.createdAt,
+        provider: d.provider || "Arkesel SMS",
+        errorMessage: d.errorMessage
+      });
+    }
+    const includeProviderLogs = resolvedArkesel.source === "tenant" && historyRes.ok;
+    const arkeselApiLogs = includeProviderLogs ? historyRes.logs : [];
+    const arkeselApiLogsCount = arkeselApiLogs.length;
+    const mergedMessages = [...orgMessages];
+    if (includeProviderLogs) {
+      for (const apiLog of arkeselApiLogs) {
+        const apiTime = new Date(apiLog.sentAt).getTime();
+        const isDuplicate = orgMessages.some((localLog) => {
+          const localTime = new Date(localLog.sentAt).getTime();
+          const closeInTime = Number.isFinite(apiTime) && Number.isFinite(localTime) && Math.abs(apiTime - localTime) <= 12e4;
+          return closeInTime && apiLog.messagePreview && localLog.messagePreview && localLog.messagePreview.slice(0, 40).toLowerCase() === apiLog.messagePreview.slice(0, 40).toLowerCase();
+        });
+        if (!isDuplicate) {
+          mergedMessages.push(apiLog);
+        }
+      }
+    }
+    mergedMessages.sort(
+      (a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime()
+    );
+    const orgSentDispatches = broadcastCount + testSmsCount + pastoralSmsCount;
+    const totalMessagesSent = resolvedArkesel.source === "tenant" ? Math.max(orgSentDispatches, arkeselApiLogsCount) : orgSentDispatches;
+    const totalCreditsPurchased = purchases.reduce(
+      (sum, p) => sum + Number(p.creditsAdded || 0),
+      0
+    );
+    const totalAmountSpent = purchases.reduce(
+      (sum, p) => sum + Number(p.amountPaid || 0),
+      0
+    );
+    return {
+      configured: gatewaySummary.arkeselConfigured,
+      source: gatewaySummary.arkeselSource,
+      keyMasked: gatewaySummary.arkeselKeyMasked,
+      defaultSenderId,
+      balance: {
+        configured: Boolean(resolvedArkesel.apiKey),
+        source: resolvedArkesel.source,
+        smsCredits: balanceRes.smsCredits,
+        mainBalance: balanceRes.mainBalance,
+        currency: balanceRes.currency || settingsRes?.settings?.currency || "GHS",
+        fetchedAt: balanceRes.fetchedAt,
+        error: balanceRes.error || null
+      },
+      usage: {
+        totalMessagesSent,
+        totalRecipientsReached,
+        totalCreditsUsed,
+        broadcastCount,
+        pastoralSmsCount,
+        testSmsCount,
+        arkeselApiLogsCount,
+        lastSentAt: mergedMessages[0]?.sentAt || null
+      },
+      purchasesSummary: {
+        totalPurchasesCount: purchases.length,
+        totalCreditsPurchased,
+        totalAmountSpent: Number(totalAmountSpent.toFixed(2)),
+        primaryCurrency: purchases[0]?.currency || settingsRes?.settings?.currency || balanceRes.currency || "GHS",
+        lastPurchaseAt: purchases[0]?.purchasedAt || null
+      },
+      recentMessages: mergedMessages.slice(0, 50),
+      purchases
+    };
   }
   mapSupabaseChurchGroupRow(row) {
     return {
@@ -16885,6 +17371,8 @@ app.post(
         });
       }
     }
+    const testMessageText = parsed.data.message || `Test SMS from ${parsed.data.senderId.toUpperCase()} confirmed at ${dispatchedAt.slice(11, 16)} UTC.`;
+    const maskedPhone = recipientPhone ? recipientPhone.length > 4 ? `${"*".repeat(Math.max(0, recipientPhone.length - 4))}${recipientPhone.slice(-4)}` : recipientPhone : null;
     await platformStore.appendAuditLog({
       organizationId: req.organizationId,
       actorId: req.user?.id || null,
@@ -16899,6 +17387,9 @@ app.post(
         arkeselConfigured,
         arkeselSource: resolvedArkesel.source,
         recipientCount: liveResult ? liveResult.sentCount : 0,
+        recipientPhoneMasked: maskedPhone,
+        creditsUsed: liveResult?.ok ? estimateSmsCredits(testMessageText, liveResult.sentCount) : 0,
+        messagePreview: testMessageText.slice(0, 140),
         dispatchedAt
       },
       ipAddress: getClientIpKey(req)
@@ -17069,6 +17560,9 @@ app.post(
             senderId: smsResult.senderId,
             keySource: resolvedArkesel.source,
             audience,
+            subject,
+            messagePreview: smsText.slice(0, 140),
+            creditsUsed: estimateSmsCredits(smsText, smsResult.sentCount),
             sentCount: smsResult.sentCount,
             invalidCount: smsResult.invalidCount
           },
@@ -17163,6 +17657,116 @@ app.post(
       return res.status(500).json({
         error: "broadcast_dispatch_failed",
         message: err?.message || "Failed to dispatch broadcast message."
+      });
+    }
+  }
+);
+var ArkeselPurchaseSchema = import_zod2.z.object({
+  purchasedAt: import_zod2.z.string().trim().max(64).optional(),
+  packageName: import_zod2.z.string().trim().min(2).max(120),
+  creditsAdded: import_zod2.z.coerce.number().int().min(1).max(1e7),
+  amountPaid: import_zod2.z.coerce.number().min(0).max(1e7),
+  currency: import_zod2.z.string().trim().min(3).max(6).default("GHS"),
+  paymentMethod: import_zod2.z.string().trim().min(2).max(64).default("Mobile Money"),
+  reference: import_zod2.z.string().trim().max(120).optional(),
+  notes: import_zod2.z.string().trim().max(300).optional()
+});
+app.get(
+  "/api/communications/arkesel/overview",
+  requireAuthRole("admin", "pastor", "finance", "super_admin", "creator"),
+  requireActiveLicense,
+  async (req, res) => {
+    try {
+      const overview = await platformStore.getArkeselOverview(req.organizationId);
+      return res.status(200).json({
+        success: true,
+        overview
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: "arkesel_overview_failed",
+        message: err?.message || "Unable to load Arkesel SMS credits and usage overview."
+      });
+    }
+  }
+);
+app.post(
+  "/api/communications/arkesel/purchases",
+  requireAuthRole("admin", "finance", "super_admin", "creator"),
+  requireActiveLicense,
+  async (req, res) => {
+    const parsed = ArkeselPurchaseSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Valid bundle name, SMS credits count, and amount paid are required."
+      });
+    }
+    try {
+      const { purchase } = await platformStore.recordArkeselPurchase(
+        req.organizationId,
+        parsed.data,
+        {
+          id: req.user?.id || null,
+          email: req.user?.email || "admin@ekklesphere.church",
+          role: req.user?.role || "admin",
+          ipAddress: getClientIpKey(req)
+        }
+      );
+      const overview = await platformStore.getArkeselOverview(req.organizationId);
+      return res.status(201).json({
+        success: true,
+        purchase,
+        overview,
+        message: `Recorded ${purchase.creditsAdded.toLocaleString()} SMS credits (${purchase.packageName}).`
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: "arkesel_purchase_record_failed",
+        message: err?.message || "Failed to record Arkesel credit purchase."
+      });
+    }
+  }
+);
+app.delete(
+  "/api/communications/arkesel/purchases/:id",
+  requireAuthRole("admin", "finance", "super_admin", "creator"),
+  requireActiveLicense,
+  async (req, res) => {
+    try {
+      const purchaseId = String(req.params.id || "").trim();
+      if (!purchaseId) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: "Purchase ID is required."
+        });
+      }
+      const { deleted } = await platformStore.deleteArkeselPurchase(
+        req.organizationId,
+        purchaseId,
+        {
+          id: req.user?.id || null,
+          email: req.user?.email || "admin@ekklesphere.church",
+          role: req.user?.role || "admin",
+          ipAddress: getClientIpKey(req)
+        }
+      );
+      if (!deleted) {
+        return res.status(404).json({
+          error: "not_found",
+          message: "Arkesel purchase record not found."
+        });
+      }
+      const overview = await platformStore.getArkeselOverview(req.organizationId);
+      return res.status(200).json({
+        success: true,
+        overview,
+        message: "Arkesel credit purchase entry removed."
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: "arkesel_purchase_delete_failed",
+        message: err?.message || "Failed to delete Arkesel purchase entry."
       });
     }
   }

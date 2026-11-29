@@ -48,6 +48,7 @@ import type { ImportDuplicateMode } from './src/shared/memberImportValidation.ts
 import { MediaProxyError, proxyExternalImage } from './src/server/mediaProxy.ts';
 import {
   buildHtmlFromPlainText,
+  estimateSmsCredits,
   getCommunicationGatewayStatus,
   sendArkeselSms,
   sendResendEmail,
@@ -1978,6 +1979,15 @@ app.post(
       }
     }
 
+    const testMessageText =
+      parsed.data.message ||
+      `Test SMS from ${parsed.data.senderId.toUpperCase()} confirmed at ${dispatchedAt.slice(11, 16)} UTC.`;
+    const maskedPhone = recipientPhone
+      ? recipientPhone.length > 4
+        ? `${'*'.repeat(Math.max(0, recipientPhone.length - 4))}${recipientPhone.slice(-4)}`
+        : recipientPhone
+      : null;
+
     await platformStore.appendAuditLog({
       organizationId: req.organizationId!,
       actorId: req.user?.id || null,
@@ -1992,6 +2002,9 @@ app.post(
         arkeselConfigured,
         arkeselSource: resolvedArkesel.source,
         recipientCount: liveResult ? liveResult.sentCount : 0,
+        recipientPhoneMasked: maskedPhone,
+        creditsUsed: liveResult?.ok ? estimateSmsCredits(testMessageText, liveResult.sentCount) : 0,
+        messagePreview: testMessageText.slice(0, 140),
         dispatchedAt,
       },
       ipAddress: getClientIpKey(req),
@@ -2188,6 +2201,9 @@ app.post(
             senderId: smsResult.senderId,
             keySource: resolvedArkesel.source,
             audience,
+            subject,
+            messagePreview: smsText.slice(0, 140),
+            creditsUsed: estimateSmsCredits(smsText, smsResult.sentCount),
             sentCount: smsResult.sentCount,
             invalidCount: smsResult.invalidCount,
           },
@@ -2295,6 +2311,123 @@ app.post(
       return res.status(500).json({
         error: 'broadcast_dispatch_failed',
         message: err?.message || 'Failed to dispatch broadcast message.',
+      });
+    }
+  }
+);
+
+const ArkeselPurchaseSchema = z.object({
+  purchasedAt: z.string().trim().max(64).optional(),
+  packageName: z.string().trim().min(2).max(120),
+  creditsAdded: z.coerce.number().int().min(1).max(10_000_000),
+  amountPaid: z.coerce.number().min(0).max(10_000_000),
+  currency: z.string().trim().min(3).max(6).default('GHS'),
+  paymentMethod: z.string().trim().min(2).max(64).default('Mobile Money'),
+  reference: z.string().trim().max(120).optional(),
+  notes: z.string().trim().max(300).optional(),
+});
+
+app.get(
+  '/api/communications/arkesel/overview',
+  requireAuthRole('admin', 'pastor', 'finance', 'super_admin', 'creator'),
+  requireActiveLicense,
+  async (req: Request, res: Response) => {
+    try {
+      const overview = await platformStore.getArkeselOverview(req.organizationId!);
+      return res.status(200).json({
+        success: true,
+        overview,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: 'arkesel_overview_failed',
+        message: err?.message || 'Unable to load Arkesel SMS credits and usage overview.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/communications/arkesel/purchases',
+  requireAuthRole('admin', 'finance', 'super_admin', 'creator'),
+  requireActiveLicense,
+  async (req: Request, res: Response) => {
+    const parsed = ArkeselPurchaseSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message:
+          parsed.error.issues[0]?.message ||
+          'Valid bundle name, SMS credits count, and amount paid are required.',
+      });
+    }
+
+    try {
+      const { purchase } = await platformStore.recordArkeselPurchase(
+        req.organizationId!,
+        parsed.data,
+        {
+          id: req.user?.id || null,
+          email: req.user?.email || 'admin@ekklesphere.church',
+          role: req.user?.role || 'admin',
+          ipAddress: getClientIpKey(req),
+        }
+      );
+      const overview = await platformStore.getArkeselOverview(req.organizationId!);
+      return res.status(201).json({
+        success: true,
+        purchase,
+        overview,
+        message: `Recorded ${purchase.creditsAdded.toLocaleString()} SMS credits (${purchase.packageName}).`,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: 'arkesel_purchase_record_failed',
+        message: err?.message || 'Failed to record Arkesel credit purchase.',
+      });
+    }
+  }
+);
+
+app.delete(
+  '/api/communications/arkesel/purchases/:id',
+  requireAuthRole('admin', 'finance', 'super_admin', 'creator'),
+  requireActiveLicense,
+  async (req: Request, res: Response) => {
+    try {
+      const purchaseId = String(req.params.id || '').trim();
+      if (!purchaseId) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message: 'Purchase ID is required.',
+        });
+      }
+      const { deleted } = await platformStore.deleteArkeselPurchase(
+        req.organizationId!,
+        purchaseId,
+        {
+          id: req.user?.id || null,
+          email: req.user?.email || 'admin@ekklesphere.church',
+          role: req.user?.role || 'admin',
+          ipAddress: getClientIpKey(req),
+        }
+      );
+      if (!deleted) {
+        return res.status(404).json({
+          error: 'not_found',
+          message: 'Arkesel purchase record not found.',
+        });
+      }
+      const overview = await platformStore.getArkeselOverview(req.organizationId!);
+      return res.status(200).json({
+        success: true,
+        overview,
+        message: 'Arkesel credit purchase entry removed.',
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: 'arkesel_purchase_delete_failed',
+        message: err?.message || 'Failed to delete Arkesel purchase entry.',
       });
     }
   }

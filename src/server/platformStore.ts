@@ -25,7 +25,14 @@ import {
   type ChurchRole,
 } from '../../lib/auth.ts';
 import { detectPaystackMode } from './paystackService.ts';
-import { sendArkeselSms, sendResendEmail, normalizeArkeselPhone } from './communicationsService.ts';
+import {
+  estimateSmsCredits,
+  fetchArkeselBalanceDetails,
+  fetchArkeselSmsHistory,
+  sendArkeselSms,
+  sendResendEmail,
+  normalizeArkeselPhone,
+} from './communicationsService.ts';
 import { churchWallStore } from './churchWallStore.ts';
 import { resolveServiceWindow, type BinaryServiceStatus } from '../utils/serviceStatus.ts';
 import {
@@ -41,6 +48,9 @@ import {
 import { resolveMemberBirthFields } from '../utils/birthMonth.ts';
 import { normalizeMemberDepartmentFields } from '../utils/memberDepartments.ts';
 import type {
+  ArkeselCreditPurchase,
+  ArkeselOverviewSummary,
+  ArkeselSentMessageLog,
   BillingCycle,
   ChurchGroup,
   ChurchGroupCategory,
@@ -523,6 +533,7 @@ class PlatformStore {
       updatedAt?: string | null;
     }
   >();
+  private arkeselPurchasesByOrg = new Map<string, ArkeselCreditPurchase[]>();
 
   constructor() {
     this.isTestRuntime = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
@@ -660,6 +671,7 @@ class PlatformStore {
     this.userCredentials.clear();
     this.tempPasswordByCredId.clear();
     this.gatewaySecretsByOrg.clear();
+    this.arkeselPurchasesByOrg.clear();
     this.customSupabaseClientOverride = null;
     this.customSupabaseAuthVerifier = null;
     this.landingLeads.clear();
@@ -5003,6 +5015,445 @@ class PlatformStore {
     });
 
     return this.getTenantGatewayConfigSummary(orgId);
+  }
+
+  private normalizeArkeselPurchasesList(
+    raw: unknown,
+    fallbackOrgId: string
+  ): ArkeselCreditPurchase[] {
+    if (!Array.isArray(raw)) return [];
+    const normalized = raw
+      .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+      .map((item) => ({
+        id: String(item.id || `ark-pur-${randomUUID().slice(0, 8)}`),
+        organizationId: String(item.organizationId || fallbackOrgId),
+        purchasedAt: String(item.purchasedAt || item.createdAt || new Date().toISOString()),
+        packageName: String(item.packageName || 'SMS Credit Bundle'),
+        creditsAdded: Math.max(0, Number(item.creditsAdded) || 0),
+        amountPaid: Math.max(0, Number(item.amountPaid) || 0),
+        currency: String(item.currency || 'GHS').toUpperCase(),
+        paymentMethod: String(item.paymentMethod || 'Mobile Money'),
+        reference: item.reference ? String(item.reference) : undefined,
+        notes: item.notes ? String(item.notes) : undefined,
+        recordedByEmail: item.recordedByEmail ? String(item.recordedByEmail) : undefined,
+        createdAt: String(item.createdAt || item.purchasedAt || new Date().toISOString()),
+      }));
+    normalized.sort(
+      (a, b) => new Date(b.purchasedAt).getTime() - new Date(a.purchasedAt).getTime()
+    );
+    return normalized;
+  }
+
+  public async listArkeselPurchases(organizationId: string): Promise<ArkeselCreditPurchase[]> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+    if (!orgId) return [];
+
+    const sb = this.activeSupabase;
+    if (sb && UUID_REGEX.test(orgId)) {
+      const { data: orgRow, error } = await sb
+        .from('organizations')
+        .select('settings')
+        .eq('id', orgId)
+        .maybeSingle();
+      if (!error && orgRow) {
+        const rawSettings =
+          orgRow.settings && typeof orgRow.settings === 'object'
+            ? (orgRow.settings as Record<string, unknown>)
+            : {};
+        return this.normalizeArkeselPurchasesList(rawSettings._arkesel_purchases, orgId);
+      }
+    }
+
+    return this.normalizeArkeselPurchasesList(this.arkeselPurchasesByOrg.get(orgId), orgId);
+  }
+
+  public async recordArkeselPurchase(
+    organizationId: string,
+    input: {
+      purchasedAt?: string;
+      packageName: string;
+      creditsAdded: number;
+      amountPaid: number;
+      currency?: string;
+      paymentMethod?: string;
+      reference?: string;
+      notes?: string;
+    },
+    actor?: { id?: string | null; email?: string; role?: string; ipAddress?: string | null }
+  ): Promise<{ purchase: ArkeselCreditPurchase; purchases: ArkeselCreditPurchase[] }> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+    const nowIso = new Date().toISOString();
+    const purchasedAtRaw = (input.purchasedAt || '').trim();
+    const purchasedAt = purchasedAtRaw
+      ? Number.isNaN(Date.parse(purchasedAtRaw))
+        ? nowIso
+        : new Date(purchasedAtRaw).toISOString()
+      : nowIso;
+
+    const purchase: ArkeselCreditPurchase = {
+      id: `ark-pur-${randomUUID().slice(0, 8)}`,
+      organizationId: orgId,
+      purchasedAt,
+      packageName: input.packageName.trim(),
+      creditsAdded: Math.max(1, Math.round(Number(input.creditsAdded) || 0)),
+      amountPaid: Math.max(0, Number(input.amountPaid) || 0),
+      currency: (input.currency || 'GHS').trim().toUpperCase(),
+      paymentMethod: (input.paymentMethod || 'Mobile Money').trim(),
+      reference: input.reference?.trim() || undefined,
+      notes: input.notes?.trim() || undefined,
+      recordedByEmail: actor?.email || 'admin@ekklesphere.church',
+      createdAt: nowIso,
+    };
+
+    const existing = await this.listArkeselPurchases(orgId);
+    const updatedList = this.normalizeArkeselPurchasesList([purchase, ...existing], orgId);
+
+    const sb = this.activeSupabase;
+    if (sb && UUID_REGEX.test(orgId)) {
+      const { data: orgRow, error: readErr } = await sb
+        .from('organizations')
+        .select('settings')
+        .eq('id', orgId)
+        .maybeSingle();
+      if (readErr) {
+        throw new Error(`Failed to read organization settings in Supabase: ${readErr.message}`);
+      }
+      const rawSettings =
+        orgRow?.settings && typeof orgRow.settings === 'object'
+          ? (orgRow.settings as Record<string, unknown>)
+          : {};
+      const nextSettings = {
+        ...rawSettings,
+        _arkesel_purchases: updatedList,
+      };
+      const { error: writeErr } = await sb
+        .from('organizations')
+        .update({ settings: nextSettings, updated_at: nowIso })
+        .eq('id', orgId);
+      if (writeErr) {
+        throw new Error(`Failed to persist Arkesel purchase in Supabase: ${writeErr.message}`);
+      }
+    } else {
+      this.arkeselPurchasesByOrg.set(orgId, updatedList);
+    }
+
+    await this.appendAuditLog({
+      organizationId: orgId,
+      actorId: actor?.id || null,
+      actorEmail: actor?.email || 'admin@ekklesphere.church',
+      actorRole: actor?.role || 'admin',
+      action: 'arkesel.purchase_recorded',
+      targetType: 'sms_credits',
+      targetId: purchase.id,
+      metadata: {
+        packageName: purchase.packageName,
+        creditsAdded: purchase.creditsAdded,
+        amountPaid: purchase.amountPaid,
+        currency: purchase.currency,
+        paymentMethod: purchase.paymentMethod,
+        reference: purchase.reference || null,
+        purchasedAt: purchase.purchasedAt,
+      },
+      ipAddress: actor?.ipAddress || null,
+    });
+
+    return { purchase, purchases: updatedList };
+  }
+
+  public async deleteArkeselPurchase(
+    organizationId: string,
+    purchaseId: string,
+    actor?: { id?: string | null; email?: string; role?: string; ipAddress?: string | null }
+  ): Promise<{ deleted: boolean; purchases: ArkeselCreditPurchase[] }> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+    const existing = await this.listArkeselPurchases(orgId);
+    const removed = existing.find((p) => p.id === purchaseId);
+    if (!removed) {
+      return { deleted: false, purchases: existing };
+    }
+    const updatedList = existing.filter((p) => p.id !== purchaseId);
+    const nowIso = new Date().toISOString();
+
+    const sb = this.activeSupabase;
+    if (sb && UUID_REGEX.test(orgId)) {
+      const { data: orgRow, error: readErr } = await sb
+        .from('organizations')
+        .select('settings')
+        .eq('id', orgId)
+        .maybeSingle();
+      if (readErr) {
+        throw new Error(`Failed to read organization settings in Supabase: ${readErr.message}`);
+      }
+      const rawSettings =
+        orgRow?.settings && typeof orgRow.settings === 'object'
+          ? (orgRow.settings as Record<string, unknown>)
+          : {};
+      const nextSettings = {
+        ...rawSettings,
+        _arkesel_purchases: updatedList,
+      };
+      const { error: writeErr } = await sb
+        .from('organizations')
+        .update({ settings: nextSettings, updated_at: nowIso })
+        .eq('id', orgId);
+      if (writeErr) {
+        throw new Error(`Failed to delete Arkesel purchase in Supabase: ${writeErr.message}`);
+      }
+    } else {
+      this.arkeselPurchasesByOrg.set(orgId, updatedList);
+    }
+
+    await this.appendAuditLog({
+      organizationId: orgId,
+      actorId: actor?.id || null,
+      actorEmail: actor?.email || 'admin@ekklesphere.church',
+      actorRole: actor?.role || 'admin',
+      action: 'arkesel.purchase_deleted',
+      targetType: 'sms_credits',
+      targetId: purchaseId,
+      metadata: {
+        packageName: removed.packageName,
+        creditsAdded: removed.creditsAdded,
+        amountPaid: removed.amountPaid,
+        currency: removed.currency,
+      },
+      ipAddress: actor?.ipAddress || null,
+    });
+
+    return { deleted: true, purchases: updatedList };
+  }
+
+  public async getArkeselOverview(organizationId: string): Promise<ArkeselOverviewSummary> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+
+    const [gatewaySummary, resolvedArkesel, settingsRes, auditLogs, pastoralDispatches, purchases] =
+      await Promise.all([
+        this.getTenantGatewayConfigSummary(orgId),
+        this.getResolvedArkeselApiKey(orgId),
+        this.getSystemSettings(orgId).catch(() => null),
+        this.listAuditLogs({ organizationId: orgId, limit: 250 }).catch(() => [] as ConsoleAuditLogRecord[]),
+        this.listPastoralCareDispatches(orgId, 250).catch(() => [] as PastoralCareDispatch[]),
+        this.listArkeselPurchases(orgId).catch(() => [] as ArkeselCreditPurchase[]),
+      ]);
+
+    const defaultSenderId = (
+      settingsRes?.settings?.smsSenderId ||
+      process.env.ARKESEL_SENDER_ID ||
+      'EKKLESPHERE'
+    )
+      .trim()
+      .toUpperCase()
+      .slice(0, 11);
+
+    const [balanceRes, historyRes] = resolvedArkesel.apiKey
+      ? await Promise.all([
+          fetchArkeselBalanceDetails({ apiKey: resolvedArkesel.apiKey }),
+          fetchArkeselSmsHistory({ apiKey: resolvedArkesel.apiKey, limit: 40 }),
+        ])
+      : [
+          {
+            ok: false,
+            configured: false,
+            smsCredits: null,
+            mainBalance: null,
+            currency: settingsRes?.settings?.currency || 'GHS',
+            fetchedAt: null,
+            error: null,
+          },
+          { ok: false, logs: [] as ArkeselSentMessageLog[], error: null },
+        ];
+
+    const orgMessages: ArkeselSentMessageLog[] = [];
+    let broadcastCount = 0;
+    let testSmsCount = 0;
+    let pastoralSmsCount = 0;
+    let totalRecipientsReached = 0;
+    let totalCreditsUsed = 0;
+
+    for (const row of auditLogs) {
+      const meta = (row.metadata || {}) as Record<string, any>;
+      if (row.action === 'communication.broadcast_sms') {
+        const sentCount = Math.max(0, Number(meta.sentCount || 0));
+        const preview = String(meta.messagePreview || meta.subject || `Broadcast to ${meta.audience || 'congregation'}`);
+        const credits =
+          typeof meta.creditsUsed === 'number' && meta.creditsUsed >= 0
+            ? meta.creditsUsed
+            : estimateSmsCredits(preview, sentCount || 1);
+        broadcastCount += 1;
+        totalRecipientsReached += sentCount;
+        totalCreditsUsed += credits;
+        orgMessages.push({
+          id: `audit-${row.id}`,
+          source: 'broadcast',
+          senderId: String(meta.senderId || defaultSenderId).toUpperCase(),
+          recipientLabel: meta.audience ? `Audience: ${String(meta.audience)}` : `${sentCount} recipient(s)`,
+          recipientCount: sentCount,
+          creditsUsed: credits,
+          status: 'sent',
+          subject: meta.subject ? String(meta.subject) : undefined,
+          messagePreview: preview,
+          sentAt: row.createdAt,
+          provider: String(meta.provider || 'Arkesel SMS'),
+        });
+      } else if (row.action === 'sms.test_sent_live' || row.action === 'sms.test_dispatched') {
+        const isLive = row.action === 'sms.test_sent_live';
+        const recipientCount = Math.max(0, Number(meta.recipientCount || 0));
+        const credits = isLive
+          ? typeof meta.creditsUsed === 'number'
+            ? meta.creditsUsed
+            : Math.max(1, recipientCount)
+          : 0;
+        if (isLive) {
+          testSmsCount += 1;
+          totalRecipientsReached += recipientCount;
+          totalCreditsUsed += credits;
+        }
+        orgMessages.push({
+          id: `audit-${row.id}`,
+          source: 'test',
+          senderId: String(meta.senderId || defaultSenderId).toUpperCase(),
+          recipientLabel: meta.recipientPhoneMasked
+            ? `Test (${String(meta.recipientPhoneMasked)})`
+            : isLive
+            ? `${recipientCount || 1} test recipient`
+            : 'Payload validation check',
+          recipientCount,
+          creditsUsed: credits,
+          status: isLive ? 'sent' : 'validated',
+          messagePreview: String(
+            meta.messagePreview ||
+              (isLive ? 'Live Arkesel test SMS verification' : 'Gateway configuration validation test')
+          ),
+          sentAt: String(meta.dispatchedAt || row.createdAt),
+          provider: String(meta.provider || 'Arkesel SMS'),
+        });
+      }
+    }
+
+    for (const d of pastoralDispatches) {
+      if (d.channel !== 'sms') continue;
+      if (d.provider && !d.provider.toLowerCase().includes('arkesel')) continue;
+      const isSent = d.status === 'sent';
+      const credits = isSent ? estimateSmsCredits(d.messageBody || '', 1) : 0;
+      if (isSent) {
+        pastoralSmsCount += 1;
+        totalRecipientsReached += 1;
+        totalCreditsUsed += credits;
+      }
+      orgMessages.push({
+        id: `disp-${d.id}`,
+        source: 'pastoral',
+        senderId: defaultSenderId,
+        recipientLabel: d.recipientName
+          ? `${d.recipientName}${d.recipientPhone ? ` · ${d.recipientPhone}` : ''}`
+          : d.recipientPhone || 'Member',
+        recipientCount: 1,
+        creditsUsed: credits,
+        status: isSent ? 'sent' : 'failed',
+        subject:
+          d.dispatchType === 'leader_reminder'
+            ? 'Leader Care Reminder'
+            : d.dispatchType === 'absent_member_alert'
+            ? 'Absentee Care Alert'
+            : 'Pastoral SMS',
+        messagePreview: String(d.messageBody || '').slice(0, 140),
+        sentAt: d.createdAt,
+        provider: d.provider || 'Arkesel SMS',
+        errorMessage: d.errorMessage,
+      });
+    }
+
+    // Merge direct Arkesel /api/v2/sms logs only when tenant uses their own dedicated key
+    // so platform-shared keys never leak another church's SMS history.
+    const includeProviderLogs = resolvedArkesel.source === 'tenant' && historyRes.ok;
+    const arkeselApiLogs = includeProviderLogs ? historyRes.logs : [];
+    const arkeselApiLogsCount = arkeselApiLogs.length;
+
+    const mergedMessages: ArkeselSentMessageLog[] = [...orgMessages];
+    if (includeProviderLogs) {
+      for (const apiLog of arkeselApiLogs) {
+        const apiTime = new Date(apiLog.sentAt).getTime();
+        const isDuplicate = orgMessages.some((localLog) => {
+          const localTime = new Date(localLog.sentAt).getTime();
+          const closeInTime =
+            Number.isFinite(apiTime) &&
+            Number.isFinite(localTime) &&
+            Math.abs(apiTime - localTime) <= 120_000;
+          return (
+            closeInTime &&
+            apiLog.messagePreview &&
+            localLog.messagePreview &&
+            localLog.messagePreview.slice(0, 40).toLowerCase() ===
+              apiLog.messagePreview.slice(0, 40).toLowerCase()
+          );
+        });
+        if (!isDuplicate) {
+          mergedMessages.push(apiLog);
+        }
+      }
+    }
+
+    mergedMessages.sort(
+      (a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime()
+    );
+
+    const orgSentDispatches = broadcastCount + testSmsCount + pastoralSmsCount;
+    const totalMessagesSent =
+      resolvedArkesel.source === 'tenant'
+        ? Math.max(orgSentDispatches, arkeselApiLogsCount)
+        : orgSentDispatches;
+
+    const totalCreditsPurchased = purchases.reduce(
+      (sum, p) => sum + Number(p.creditsAdded || 0),
+      0
+    );
+    const totalAmountSpent = purchases.reduce(
+      (sum, p) => sum + Number(p.amountPaid || 0),
+      0
+    );
+
+    return {
+      configured: gatewaySummary.arkeselConfigured,
+      source: gatewaySummary.arkeselSource,
+      keyMasked: gatewaySummary.arkeselKeyMasked,
+      defaultSenderId,
+      balance: {
+        configured: Boolean(resolvedArkesel.apiKey),
+        source: resolvedArkesel.source,
+        smsCredits: balanceRes.smsCredits,
+        mainBalance: balanceRes.mainBalance,
+        currency: balanceRes.currency || settingsRes?.settings?.currency || 'GHS',
+        fetchedAt: balanceRes.fetchedAt,
+        error: balanceRes.error || null,
+      },
+      usage: {
+        totalMessagesSent,
+        totalRecipientsReached,
+        totalCreditsUsed,
+        broadcastCount,
+        pastoralSmsCount,
+        testSmsCount,
+        arkeselApiLogsCount,
+        lastSentAt: mergedMessages[0]?.sentAt || null,
+      },
+      purchasesSummary: {
+        totalPurchasesCount: purchases.length,
+        totalCreditsPurchased,
+        totalAmountSpent: Number(totalAmountSpent.toFixed(2)),
+        primaryCurrency:
+          purchases[0]?.currency ||
+          settingsRes?.settings?.currency ||
+          balanceRes.currency ||
+          'GHS',
+        lastPurchaseAt: purchases[0]?.purchasedAt || null,
+      },
+      recentMessages: mergedMessages.slice(0, 50),
+      purchases,
+    };
   }
 
   private mapSupabaseChurchGroupRow(row: Record<string, any>): ChurchGroup {

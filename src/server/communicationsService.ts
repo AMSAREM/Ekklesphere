@@ -1,10 +1,12 @@
+import type { ArkeselSentMessageLog } from '../types/ekklesphere';
+
 /**
  * Server-side Communication Gateways:
  * - Arkesel SMS API v2 (https://sms.arkesel.com/api/v2/sms/send)
  * - Resend Email API (https://api.resend.com/emails)
  *
  * API keys are strictly read from server environment variables (process.env)
- * and never sent to or collected from browser UI forms.
+ * or encrypted tenant settings and never sent to browser UI forms.
  */
 
 export interface CommunicationGatewayStatus {
@@ -237,6 +239,236 @@ export async function sendArkeselSms(params: {
       message: err?.message || 'Network error reaching Arkesel SMS API.',
       error: 'ARKESEL_NETWORK_ERROR',
     };
+  }
+}
+
+export function estimateSmsCredits(message: string, recipientCount = 1): number {
+  const count = Math.max(0, Number(recipientCount) || 0);
+  if (count === 0) return 0;
+  const len = String(message || '').length;
+  const segments = Math.max(1, Math.ceil(len / 160));
+  return segments * count;
+}
+
+function parseArkeselMonetaryValue(
+  raw: unknown,
+  fallbackCurrency = 'GHS'
+): { amount: number | null; currency: string } {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return { amount: raw, currency: fallbackCurrency };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return { amount: null, currency: fallbackCurrency };
+    const currencyMatch = trimmed.match(/([A-Za-z]{3})/);
+    const numMatch = trimmed.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+    return {
+      amount: numMatch ? Number(numMatch[0]) : null,
+      currency: currencyMatch ? currencyMatch[1].toUpperCase() : fallbackCurrency,
+    };
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>;
+    const amt = obj.amount ?? obj.value ?? obj.balance;
+    const cur = typeof obj.currency === 'string' && obj.currency.trim() ? obj.currency.trim().toUpperCase() : fallbackCurrency;
+    const num = typeof amt === 'number' ? amt : Number(String(amt ?? '').replace(/,/g, ''));
+    return {
+      amount: Number.isFinite(num) ? num : null,
+      currency: cur,
+    };
+  }
+  return { amount: null, currency: fallbackCurrency };
+}
+
+function parseArkeselCreditsValue(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw;
+  }
+  if (typeof raw === 'string') {
+    const match = raw.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+    if (match) {
+      const parsed = Number(match[0]);
+      return Number.isFinite(parsed) ? parsed : null;
+    }
+  }
+  return null;
+}
+
+export interface ArkeselBalanceFetchResult {
+  ok: boolean;
+  configured: boolean;
+  smsCredits: number | null;
+  mainBalance: number | null;
+  currency: string;
+  fetchedAt: string | null;
+  error?: string | null;
+}
+
+export async function fetchArkeselBalanceDetails(params: {
+  apiKey?: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<ArkeselBalanceFetchResult> {
+  const apiKey = String(params.apiKey ?? process.env.ARKESEL_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      smsCredits: null,
+      mainBalance: null,
+      currency: 'GHS',
+      fetchedAt: null,
+      error: null,
+    };
+  }
+
+  const doFetch = params.fetchImpl || fetch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await doFetch('https://sms.arkesel.com/api/v2/clients/balance-details', {
+      method: 'GET',
+      headers: {
+        'api-key': apiKey,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    const payload: any = await resp.json().catch(() => ({}));
+    if (!resp.ok || (payload?.status && String(payload.status).toLowerCase() === 'error')) {
+      return {
+        ok: false,
+        configured: true,
+        smsCredits: null,
+        mainBalance: null,
+        currency: 'GHS',
+        fetchedAt: new Date().toISOString(),
+        error: payload?.message || payload?.error || `Arkesel balance check returned HTTP ${resp.status}.`,
+      };
+    }
+
+    const inner = payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+    const smsCredits = parseArkeselCreditsValue(
+      inner?.sms_balance ?? inner?.sms_credits ?? inner?.credits ?? inner?.balance
+    );
+    const defaultCur =
+      typeof inner?.currency === 'string' && inner.currency.trim()
+        ? inner.currency.trim().toUpperCase()
+        : 'GHS';
+    const parsedMain = parseArkeselMonetaryValue(inner?.main_balance ?? inner?.wallet_balance, defaultCur);
+
+    return {
+      ok: true,
+      configured: true,
+      smsCredits,
+      mainBalance: parsedMain.amount,
+      currency: parsedMain.currency || defaultCur,
+      fetchedAt: new Date().toISOString(),
+      error: null,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      configured: true,
+      smsCredits: null,
+      mainBalance: null,
+      currency: 'GHS',
+      fetchedAt: new Date().toISOString(),
+      error:
+        err?.name === 'AbortError'
+          ? 'Arkesel balance request timed out.'
+          : err?.message || 'Unable to reach Arkesel balance API.',
+    };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export async function fetchArkeselSmsHistory(params: {
+  apiKey?: string | null;
+  limit?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; logs: ArkeselSentMessageLog[]; error?: string | null }> {
+  const apiKey = String(params.apiKey ?? process.env.ARKESEL_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return { ok: false, logs: [], error: null };
+  }
+
+  const doFetch = params.fetchImpl || fetch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 6000);
+  try {
+    const resp = await doFetch('https://sms.arkesel.com/api/v2/sms', {
+      method: 'GET',
+      headers: {
+        'api-key': apiKey,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    const payload: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        ok: false,
+        logs: [],
+        error: payload?.message || payload?.error || `Arkesel SMS history returned HTTP ${resp.status}.`,
+      };
+    }
+
+    const rawList: any[] = Array.isArray(payload?.data?.data)
+      ? payload.data.data
+      : Array.isArray(payload?.data)
+      ? payload.data
+      : Array.isArray(payload?.sms)
+      ? payload.sms
+      : Array.isArray(payload)
+      ? payload
+      : [];
+
+    const maxItems = Math.max(1, Math.min(params.limit || 40, 100));
+    const logs: ArkeselSentMessageLog[] = rawList.slice(0, maxItems).map((item, idx) => {
+      const msgText = String(item?.message || item?.body || item?.content || '').trim();
+      const recipientRaw = item?.recipient || item?.to || item?.recipients || item?.msisdn || 'Recipient';
+      const recipientLabel = Array.isArray(recipientRaw)
+        ? `${recipientRaw.length} recipient${recipientRaw.length === 1 ? '' : 's'}`
+        : String(recipientRaw);
+      const rawStatus = String(item?.status || 'delivered').toLowerCase();
+      const status: ArkeselSentMessageLog['status'] =
+        rawStatus.includes('fail') || rawStatus.includes('reject') || rawStatus.includes('error')
+          ? 'failed'
+          : rawStatus.includes('pend') || rawStatus.includes('queue')
+          ? 'pending'
+          : rawStatus.includes('deliv')
+          ? 'delivered'
+          : 'sent';
+      const creditsVal = parseArkeselCreditsValue(item?.sms_count ?? item?.credits ?? item?.units);
+      const sentAtRaw = item?.sent_at || item?.created_at || item?.date || new Date().toISOString();
+      return {
+        id: `ark-${String(item?.id || item?.sms_id || idx)}`,
+        source: 'arkesel_api',
+        senderId: String(item?.sender || item?.sender_id || 'ARKESEL').toUpperCase(),
+        recipientLabel,
+        recipientCount: Array.isArray(recipientRaw) ? recipientRaw.length : 1,
+        creditsUsed: creditsVal !== null ? creditsVal : estimateSmsCredits(msgText, 1),
+        status,
+        messagePreview: msgText.slice(0, 140),
+        sentAt: String(sentAtRaw),
+        provider: 'Arkesel SMS',
+        providerMessageId: item?.id ? String(item.id) : undefined,
+      };
+    });
+
+    return { ok: true, logs, error: null };
+  } catch (err: any) {
+    return {
+      ok: false,
+      logs: [],
+      error:
+        err?.name === 'AbortError'
+          ? 'Arkesel SMS log request timed out.'
+          : err?.message || 'Unable to reach Arkesel SMS history API.',
+    };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
