@@ -36,6 +36,10 @@ import {
   ArkeselOverviewSummary,
 } from '../types/ekklesphere';
 import { canMonitorPastoralCare } from '../constants/portfolios';
+import {
+  isExcludedFromAbsenceRoll,
+  normalizeMemberStatus,
+} from '../shared/memberStatus';
 import { pushNotificationService } from '../services/pushNotificationService';
 import {
   validateMemberImportBatch,
@@ -95,6 +99,7 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   outerGeofenceMeters: 300,
   innerGeofenceMeters: 100,
   dwellTimeMinutes: 5,
+  geofenceEnabled: true,
   serviceWindowBeforeMinutes: 45,
   serviceWindowAfterMinutes: 30,
   bleBeaconRssiThreshold: -70,
@@ -138,6 +143,7 @@ function areSystemSettingsEqual(a: SystemSettings, b: SystemSettings): boolean {
     a.outerGeofenceMeters !== b.outerGeofenceMeters ||
     a.innerGeofenceMeters !== b.innerGeofenceMeters ||
     a.dwellTimeMinutes !== b.dwellTimeMinutes ||
+    (a.geofenceEnabled ?? true) !== (b.geofenceEnabled ?? true) ||
     a.serviceWindowBeforeMinutes !== b.serviceWindowBeforeMinutes ||
     a.serviceWindowAfterMinutes !== b.serviceWindowAfterMinutes ||
     a.bleBeaconRssiThreshold !== b.bleBeaconRssiThreshold ||
@@ -235,7 +241,7 @@ function normalizePersonRecord(input: Partial<Person> | Record<string, unknown>)
     imageUrl,
     officerName: raw.officerName ?? raw.designation ? String(raw.officerName ?? raw.designation) : undefined,
     designation: raw.designation ?? raw.officerName ? String(raw.designation ?? raw.officerName) : undefined,
-    status: (raw.status as Person['status']) || 'member',
+    status: normalizeMemberStatus(raw.status),
     consecutiveAbsences: typeof raw.consecutiveAbsences === 'number' ? raw.consecutiveAbsences : 0,
     autoCheckinOptedIn: Boolean(raw.autoCheckinOptedIn ?? raw.auto_checkin_opted_in ?? false),
     joinedOn: String(raw.joinedOn ?? raw.joined_on ?? new Date().toISOString().split('T')[0]),
@@ -329,12 +335,14 @@ interface EkklesphereContextType {
     memberId?: string;
     searchQuery?: string;
     filter?: 'all' | 'members' | 'staff' | 'has_login' | 'unprovisioned' | 'temp_password' | 'suspended';
+    openPilotSms?: boolean;
     nonce: number;
   } | null;
   requestOpenUserManagement: (target?: {
     memberId?: string;
     searchQuery?: string;
     filter?: 'all' | 'members' | 'staff' | 'has_login' | 'unprovisioned' | 'temp_password' | 'suspended';
+    openPilotSms?: boolean;
   }) => void;
   requestedAnalyticsTarget: AnalyticsJumpTarget | null;
   requestOpenAnalytics: (target?: Omit<AnalyticsJumpTarget, 'nonce'>) => void;
@@ -845,12 +853,14 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     memberId?: string;
     searchQuery?: string;
     filter?: 'all' | 'members' | 'staff' | 'has_login' | 'unprovisioned' | 'temp_password' | 'suspended';
+    openPilotSms?: boolean;
     nonce: number;
   } | null>(null);
   const requestOpenUserManagement = (target?: {
     memberId?: string;
     searchQuery?: string;
     filter?: 'all' | 'members' | 'staff' | 'has_login' | 'unprovisioned' | 'temp_password' | 'suspended';
+    openPilotSms?: boolean;
   }) => {
     setActivePortal('admin');
     setAdminSubTab('users');
@@ -858,6 +868,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       memberId: target?.memberId,
       searchQuery: target?.searchQuery,
       filter: target?.filter,
+      openPilotSms: target?.openPilotSms,
       nonce: Date.now(),
     });
   };
@@ -4100,6 +4111,12 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const nextInner = ps.innerGeofenceMeters ?? prev.innerGeofenceMeters;
           const nextOuter = ps.outerGeofenceMeters ?? prev.outerGeofenceMeters;
           const nextDwell = ps.dwellTimeMinutes ?? prev.dwellTimeMinutes;
+          const nextGeofenceEnabled =
+            typeof ps.geofenceEnabled === 'boolean'
+              ? ps.geofenceEnabled
+              : typeof serverData.geofenceEnabled === 'boolean'
+              ? serverData.geofenceEnabled
+              : prev.geofenceEnabled ?? true;
 
           if (
             (prev.churchName || '') === (nextChurchName || '') &&
@@ -4111,7 +4128,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
             (prev.campusLocationUpdatedAt ?? null) === (nextUpdatedAt ?? null) &&
             prev.innerGeofenceMeters === nextInner &&
             prev.outerGeofenceMeters === nextOuter &&
-            prev.dwellTimeMinutes === nextDwell
+            prev.dwellTimeMinutes === nextDwell &&
+            (prev.geofenceEnabled ?? true) === nextGeofenceEnabled
           ) {
             return prev;
           }
@@ -4128,6 +4146,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
             innerGeofenceMeters: nextInner,
             outerGeofenceMeters: nextOuter,
             dwellTimeMinutes: nextDwell,
+            geofenceEnabled: nextGeofenceEnabled,
           };
           try {
             localStorage.setItem('ekklesphere_system_settings', JSON.stringify(next));
@@ -4135,8 +4154,16 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
           return next;
         });
       } else if (serverData?.configured === false) {
+        const nextGeofenceEnabled =
+          typeof serverData?.geofenceEnabled === 'boolean'
+            ? serverData.geofenceEnabled
+            : undefined;
         setSystemSettings((prev) => {
-          if ((prev.campusLatitude ?? null) === null && (prev.campusLongitude ?? null) === null) {
+          if (
+            (prev.campusLatitude ?? null) === null &&
+            (prev.campusLongitude ?? null) === null &&
+            (nextGeofenceEnabled === undefined || (prev.geofenceEnabled ?? true) === nextGeofenceEnabled)
+          ) {
             return prev;
           }
           const next = {
@@ -4145,6 +4172,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
             campusLongitude: null,
             campusLocationAccuracyM: null,
             campusLocationUpdatedAt: null,
+            ...(nextGeofenceEnabled !== undefined ? { geofenceEnabled: nextGeofenceEnabled } : {}),
           };
           try {
             localStorage.setItem('ekklesphere_system_settings', JSON.stringify(next));
@@ -4838,6 +4866,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         innerGeofenceMeters,
         outerGeofenceMeters: Math.max(outerGeofenceMeters, innerGeofenceMeters),
         dwellTimeMinutes,
+        geofenceEnabled: true,
         updatedBy: currentUser?.name || 'Administrator',
       };
 
@@ -4871,6 +4900,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
           innerGeofenceMeters: payload.innerGeofenceMeters,
           outerGeofenceMeters: payload.outerGeofenceMeters,
           dwellTimeMinutes: payload.dwellTimeMinutes,
+          geofenceEnabled: true,
         };
         try {
           localStorage.setItem('ekklesphere_system_settings', JSON.stringify(updated));
@@ -4881,7 +4911,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       refreshAuditLogs().catch(() => {});
 
       showToast(
-        `Church premise pinned at (${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}) · ${payload.innerGeofenceMeters}m radius`
+        `Geofence activated at (${parsedLat.toFixed(5)}, ${parsedLng.toFixed(5)}) · ${payload.innerGeofenceMeters}m radius`
       );
       return true;
     } catch (err) {
@@ -6259,9 +6289,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const pendingAbsenteeIds = members
       .filter(
         (m) =>
-          m.status !== 'inactive' &&
-          m.status !== 'transferred' &&
-          m.status !== 'deceased' &&
+          !isExcludedFromAbsenceRoll(m.status) &&
           (m.consecutiveAbsences || 0) >= threshold &&
           !activeOpenIds.has(String(m.id))
       )

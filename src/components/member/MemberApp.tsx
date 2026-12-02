@@ -104,6 +104,7 @@ export const MemberApp: React.FC = () => {
     removeCheckIn,
     refreshLivePremise,
     setChurchPremiseLocation,
+    updateSystemSettings,
     updateMember,
     currentUser,
     isSessionVerified,
@@ -154,6 +155,7 @@ export const MemberApp: React.FC = () => {
   const canConfigurePremise = ['admin', 'super_admin', 'creator'].includes(
     String(currentUser?.verifiedRole || currentUser?.role || '').toLowerCase()
   );
+  const [isActivatingAdminGeofence, setIsActivatingAdminGeofence] = useState(false);
 
   const currency = getCurrencyDisplay(systemSettings.currency);
 
@@ -486,6 +488,55 @@ export const MemberApp: React.FC = () => {
   const isCheckedIn = Boolean(myAttendanceRecord);
   const isPremiseConfigured =
     systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null;
+  const isGeofenceEnabled = systemSettings.geofenceEnabled !== false;
+
+  const handleAdminActivateGeofenceFromMemberCard = () => {
+    if (isActivatingAdminGeofence) return;
+    if (isPremiseConfigured && !isGeofenceEnabled) {
+      setIsActivatingAdminGeofence(true);
+      updateSystemSettings({ geofenceEnabled: true })
+        .then((ok) => {
+          if (ok) showToast('Church geofence check-in is now Active!');
+        })
+        .finally(() => setIsActivatingAdminGeofence(false));
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      showToast('Geolocation is not supported on this device/browser.');
+      return;
+    }
+
+    setIsActivatingAdminGeofence(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          await setChurchPremiseLocation({
+            lat: Number(pos.coords.latitude.toFixed(6)),
+            lng: Number(pos.coords.longitude.toFixed(6)),
+            accuracyM: Math.round(pos.coords.accuracy * 10) / 10,
+            churchName: systemSettings.churchName,
+            campusName: systemSettings.campusName || 'Main Campus',
+            campusAddress: systemSettings.campusAddress,
+            innerGeofenceMeters: systemSettings.innerGeofenceMeters,
+            outerGeofenceMeters: systemSettings.outerGeofenceMeters,
+            dwellTimeMinutes: systemSettings.dwellTimeMinutes,
+          });
+        } finally {
+          setIsActivatingAdminGeofence(false);
+        }
+      },
+      (err) => {
+        setIsActivatingAdminGeofence(false);
+        showToast(
+          err.code === err.PERMISSION_DENIED
+            ? 'Location permission denied. Allow location access or pin from Admin Settings.'
+            : `Could not acquire GPS fix: ${err.message}`
+        );
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
 
   useEffect(() => {
     if (!isCheckedIn) {
@@ -625,6 +676,10 @@ export const MemberApp: React.FC = () => {
       setRejectionReason('Church premise GPS location has not been set by the Admin yet.');
       return;
     }
+    if (!isGeofenceEnabled) {
+      setRejectionReason('Church geofence check-in is currently paused by Admin.');
+      return;
+    }
     if (!hasScheduledService) {
       setRejectionReason(checkInEligibility.message);
       showToast(checkInEligibility.message);
@@ -677,6 +732,12 @@ export const MemberApp: React.FC = () => {
       if (!isPremiseConfigured) {
         if (!options?.silentIfBlocked) {
           setRejectionReason('Church premise GPS location has not been set by the Admin yet.');
+        }
+        return;
+      }
+      if (!isGeofenceEnabled) {
+        if (!options?.silentIfBlocked) {
+          setRejectionReason('Church geofence check-in is currently paused by Admin.');
         }
         return;
       }
@@ -748,6 +809,9 @@ export const MemberApp: React.FC = () => {
 
         const innerMargin =
           systemSettings.innerGeofenceMeters + Math.min(Math.round(pos.coords.accuracy), 50);
+        if (dist !== null && dist <= innerMargin) {
+          setRejectionReason(null);
+        }
         if (
           (immediateVerify || memberConsents.autoCheckin) &&
           !isCheckedIn &&
@@ -790,6 +854,7 @@ export const MemberApp: React.FC = () => {
     },
     [
       isPremiseConfigured,
+      isGeofenceEnabled,
       hasScheduledService,
       checkInEligibility.message,
       systemSettings.campusLatitude,
@@ -822,13 +887,17 @@ export const MemberApp: React.FC = () => {
     const canAutoRun =
       isSessionVerified &&
       isPremiseConfigured &&
+      isGeofenceEnabled &&
       hasScheduledService &&
       memberConsents.autoCheckin &&
       !isCheckedIn &&
       isAutoRadarPreferred;
 
     if (!canAutoRun) {
-      if (watchIdRef.current !== null && (!memberConsents.autoCheckin || !isPremiseConfigured || !hasScheduledService)) {
+      if (
+        watchIdRef.current !== null &&
+        (!memberConsents.autoCheckin || !isPremiseConfigured || !isGeofenceEnabled || !hasScheduledService)
+      ) {
         stopAutoProximityRadar({ persistOff: false });
       }
       return;
@@ -879,6 +948,7 @@ export const MemberApp: React.FC = () => {
   }, [
     isSessionVerified,
     isPremiseConfigured,
+    isGeofenceEnabled,
     hasScheduledService,
     memberConsents.autoCheckin,
     isCheckedIn,
@@ -1223,16 +1293,79 @@ export const MemberApp: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                {canConfigurePremise && (
+                  <button
+                    type="button"
+                    disabled={isActivatingAdminGeofence}
+                    onClick={handleAdminActivateGeofenceFromMemberCard}
+                    className="bg-emerald-500 hover:bg-emerald-400 text-white rounded-2xl px-4 py-2.5 text-xs font-bold shadow-sm flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Crosshair className="w-4 h-4" />
+                    <span>
+                      {isActivatingAdminGeofence
+                        ? 'Activating Geofence...'
+                        : 'Activate Geofence at My GPS'}
+                    </span>
+                  </button>
+                )}
                 <button
                   onClick={() => refreshLivePremise()}
-                  className="bg-white text-[#6C5CE7] hover:bg-slate-100 rounded-2xl px-4 py-2.5 text-xs font-bold shadow-sm flex items-center gap-2 transition-colors"
+                  className="bg-white text-[#6C5CE7] hover:bg-slate-100 rounded-2xl px-4 py-2.5 text-xs font-bold shadow-sm flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   <span>Check Premise Status</span>
                 </button>
                 <button
                   onClick={() => setIsQrSheetOpen(true)}
-                  className="bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors"
+                  className="bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Show My Entry Code</span>
+                </button>
+              </div>
+            </div>
+          ) : !isGeofenceEnabled ? (
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-2xl bg-amber-400/20 text-amber-200 flex items-center justify-center shrink-0">
+                    <Radio className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-base sm:text-lg font-bold">
+                      Church Geofence Paused by Admin
+                    </h3>
+                    <p className="text-xs text-white/90">
+                      GPS geofence check-in at {systemSettings.campusName} is temporarily paused. You can still use your Service QR or Member Entry Pass.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                {canConfigurePremise && (
+                  <button
+                    type="button"
+                    disabled={isActivatingAdminGeofence}
+                    onClick={handleAdminActivateGeofenceFromMemberCard}
+                    className="bg-emerald-500 hover:bg-emerald-400 text-white rounded-2xl px-4 py-2.5 text-xs font-bold shadow-sm flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    <span>
+                      {isActivatingAdminGeofence ? 'Activating...' : 'Activate Geofence Now'}
+                    </span>
+                  </button>
+                )}
+                <button
+                  onClick={() => refreshLivePremise()}
+                  className="bg-white text-[#6C5CE7] hover:bg-slate-100 rounded-2xl px-4 py-2.5 text-xs font-bold shadow-sm flex items-center gap-2 transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Refresh Geofence Status</span>
+                </button>
+                <button
+                  onClick={() => setIsQrSheetOpen(true)}
+                  className="bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <QrCode className="w-4 h-4" />
                   <span>Show My Entry Code</span>

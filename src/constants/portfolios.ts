@@ -1,4 +1,5 @@
 import { Person } from '../types/ekklesphere';
+import { isExcludedFromAbsenceRoll } from '../shared/memberStatus';
 
 export interface PortfolioOption {
   value: string;
@@ -70,7 +71,7 @@ export function getMemberPortfolio(person?: Partial<Person> | null): string {
 
 export function isPastoralOfficerOrLeader(person?: Partial<Person> | null): boolean {
   if (!person) return false;
-  if (person.status === 'inactive' || person.status === 'transferred' || person.status === 'deceased' || person.status === 'visitor') {
+  if (person.status && isExcludedFromAbsenceRoll(person.status)) {
     return false;
   }
   const role = getMemberPortfolio(person).toLowerCase();

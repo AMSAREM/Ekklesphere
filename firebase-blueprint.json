@@ -28,7 +28,7 @@
         "preferredName": { "type": "string" },
         "phoneE164": { "type": "string" },
         "email": { "type": "string" },
-        "status": { "type": "string", "enum": ["member", "visitor", "inactive", "transferred", "deceased"] },
+        "status": { "type": "string", "enum": ["member", "visitor", "inactive", "backslider", "stopped", "transferred", "deceased"] },
         "groupName": { "type": "string" },
         "householdRole": { "type": "string", "enum": ["head", "spouse", "child", "other"] },
         "autoCheckinOptedIn": { "type": "boolean" },

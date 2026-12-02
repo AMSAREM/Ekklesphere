@@ -47,6 +47,10 @@ import {
 } from '../shared/groupCategories.ts';
 import { resolveMemberBirthFields } from '../utils/birthMonth.ts';
 import { normalizeMemberDepartmentFields } from '../utils/memberDepartments.ts';
+import {
+  isExcludedFromAbsenceRoll,
+  normalizeMemberStatus,
+} from '../shared/memberStatus.ts';
 import type {
   ArkeselCreditPurchase,
   ArkeselOverviewSummary,
@@ -258,6 +262,7 @@ export interface PremiseSettingsRecord {
   innerGeofenceMeters: number;
   outerGeofenceMeters: number;
   dwellTimeMinutes: number;
+  geofenceEnabled?: boolean;
   updatedAt: string | null;
   updatedBy?: string;
 }
@@ -330,6 +335,7 @@ export const DEFAULT_ORG_SYSTEM_SETTINGS: SystemSettings = {
   outerGeofenceMeters: 300,
   innerGeofenceMeters: 100,
   dwellTimeMinutes: 5,
+  geofenceEnabled: true,
   serviceWindowBeforeMinutes: 45,
   serviceWindowAfterMinutes: 30,
   bleBeaconRssiThreshold: -70,
@@ -3687,6 +3693,13 @@ class PlatformStore {
         .eq('id', orgId)
         .maybeSingle();
 
+      const rawOrgSettings =
+        orgRow.settings && typeof orgRow.settings === 'object'
+          ? (orgRow.settings as Record<string, any>)
+          : {};
+      const resolvedGeofenceEnabled =
+        typeof rawOrgSettings.geofence_enabled === 'boolean' ? rawOrgSettings.geofence_enabled : true;
+
       if (orgRow && activeSite && Number.isFinite(activeSite.lat) && Number.isFinite(activeSite.lng)) {
         const ps: PremiseSettingsRecord = {
           organizationId: orgId,
@@ -3699,6 +3712,7 @@ class PlatformStore {
           innerGeofenceMeters: activeSite.radius_m || orgRow.inner_geofence_m || 60,
           outerGeofenceMeters: activeSite.outer_radius_m || orgRow.outer_geofence_m || 300,
           dwellTimeMinutes: activeSite.dwell_min || orgRow.dwell_time_min || 5,
+          geofenceEnabled: resolvedGeofenceEnabled,
           updatedAt: activeSite.updated_at || orgRow.updated_at || null,
           updatedBy: activeSite.updated_by,
         };
@@ -3719,6 +3733,7 @@ class PlatformStore {
             innerGeofenceMeters: orgRow.inner_geofence_m || 60,
             outerGeofenceMeters: orgRow.outer_geofence_m || 300,
             dwellTimeMinutes: orgRow.dwell_time_min || 5,
+            geofenceEnabled: resolvedGeofenceEnabled,
             updatedAt: null,
           },
           sites,
@@ -3727,17 +3742,29 @@ class PlatformStore {
     }
 
     const memPremise = this.premiseByOrg.get(orgId) || null;
+    const memSettings = this.systemSettingsByOrg.get(orgId);
+    const resolvedMemPremise = memPremise
+      ? {
+          ...memPremise,
+          geofenceEnabled:
+            typeof memSettings?.geofenceEnabled === 'boolean'
+              ? memSettings.geofenceEnabled
+              : typeof memPremise.geofenceEnabled === 'boolean'
+              ? memPremise.geofenceEnabled
+              : true,
+        }
+      : null;
     const isConfigured =
-      memPremise !== null &&
-      typeof memPremise.lat === 'number' &&
-      typeof memPremise.lng === 'number' &&
-      Number.isFinite(memPremise.lat) &&
-      Number.isFinite(memPremise.lng);
+      resolvedMemPremise !== null &&
+      typeof resolvedMemPremise.lat === 'number' &&
+      typeof resolvedMemPremise.lng === 'number' &&
+      Number.isFinite(resolvedMemPremise.lat) &&
+      Number.isFinite(resolvedMemPremise.lng);
 
     return {
       configured: isConfigured,
       site: isConfigured ? activeSite : null,
-      premiseSettings: memPremise,
+      premiseSettings: resolvedMemPremise,
       sites: isConfigured ? sites : [],
     };
   }
@@ -3755,6 +3782,7 @@ class PlatformStore {
       innerGeofenceMeters: number;
       outerGeofenceMeters: number;
       dwellTimeMinutes: number;
+      geofenceEnabled?: boolean;
       updatedBy: string;
     }
   ): Promise<{
@@ -3822,6 +3850,8 @@ class PlatformStore {
         .eq('id', orgId)
         .maybeSingle();
 
+      const nextGeofenceEnabled =
+        typeof params.geofenceEnabled === 'boolean' ? params.geofenceEnabled : true;
       const mergedSettingsJson = {
         ...(orgRow?.settings && typeof orgRow.settings === 'object' ? orgRow.settings : {}),
         campus_name: params.campusName,
@@ -3831,6 +3861,7 @@ class PlatformStore {
         inner_geofence_m: site.radius_m,
         outer_geofence_m: site.outer_radius_m,
         dwell_time_min: site.dwell_min,
+        geofence_enabled: nextGeofenceEnabled,
       };
 
       const { error: orgErr } = await this.supabase
@@ -3865,6 +3896,7 @@ class PlatformStore {
         innerGeofenceMeters: site.radius_m,
         outerGeofenceMeters: site.outer_radius_m,
         dwellTimeMinutes: site.dwell_min,
+        geofenceEnabled: nextGeofenceEnabled,
         updatedAt: nowIso,
         updatedBy: params.updatedBy,
       };
@@ -3878,6 +3910,8 @@ class PlatformStore {
 
     this.sitesByOrg.set(orgId, updatedSites);
 
+    const nextMemGeofenceEnabled =
+      typeof params.geofenceEnabled === 'boolean' ? params.geofenceEnabled : true;
     const premiseSettings: PremiseSettingsRecord = {
       organizationId: orgId,
       churchName: params.churchName,
@@ -3889,6 +3923,7 @@ class PlatformStore {
       innerGeofenceMeters: site.radius_m,
       outerGeofenceMeters: site.outer_radius_m,
       dwellTimeMinutes: site.dwell_min,
+      geofenceEnabled: nextMemGeofenceEnabled,
       updatedAt: nowIso,
       updatedBy: params.updatedBy,
     };
@@ -3907,6 +3942,7 @@ class PlatformStore {
       innerGeofenceMeters: site.radius_m,
       outerGeofenceMeters: site.outer_radius_m,
       dwellTimeMinutes: site.dwell_min,
+      geofenceEnabled: nextMemGeofenceEnabled,
     });
 
     const org = this.orgs.get(orgId);
@@ -4126,6 +4162,10 @@ class PlatformStore {
           dwellTimeMinutes: Number(
             activeSite?.dwell_min ?? orgRow.dwell_time_min ?? raw.dwell_time_min ?? DEFAULT_ORG_SYSTEM_SETTINGS.dwellTimeMinutes
           ),
+          geofenceEnabled:
+            typeof raw.geofence_enabled === 'boolean'
+              ? raw.geofence_enabled
+              : DEFAULT_ORG_SYSTEM_SETTINGS.geofenceEnabled,
           serviceWindowBeforeMinutes: Number(
             raw.service_window_before_minutes ?? DEFAULT_ORG_SYSTEM_SETTINGS.serviceWindowBeforeMinutes
           ),
@@ -4246,6 +4286,8 @@ class PlatformStore {
             innerGeofenceMeters: memPremise.innerGeofenceMeters,
             outerGeofenceMeters: memPremise.outerGeofenceMeters,
             dwellTimeMinutes: memPremise.dwellTimeMinutes,
+            geofenceEnabled:
+              typeof memPremise.geofenceEnabled === 'boolean' ? memPremise.geofenceEnabled : true,
           }
         : {}),
       ...(memSettings || {}),
@@ -4351,6 +4393,12 @@ class PlatformStore {
       innerGeofenceMeters,
       outerGeofenceMeters,
       dwellTimeMinutes,
+      geofenceEnabled:
+        typeof patch.geofenceEnabled === 'boolean'
+          ? patch.geofenceEnabled
+          : typeof current.geofenceEnabled === 'boolean'
+          ? current.geofenceEnabled
+          : true,
       serviceWindowBeforeMinutes,
       serviceWindowAfterMinutes,
       bleBeaconRssiThreshold,
@@ -4419,6 +4467,7 @@ class PlatformStore {
         innerGeofenceMeters: merged.innerGeofenceMeters,
         outerGeofenceMeters: merged.outerGeofenceMeters,
         dwellTimeMinutes: merged.dwellTimeMinutes,
+        geofenceEnabled: merged.geofenceEnabled,
         updatedBy: actor?.name || actor?.email || 'Administrator',
       });
     } else if (patch.campusLatitude === null && patch.campusLongitude === null) {
@@ -4463,6 +4512,7 @@ class PlatformStore {
         inner_geofence_m: merged.innerGeofenceMeters,
         outer_geofence_m: merged.outerGeofenceMeters,
         dwell_time_min: merged.dwellTimeMinutes,
+        geofence_enabled: merged.geofenceEnabled !== false,
         service_window_before_minutes: merged.serviceWindowBeforeMinutes,
         service_window_after_minutes: merged.serviceWindowAfterMinutes,
         ble_beacon_rssi_threshold: merged.bleBeaconRssiThreshold,
@@ -4544,6 +4594,7 @@ class PlatformStore {
           innerGeofenceMeters: merged.innerGeofenceMeters,
           outerGeofenceMeters: merged.outerGeofenceMeters,
           dwellTimeMinutes: merged.dwellTimeMinutes,
+          geofenceEnabled: merged.geofenceEnabled !== false,
           updatedAt: nowIso,
         });
       }
@@ -4630,6 +4681,7 @@ class PlatformStore {
         inner_geofence_m: DEFAULT_ORG_SYSTEM_SETTINGS.innerGeofenceMeters,
         outer_geofence_m: DEFAULT_ORG_SYSTEM_SETTINGS.outerGeofenceMeters,
         dwell_time_min: DEFAULT_ORG_SYSTEM_SETTINGS.dwellTimeMinutes,
+        geofence_enabled: DEFAULT_ORG_SYSTEM_SETTINGS.geofenceEnabled,
         service_window_before_minutes: DEFAULT_ORG_SYSTEM_SETTINGS.serviceWindowBeforeMinutes,
         service_window_after_minutes: DEFAULT_ORG_SYSTEM_SETTINGS.serviceWindowAfterMinutes,
         ble_beacon_rssi_threshold: DEFAULT_ORG_SYSTEM_SETTINGS.bleBeaconRssiThreshold,
@@ -5276,9 +5328,19 @@ class PlatformStore {
 
     for (const row of auditLogs) {
       const meta = (row.metadata || {}) as Record<string, any>;
-      if (row.action === 'communication.broadcast_sms') {
+      if (
+        row.action === 'communication.broadcast_sms' ||
+        row.action === 'communication.pilot_credential_sms'
+      ) {
+        const isPilot = row.action === 'communication.pilot_credential_sms';
         const sentCount = Math.max(0, Number(meta.sentCount || 0));
-        const preview = String(meta.messagePreview || meta.subject || `Broadcast to ${meta.audience || 'congregation'}`);
+        const preview = String(
+          meta.messagePreview ||
+            meta.subject ||
+            (isPilot
+              ? 'Personalized App Pilot Login SMS'
+              : `Broadcast to ${meta.audience || 'congregation'}`)
+        );
         const credits =
           typeof meta.creditsUsed === 'number' && meta.creditsUsed >= 0
             ? meta.creditsUsed
@@ -5290,7 +5352,11 @@ class PlatformStore {
           id: `audit-${row.id}`,
           source: 'broadcast',
           senderId: String(meta.senderId || defaultSenderId).toUpperCase(),
-          recipientLabel: meta.audience ? `Audience: ${String(meta.audience)}` : `${sentCount} recipient(s)`,
+          recipientLabel: isPilot
+            ? `App Pilot (${sentCount} member${sentCount === 1 ? '' : 's'})`
+            : meta.audience
+            ? `Audience: ${String(meta.audience)}`
+            : `${sentCount} recipient(s)`,
           recipientCount: sentCount,
           creditsUsed: credits,
           status: 'sent',
@@ -6862,9 +6928,11 @@ class PlatformStore {
 
   private mapPersonStatusToDbStatus(status?: string): 'active' | 'inactive' | 'archived' | 'pending' {
     const s = String(status || '').trim().toLowerCase();
-    if (s === 'inactive') return 'inactive';
+    if (s === 'inactive' || s === 'backslider') return 'inactive';
     if (s === 'pending') return 'pending';
-    if (s === 'archived' || s === 'transferred' || s === 'deceased') return 'archived';
+    if (s === 'archived' || s === 'stopped' || s === 'transferred' || s === 'deceased') {
+      return 'archived';
+    }
     return 'active';
   }
 
@@ -6874,11 +6942,11 @@ class PlatformStore {
   ): string {
     const customStatus = customAttrs?.memberStatus;
     if (typeof customStatus === 'string' && customStatus.trim()) {
-      return customStatus.trim();
+      return normalizeMemberStatus(customStatus);
     }
     if (!dbStatus || dbStatus === 'active') return 'member';
     if (dbStatus === 'archived') return 'inactive';
-    return dbStatus;
+    return normalizeMemberStatus(dbStatus);
   }
 
   private extractMemberCustomAttributes(
@@ -6948,7 +7016,7 @@ class PlatformStore {
       next.imageUrl = resolvedInputImg.trim();
     }
     if (payload.status !== undefined) {
-      next.memberStatus = payload.status;
+      next.memberStatus = normalizeMemberStatus(payload.status);
     }
     return next;
   }
@@ -7076,6 +7144,7 @@ class PlatformStore {
       });
       return {
         ...m,
+        status: normalizeMemberStatus(m.status),
         department: deptFields.department,
         departments: deptFields.departments,
         monthOfBirth: birthFields.monthOfBirth ?? m.monthOfBirth,
@@ -7148,8 +7217,10 @@ class PlatformStore {
       department: payload.department,
       departments: Array.isArray(payload.departments) ? payload.departments : undefined,
     });
+    const normalizedStatus = normalizeMemberStatus(payload.status);
     const normalizedCreatePayload = {
       ...payload,
+      status: normalizedStatus,
       department: deptFields.department,
       departments: deptFields.departments,
       dateOfBirth: dobVal || undefined,
@@ -7275,7 +7346,7 @@ class PlatformStore {
         phoneE164: phone,
         phoneNumber: phone,
         email,
-        status: payload.status || 'member',
+        status: normalizedStatus,
         groupName: payload.groupName || payload.homeCellGroup || 'General Congregation',
         homeCellGroup: payload.homeCellGroup || payload.groupName || 'General Congregation',
         autoCheckinOptedIn: payload.autoCheckinOptedIn ?? true,
@@ -7773,9 +7844,14 @@ class PlatformStore {
             departments: Array.isArray(list[idx].departments) ? list[idx].departments : undefined,
           });
 
+      const nextStatus =
+        updates.status !== undefined
+          ? normalizeMemberStatus(updates.status)
+          : normalizeMemberStatus(list[idx].status);
       const merged = {
         ...list[idx],
         ...updates,
+        status: nextStatus,
         department: syncedDepts.department,
         departments: syncedDepts.departments,
         monthOfBirth: syncedBirth.monthOfBirth,
@@ -13119,8 +13195,7 @@ class PlatformStore {
 
     for (const raw of membersRaw) {
       const m = raw as unknown as Person;
-      const status = String(m.status || 'member').toLowerCase();
-      if (status === 'inactive' || status === 'transferred' || status === 'deceased' || status === 'visitor') {
+      if (isExcludedFromAbsenceRoll(m.status)) {
         updatedMembers.push(m);
         continue;
       }

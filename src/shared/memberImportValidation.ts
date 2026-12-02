@@ -5,6 +5,7 @@ import {
   normalizeMonthName,
 } from '../utils/birthMonth';
 import { normalizeMemberDepartmentFields } from '../utils/memberDepartments';
+import { parseMemberStatusInput } from './memberStatus';
 
 export type ImportDuplicateMode = 'skip' | 'update' | 'error';
 
@@ -108,6 +109,7 @@ export function mapHeaderToMemberField(rawHeader: string): keyof Person | null {
   if (clean === 'DATEOFMARRIAGE' || clean === 'MARRIAGEDATE' || clean === 'MARRIAGE') return 'dateOfMarriage';
   if (clean === 'DATEOFSALVATION' || clean === 'SALVATIONDATE' || clean === 'SALVATION') return 'dateOfSalvation';
   if (clean === 'DATEOFMEMBERSHIP' || clean === 'MEMBERSHIPDATE' || clean === 'JOINEDDATE') return 'dateOfMembership';
+  if (clean === 'STATUS' || clean === 'MEMBERSHIPSTATUS' || clean === 'MEMBERSTATUS') return 'status';
 
   return null;
 }
@@ -475,7 +477,19 @@ export function validateMemberImportBatch(
     });
     data.department = normalizedDepts.department;
     data.departments = normalizedDepts.departments;
-    data.status = 'member';
+    if (data.status) {
+      const parsedStatus = parseMemberStatusInput(String(data.status));
+      if (parsedStatus) {
+        data.status = parsedStatus;
+      } else {
+        warnings.push(
+          `Unrecognized membership status "${data.status}"; defaulted to Active Member.`
+        );
+        data.status = 'member';
+      }
+    } else {
+      data.status = 'member';
+    }
     data.autoCheckinOptedIn = true;
     data.consecutiveAbsences = 0;
 

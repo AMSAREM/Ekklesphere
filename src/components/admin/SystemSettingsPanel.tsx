@@ -1209,6 +1209,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           campusLongitude: lng,
           campusLocationAccuracyM: accuracyM,
           campusLocationUpdatedAt: new Date().toISOString(),
+          geofenceEnabled: true,
         };
         setFormData(nextForm);
         await setChurchPremiseLocation({
@@ -1276,6 +1277,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           campusLongitude: parsedLng,
           campusLocationAccuracyM: null,
           campusLocationUpdatedAt: updatedTimestamp,
+          geofenceEnabled: true,
         };
         lastSyncedSettingsRef.current = next;
         return next;
@@ -1340,6 +1342,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             campusLongitude: data.lng,
             campusLocationAccuracyM: null,
             campusLocationUpdatedAt: updatedTimestamp,
+            geofenceEnabled: true,
           };
           lastSyncedSettingsRef.current = next;
           return next;
@@ -1388,12 +1391,35 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
     setHasChanges(false);
   };
 
+  const handleToggleGeofenceActivation = async (enabled: boolean) => {
+    const nextForm: SystemSettings = { ...formData, geofenceEnabled: enabled };
+    setFormData(nextForm);
+    if (!isSettingsAdmin) {
+      hasChangesRef.current = true;
+      setHasChanges(true);
+      return;
+    }
+    const ok = await updateSystemSettings({ geofenceEnabled: enabled });
+    if (ok) {
+      lastSyncedSettingsRef.current = { ...nextForm };
+      hasChangesRef.current = false;
+      setHasChanges(false);
+      showToast(
+        enabled
+          ? 'Church geofence check-in activated!'
+          : 'Church geofence check-in paused.'
+      );
+    }
+  };
+
   const renderPremiseGpsSetupCard = () => {
     const isConfigured = formData.campusLatitude != null && formData.campusLongitude != null;
+    const isGeofenceEnabled = formData.geofenceEnabled !== false;
+    const isGeofenceActive = isConfigured && isGeofenceEnabled;
     return (
       <div
         className={`rounded-2xl p-4 sm:p-5 border-2 transition-all space-y-4 ${
-          isConfigured
+          isGeofenceActive
             ? 'bg-emerald-50/40 dark:bg-emerald-950/20 border-emerald-400/50 dark:border-emerald-700/60'
             : 'bg-amber-50/60 dark:bg-amber-950/20 border-amber-400/60 dark:border-amber-700/60'
         }`}
@@ -1405,24 +1431,39 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                 <Crosshair className="w-4 h-4 text-[#6D5CF2]" />
                 <span>Church Premise GPS Coordinates (Live Geofence Anchor)</span>
               </span>
-              {isConfigured ? (
+              {isGeofenceActive ? (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Live Premise Active
+                  Live Geofence Active
+                </span>
+              ) : isConfigured ? (
+                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  Pinned · Geofence Paused
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-bold">
                   <AlertCircle className="w-3.5 h-3.5" />
-                  Not Set Yet — Required for Live Check-in
+                  Not Set Yet — Pin GPS to Activate Geofence
                 </span>
               )}
             </div>
             <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mt-1">
-              Stand on your church premise and tap <b>Use My Current GPS Location</b>, or enter exact Latitude &amp; Longitude below. All member devices immediately verify attendance against this point.
+              Stand on your church premise and tap <b>{isConfigured ? 'Update Pin to My GPS' : 'Activate Geofence with My GPS'}</b>, or paste a Google Maps / WhatsApp link or coordinates below. All member devices immediately verify attendance against this point.
             </p>
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {isConfigured && !isGeofenceEnabled && (
+              <button
+                type="button"
+                onClick={() => handleToggleGeofenceActivation(true)}
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Activate Geofence Now</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleCaptureCurrentPremiseGps}
@@ -1430,7 +1471,13 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
               className="px-4 py-2.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5b4be0] text-white text-xs font-bold shadow-sm flex items-center gap-2 transition-all cursor-pointer active:scale-95 disabled:opacity-60"
             >
               <Navigation className={`w-3.5 h-3.5 ${isCapturingGps ? 'animate-spin' : ''}`} />
-              <span>{isCapturingGps ? 'Capturing Live GPS...' : 'Use My Current GPS Location'}</span>
+              <span>
+                {isCapturingGps
+                  ? 'Activating Live GPS...'
+                  : isConfigured
+                  ? 'Update Pin to My GPS'
+                  : 'Activate Geofence with My GPS'}
+              </span>
             </button>
             {isConfigured && (
               <button
@@ -3078,6 +3125,43 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl p-5 sm:p-7 border border-[#E9EBF5] dark:border-[#2D2D55] shadow-xs space-y-6">
               {renderPremiseGpsSetupCard()}
 
+              {/* Master Geofence Activation Switch */}
+              <div className="flex items-center justify-between p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                <div className="max-w-lg">
+                  <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-2">
+                    <span>Enable Church Geofence Attendance</span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                        formData.campusLatitude != null &&
+                        formData.campusLongitude != null &&
+                        formData.geofenceEnabled !== false
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {formData.geofenceEnabled === false
+                        ? 'Paused'
+                        : formData.campusLatitude != null && formData.campusLongitude != null
+                        ? 'Active'
+                        : 'Awaiting Pin'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
+                    Allows members inside your inner sanctuary radius to verify GPS and auto-check-in during open services. Toggle off anytime to pause geofence check-ins without clearing your pinned coordinates.
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer ml-4 shrink-0">
+                  <input
+                    type="checkbox"
+                    aria-label="Enable Church Geofence Attendance"
+                    checked={formData.geofenceEnabled !== false}
+                    onChange={(e) => handleToggleGeofenceActivation(e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-emerald-600" />
+                </label>
+              </div>
+
               <div>
                 <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-2 mb-1">
                   <Radio className="w-4 h-4 text-[#6D5CF2]" />
@@ -3100,10 +3184,24 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
-                      <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                      PostGIS GPS Active
-                    </span>
+                    {formData.campusLatitude != null &&
+                    formData.campusLongitude != null &&
+                    formData.geofenceEnabled !== false ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                        Geofence Active
+                      </span>
+                    ) : formData.campusLatitude != null && formData.campusLongitude != null ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
+                        <span className="w-2 h-2 rounded-full bg-amber-500" />
+                        Geofence Paused
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[11px] font-bold">
+                        <span className="w-2 h-2 rounded-full bg-amber-500" />
+                        Pin GPS to Activate
+                      </span>
+                    )}
                   </div>
                 </div>
 

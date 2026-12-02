@@ -38,6 +38,11 @@ import {
 } from '../../utils/memberDepartments';
 import { MultiDepartmentSelector } from '../common/MultiDepartmentSelector';
 import { resolveAutomaticDemographicMinistries } from '../../utils/demographicMinistries';
+import {
+  MEMBER_STATUS_OPTIONS,
+  getMemberStatusMeta,
+  normalizeMemberStatus,
+} from '../../shared/memberStatus';
 
 interface AddMemberModalProps {
   isOpen: boolean;
@@ -151,7 +156,9 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
 
   const [occupation, setOccupation] = useState(initialData?.occupation || '');
   const [remarks, setRemarks] = useState(initialData?.remarks || initialData?.notes || '');
-  const [status, setStatus] = useState<MemberStatus>(initialData?.status || 'member');
+  const [status, setStatus] = useState<MemberStatus>(
+    initialData ? normalizeMemberStatus(initialData.status) : 'member'
+  );
   const [autoCheckinOptedIn, setAutoCheckinOptedIn] = useState(
     initialData ? initialData.autoCheckinOptedIn : !systemSettings.requireExplicitConsent
   );
@@ -252,7 +259,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
 
     setOccupation(source?.occupation || '');
     setRemarks(source?.remarks || source?.notes || '');
-    setStatus(source?.status || 'member');
+    setStatus(source ? normalizeMemberStatus(source.status) : 'member');
     setAutoCheckinOptedIn(source ? source.autoCheckinOptedIn : !systemSettings.requireExplicitConsent);
 
     setMaritalStatus(source?.maritalStatus || 'Single');
@@ -679,6 +686,43 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
                     } text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2`}
                   />
                   {errors.email && <span className="text-[10px] text-rose-500">{errors.email}</span>}
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-[#F6F7FC] dark:bg-[#1D1D3D]/80 border border-[#E9EBF5] dark:border-[#2D2D55] grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <div>
+                  <label
+                    htmlFor="member-status-select"
+                    className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1"
+                  >
+                    MEMBERSHIP STATUS
+                  </label>
+                  <select
+                    id="member-status-select"
+                    aria-label="Membership status"
+                    value={status}
+                    onChange={(e) => setStatus(e.target.value as MemberStatus)}
+                    className="w-full px-3 py-2 text-xs font-semibold rounded-xl bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] cursor-pointer"
+                  >
+                    {MEMBER_STATUS_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="text-[11px] text-[#5B5F7A] dark:text-[#A9ACC8] leading-relaxed">
+                  <div className="flex items-center gap-1.5 mb-1">
+                    <span
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                        getMemberStatusMeta(status).badgeClass
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${getMemberStatusMeta(status).dotClass}`} />
+                      <span>{getMemberStatusMeta(status).label}</span>
+                    </span>
+                  </div>
+                  <p>{getMemberStatusMeta(status).description}. Inactive, Backsliders, and Stopped Church members are separated from Active Members and excluded from regular service absentee streaks.</p>
                 </div>
               </div>
 

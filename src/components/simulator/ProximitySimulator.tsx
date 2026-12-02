@@ -80,12 +80,14 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
     checkInPerson,
     checkInWithServiceQr,
     setChurchPremiseLocation,
+    updateSystemSettings,
     refreshLivePremise,
     showToast,
   } = useEkklesphere();
 
   const [isRadarWatching, setIsRadarWatching] = useState(false);
   const [radarVerifying, setRadarVerifying] = useState(false);
+  const [isActivatingGeofence, setIsActivatingGeofence] = useState(false);
   const [radarFeedback, setRadarFeedback] = useState<string | null>(null);
   const [liveGps, setLiveGps] = useState<{
     lat: number;
@@ -216,6 +218,8 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
 
   const isPremiseConfigured =
     systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null;
+  const isGeofenceEnabled = systemSettings.geofenceEnabled !== false;
+  const isGeofenceActive = isPremiseConfigured && isGeofenceEnabled;
 
   const outerRadiusM = systemSettings.outerGeofenceMeters || 300;
   const innerRadiusM = systemSettings.innerGeofenceMeters || 100;
@@ -313,9 +317,80 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
     }
   };
 
+  const handleOneClickActivateGeofence = async () => {
+    if (isActivatingGeofence) return;
+    if (isPremiseConfigured && !isGeofenceEnabled) {
+      setIsActivatingGeofence(true);
+      try {
+        const ok = await updateSystemSettings({ geofenceEnabled: true });
+        if (ok) {
+          setRadarFeedback('Church geofence check-in is now Active!');
+        }
+      } finally {
+        setIsActivatingGeofence(false);
+      }
+      return;
+    }
+
+    if (liveGps) {
+      await handleSetPremiseFromRadar();
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setRadarFeedback('Geolocation is not supported on this browser. Use Geofence Calibration to paste a Google Maps link.');
+      return;
+    }
+
+    setIsActivatingGeofence(true);
+    setRadarFeedback('Acquiring your current GPS fix to activate church geofence...');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const coords = {
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracy: Math.round(pos.coords.accuracy * 10) / 10,
+          };
+          setLiveGps(coords);
+          const ok = await setChurchPremiseLocation({
+            lat: coords.lat,
+            lng: coords.lng,
+            accuracyM: coords.accuracy,
+            churchName: systemSettings.churchName || '',
+            campusName: systemSettings.campusName || 'Main Campus',
+            innerGeofenceMeters: innerRadiusM,
+            outerGeofenceMeters: outerRadiusM,
+          });
+          if (ok) {
+            setRadarFeedback(
+              `Geofence activated at (${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}).`
+            );
+            startLiveRadar();
+          }
+        } finally {
+          setIsActivatingGeofence(false);
+        }
+      },
+      (err) => {
+        setIsActivatingGeofence(false);
+        setRadarFeedback(
+          err.code === err.PERMISSION_DENIED
+            ? 'Location permission denied. Allow browser location or open Geofence Calibration to paste a Google Maps link.'
+            : `GPS fix failed: ${err.message}`
+        );
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+    );
+  };
+
   const handleVerifyArrivalOnServer = async () => {
     if (!isPremiseConfigured) {
       setRadarFeedback('Church premise coordinates must be set by Admin before verifying arrival.');
+      return;
+    }
+    if (!isGeofenceEnabled) {
+      setRadarFeedback('Church geofence check-in is currently paused. Click "Activate Geofence" first.');
       return;
     }
     if (!hasScheduledService || !currentService.id) {
@@ -494,6 +569,34 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
 
         {/* View Toggle */}
         <div className="flex flex-wrap items-center gap-2">
+          <span
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold ${
+              isGeofenceActive
+                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                isGeofenceActive ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'
+              }`}
+            />
+            {isGeofenceActive
+              ? 'Geofence Live'
+              : isPremiseConfigured
+              ? 'Geofence Paused'
+              : 'Premise Unset'}
+          </span>
+          {!isGeofenceActive && ['admin', 'super_admin', 'creator'].includes(String(currentUser?.role || '').toLowerCase()) && (
+            <button
+              type="button"
+              disabled={isActivatingGeofence}
+              onClick={handleOneClickActivateGeofence}
+              className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              {isActivatingGeofence ? 'Activating...' : 'Activate Geofence'}
+            </button>
+          )}
           {embedded && onOpenGeofenceSettings && (
             <button
               type="button"
@@ -921,14 +1024,35 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
               </svg>
 
               {!isPremiseConfigured && (
-                <div className="absolute inset-x-6 bg-white/95 dark:bg-[#1D1D3D]/95 border border-amber-300 dark:border-amber-800 rounded-2xl p-4 text-center space-y-2 shadow-lg">
+                <div className="absolute inset-x-6 bg-white/95 dark:bg-[#1D1D3D]/95 border border-amber-300 dark:border-amber-800 rounded-2xl p-4 text-center space-y-2.5 shadow-lg">
                   <AlertTriangle className="w-6 h-6 text-amber-500 mx-auto" />
                   <p className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                     No Church Premise Pinned Yet
                   </p>
                   <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-                    Start Live Radar on the right and click "Pin Current GPS as Church Premise" (or configure in Admin Settings).
+                    Activate the church geofence using your live GPS or configure via Google Maps link in Geofence Calibration.
                   </p>
+                  {['admin', 'super_admin', 'creator'].includes(String(currentUser?.role || '').toLowerCase()) && (
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={isActivatingGeofence}
+                        onClick={handleOneClickActivateGeofence}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+                      >
+                        {isActivatingGeofence ? 'Activating GPS...' : 'Activate Geofence at My GPS'}
+                      </button>
+                      {embedded && onOpenGeofenceSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenGeofenceSettings}
+                          className="px-3 py-2 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] text-xs font-bold cursor-pointer"
+                        >
+                          Paste Maps Link / Coords
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -963,7 +1087,7 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
                 {!isRadarWatching ? (
                   <button
                     onClick={startLiveRadar}
-                    className="w-full py-2.5 px-3 rounded-xl bg-[#6D5CF2] hover:bg-[#5b4be0] text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-sm"
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#6D5CF2] hover:bg-[#5b4be0] text-white text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-sm cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5" />
                     <span>Start Live Hardware GPS Radar</span>
@@ -971,21 +1095,29 @@ export const ProximitySimulator: React.FC<ProximitySimulatorProps> = ({
                 ) : (
                   <button
                     onClick={stopLiveRadar}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold transition-all flex items-center justify-center gap-2"
+                    className="w-full py-2.5 px-3 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Square className="w-3.5 h-3.5" />
                     <span>Stop Live Radar</span>
                   </button>
                 )}
 
-                {currentUser?.role === 'admin' && (
+                {['admin', 'super_admin', 'creator'].includes(String(currentUser?.role || '').toLowerCase()) && (
                   <button
-                    onClick={handleSetPremiseFromRadar}
-                    disabled={!liveGps}
-                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                    onClick={handleOneClickActivateGeofence}
+                    disabled={isActivatingGeofence}
+                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                   >
                     <Target className="w-3.5 h-3.5" />
-                    <span>Pin Current GPS as Church Premise</span>
+                    <span>
+                      {isActivatingGeofence
+                        ? 'Activating Geofence...'
+                        : isPremiseConfigured && !isGeofenceEnabled
+                        ? 'Activate Geofence Now'
+                        : liveGps
+                        ? 'Pin Current GPS as Church Premise'
+                        : 'Activate Geofence with My GPS'}
+                    </span>
                   </button>
                 )}
 

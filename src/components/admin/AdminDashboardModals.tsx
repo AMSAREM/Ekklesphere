@@ -753,6 +753,7 @@ export interface BroadcastModalProps {
     body: string;
   }) => Promise<{ success: boolean; sentCount?: number; message: string }>;
   onOpenGatewaySettings?: () => void;
+  onOpenPilotCredentialSms?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -775,6 +776,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     onRefreshArkeselOverview,
     onSendBroadcast,
     onOpenGatewaySettings,
+    onOpenPilotCredentialSms,
     onNotify,
   }) => {
     const [channel, setChannel] = useState<'push' | 'sms' | 'email'>('push');
@@ -798,12 +800,22 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
 
     const safeThreshold = Math.max(1, absenteeThresholdServices || 2);
     const activeGroups = churchGroups.filter((g) => g.active !== false);
+    const activeMembersCount = members.filter(
+      (m) => (m.status || 'member') === 'member'
+    ).length;
+    const inactiveMembersCount = members.filter((m) => m.status === 'inactive').length;
+    const backslidersCount = members.filter((m) => m.status === 'backslider').length;
+    const stoppedChurchCount = members.filter((m) => m.status === 'stopped').length;
     const absentMembersCount = members.filter((m) => (m.consecutiveAbsences || 0) >= safeThreshold).length;
     const visitorsCount = members.filter((m) => m.status === 'visitor').length;
     const officersCount = members.filter((m) => isPastoralOfficerOrLeader(m)).length;
 
     const getRecipientCount = (): number => {
       if (audience === 'all') return members.length;
+      if (audience === 'active') return activeMembersCount;
+      if (audience === 'inactive') return inactiveMembersCount;
+      if (audience === 'backsliders') return backslidersCount;
+      if (audience === 'stopped') return stoppedChurchCount;
       if (audience === 'absent') return absentMembersCount;
       if (audience === 'visitors') return visitorsCount;
       if (audience === 'officers') return officersCount;
@@ -1048,6 +1060,23 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                       </span>
                     </div>
                   )}
+                  {onOpenPilotCredentialSms && (
+                    <div className="pt-1.5 mt-1 border-t border-[#E9EBF5] dark:border-[#2D2D55] flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                      <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                        Sending pilot usernames &amp; temporary passwords?
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenPilotCredentialSms();
+                        }}
+                        className="font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                      >
+                        Open Pilot Credential SMS →
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -1061,7 +1090,8 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                 onChange={(e) => setAudience(e.target.value)}
                 className="w-full p-2.5 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-slate-50 dark:bg-black/20 text-[#1D1B3A] dark:text-[#F2F2FA]"
               >
-                <option value="all">All registered members ({members.length})</option>
+                <option value="all">All directory records ({members.length})</option>
+                <option value="active">Active Members only ({activeMembersCount})</option>
                 <option value="officers">
                   Church Officers &amp; Leaders ({officersCount})
                 </option>
@@ -1070,6 +1100,15 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                 </option>
                 <option value="visitors">
                   Registered visitors ({visitorsCount})
+                </option>
+                <option value="inactive">
+                  Inactive Members ({inactiveMembersCount})
+                </option>
+                <option value="backsliders">
+                  Backsliders ({backslidersCount})
+                </option>
+                <option value="stopped">
+                  Stopped Church ({stoppedChurchCount})
                 </option>
                 {activeGroups.map((g) => {
                   const cnt = members.filter((m) => memberMatchesChurchGroup(m, g.name)).length;

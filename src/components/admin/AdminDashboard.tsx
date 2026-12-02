@@ -47,6 +47,7 @@ import { WeeklyAttendanceTrendChart } from './WeeklyAttendanceTrendChart';
 import { VisitorTrendsAnalysis } from './VisitorTrendsAnalysis';
 import { MemberAttendanceFrequencyChart } from './MemberAttendanceFrequencyChart';
 import { DashboardDeepAnalytics, AnalyticsLens } from './DashboardDeepAnalytics';
+import type { DirectoryStatusFilter } from '../../shared/memberStatus';
 import { ServiceHistoryPanel } from './ServiceHistoryPanel';
 import {
   AddServiceModal,
@@ -238,6 +239,7 @@ export const AdminDashboard: React.FC = () => {
     adminSubTab,
     setAdminSubTab,
     requestOpenSettings,
+    requestOpenUserManagement,
     requestedAnalyticsTarget,
     isAddServiceOpen,
     setIsAddServiceOpen,
@@ -281,6 +283,8 @@ export const AdminDashboard: React.FC = () => {
     addService,
     updateService,
     deleteService,
+    updateSystemSettings,
+    setChurchPremiseLocation,
   } = useEkklesphere();
 
   const [activeTab, setActiveTab] = useState<AdminNavTab>('dashboard');
@@ -300,9 +304,7 @@ export const AdminDashboard: React.FC = () => {
   const [directoryDeptFilter, setDirectoryDeptFilter] = useState<string | null>(null);
   const [directoryGroupFilter, setDirectoryGroupFilter] = useState<string | null>(null);
   const [directoryBirthMonthFilter, setDirectoryBirthMonthFilter] = useState<string | null>(null);
-  const [directoryStatusFilter, setDirectoryStatusFilter] = useState<
-    'all' | 'member' | 'visitor' | 'officers'
-  >('all');
+  const [directoryStatusFilter, setDirectoryStatusFilter] = useState<DirectoryStatusFilter>('all');
   const [directoryDisplayMode, setDirectoryDisplayMode] = useState<'table' | 'photos'>('table');
 
   // Lightbox for clicking any member portrait directly from Dashboard
@@ -492,6 +494,76 @@ export const AdminDashboard: React.FC = () => {
   const manualCheckinPercentage = dashboardAnalytics.membership.manualCheckinPct;
   const isPremiseConfigured =
     systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null;
+  const isGeofenceEnabled = systemSettings.geofenceEnabled !== false;
+  const isGeofenceActive = isPremiseConfigured && isGeofenceEnabled;
+  const [isActivatingGeofence, setIsActivatingGeofence] = useState(false);
+
+  const handleActivateGeofence = useCallback(async () => {
+    if (isActivatingGeofence) return;
+    if (isPremiseConfigured && !isGeofenceEnabled) {
+      setIsActivatingGeofence(true);
+      try {
+        const ok = await updateSystemSettings({ geofenceEnabled: true });
+        if (ok) {
+          showToast('Church geofence check-in is now Active!');
+        }
+      } finally {
+        setIsActivatingGeofence(false);
+      }
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      requestOpenSettings('proximity');
+      showToast('Pin your church location via Google Maps link or coordinates to activate geofence.');
+      return;
+    }
+
+    setIsActivatingGeofence(true);
+    showToast('Acquiring your live GPS location to activate church geofence...');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const accuracyM = Math.round(pos.coords.accuracy * 10) / 10;
+          await setChurchPremiseLocation({
+            lat,
+            lng,
+            accuracyM,
+            churchName: systemSettings.churchName,
+            campusName: systemSettings.campusName || 'Main Campus',
+            campusAddress: systemSettings.campusAddress,
+            innerGeofenceMeters: systemSettings.innerGeofenceMeters,
+            outerGeofenceMeters: systemSettings.outerGeofenceMeters,
+            dwellTimeMinutes: systemSettings.dwellTimeMinutes,
+          });
+        } finally {
+          setIsActivatingGeofence(false);
+        }
+      },
+      () => {
+        setIsActivatingGeofence(false);
+        requestOpenSettings('proximity');
+        showToast('Could not read GPS automatically — pin via Google Maps link or coordinates.');
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  }, [
+    isActivatingGeofence,
+    isPremiseConfigured,
+    isGeofenceEnabled,
+    updateSystemSettings,
+    showToast,
+    requestOpenSettings,
+    setChurchPremiseLocation,
+    systemSettings.churchName,
+    systemSettings.campusName,
+    systemSettings.campusAddress,
+    systemSettings.innerGeofenceMeters,
+    systemSettings.outerGeofenceMeters,
+    systemSettings.dwellTimeMinutes,
+  ]);
 
   const openCareQueueList = useMemo(
     () => followupTasks.filter((t) => t.status === 'open' || t.status === 'contacted'),
@@ -554,7 +626,7 @@ export const AdminDashboard: React.FC = () => {
       department?: string | null;
       group?: string | null;
       birthMonthGroup?: string | null;
-      status?: 'all' | 'member' | 'visitor' | 'officers';
+      status?: DirectoryStatusFilter;
       displayMode?: 'table' | 'photos';
     }) => {
       setDirectoryDeptFilter(opts.department ?? 'all');
@@ -1184,9 +1256,14 @@ export const AdminDashboard: React.FC = () => {
                 <span className="font-mono text-xl sm:text-2xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA] my-1 leading-none">
                   {dashboardAnalytics.membership.totalMembers}
                 </span>
-                <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate">
+                <span
+                  className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate"
+                  title={`${dashboardAnalytics.membership.activeStatusCount} active · ${dashboardAnalytics.membership.inactiveMembersCount} inactive · ${dashboardAnalytics.membership.backslidersCount} backsliders · ${dashboardAnalytics.membership.stoppedChurchCount} stopped church`}
+                >
                   {dashboardAnalytics.membership.activeStatusCount} active ·{' '}
-                  {dashboardAnalytics.membership.inactiveCount} inactive
+                  {dashboardAnalytics.membership.inactiveMembersCount} inact ·{' '}
+                  {dashboardAnalytics.membership.backslidersCount} backsl ·{' '}
+                  {dashboardAnalytics.membership.stoppedChurchCount} stopped
                 </span>
               </button>
 
@@ -1326,17 +1403,37 @@ export const AdminDashboard: React.FC = () => {
 
               <button
                 type="button"
-                onClick={() => navigateTab('settings')}
-                className="bg-white dark:bg-[#1D1D3D] rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2]/60 p-3 text-left transition-colors group cursor-pointer flex flex-col justify-between min-w-0"
+                onClick={() => requestOpenSettings('proximity')}
+                className={`bg-white dark:bg-[#1D1D3D] rounded-xl border p-3 text-left transition-colors group cursor-pointer flex flex-col justify-between min-w-0 ${
+                  isGeofenceActive
+                    ? 'border-[#E9EBF5] dark:border-[#2D2D55] hover:border-emerald-500/60'
+                    : 'border-amber-300/80 dark:border-amber-700/70 hover:border-[#6D5CF2]/60'
+                }`}
               >
                 <div className="flex items-center justify-between gap-1.5 w-full">
                   <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] truncate">
                     Gateways &amp; GPS
                   </span>
-                  <Activity className="w-3.5 h-3.5 text-[#6D5CF2] shrink-0" />
+                  <Activity
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      isGeofenceActive
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  />
                 </div>
-                <span className="font-mono text-lg sm:text-xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA] my-1 leading-none">
-                  {isPremiseConfigured ? 'GPS Live' : 'GPS Unset'}
+                <span
+                  className={`font-mono text-lg sm:text-xl font-bold my-1 leading-none ${
+                    isGeofenceActive
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-amber-600 dark:text-amber-400'
+                  }`}
+                >
+                  {isGeofenceActive
+                    ? 'Geofence Live'
+                    : isPremiseConfigured
+                    ? 'Geofence Paused'
+                    : 'GPS Unset'}
                 </span>
                 <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate">
                   SMS {communicationStatus.arkeselConfigured ? 'On' : 'Off'} · Email{' '}
@@ -1421,6 +1518,26 @@ export const AdminDashboard: React.FC = () => {
                   <Radio className="w-3.5 h-3.5 text-[#6D5CF2]" />
                   <span>Radar</span>
                 </button>
+                {!isGeofenceActive ? (
+                  <button
+                    type="button"
+                    disabled={isActivatingGeofence}
+                    onClick={handleActivateGeofence}
+                    className="inline-flex items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>{isActivatingGeofence ? 'Activating...' : 'Activate Geofence'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => requestOpenSettings('proximity')}
+                    className="inline-flex items-center gap-1.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 rounded-xl px-3 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>Geofence Live ({systemSettings.innerGeofenceMeters}m)</span>
+                  </button>
+                )}
               </div>
 
               <div className="flex items-center justify-between lg:justify-end gap-3">
@@ -1701,6 +1818,14 @@ export const AdminDashboard: React.FC = () => {
                         birthMonthGroup,
                         department: 'all',
                         group: 'all',
+                        displayMode: 'table',
+                      })
+                    }
+                    onInspectStatus={(status) =>
+                      openFilteredDirectory({
+                        department: 'all',
+                        group: 'all',
+                        status,
                         displayMode: 'table',
                       })
                     }
@@ -2387,12 +2512,16 @@ export const AdminDashboard: React.FC = () => {
                           </span>
                           <span
                             className={`font-bold ${
-                              isPremiseConfigured
+                              isGeofenceActive
                                 ? 'text-emerald-600 dark:text-emerald-400'
                                 : 'text-amber-600 dark:text-amber-400'
                             }`}
                           >
-                            {isPremiseConfigured ? 'Pinned' : 'Unset'}
+                            {isGeofenceActive
+                              ? 'Active'
+                              : isPremiseConfigured
+                              ? 'Paused'
+                              : 'Unset'}
                           </span>
                         </div>
                         <div className="text-[10px] font-mono text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate">
@@ -2412,13 +2541,24 @@ export const AdminDashboard: React.FC = () => {
                     >
                       Broadcast
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => requestOpenSettings('radar')}
-                      className="bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-1.5 text-[11px] font-bold hover:opacity-90 transition-opacity cursor-pointer"
-                    >
-                      Live Radar
-                    </button>
+                    {!isGeofenceActive ? (
+                      <button
+                        type="button"
+                        disabled={isActivatingGeofence}
+                        onClick={handleActivateGeofence}
+                        className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-xl py-1.5 text-[11px] font-bold transition-colors cursor-pointer"
+                      >
+                        {isActivatingGeofence ? 'Activating...' : 'Activate Geofence'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => requestOpenSettings('radar')}
+                        className="bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-1.5 text-[11px] font-bold hover:opacity-90 transition-opacity cursor-pointer"
+                      >
+                        Live Radar
+                      </button>
+                    )}
                   </div>
                 </section>
               </div>
@@ -2773,6 +2913,13 @@ export const AdminDashboard: React.FC = () => {
         onRefreshArkeselOverview={refreshArkeselOverview}
         onSendBroadcast={sendCommunicationBroadcast}
         onOpenGatewaySettings={() => requestOpenSettings('gateways')}
+        onOpenPilotCredentialSms={
+          currentUser?.role === 'admin' ||
+          currentUser?.role === 'super_admin' ||
+          currentUser?.role === 'creator'
+            ? () => requestOpenUserManagement({ openPilotSms: true })
+            : undefined
+        }
         onNotify={showToast}
       />
 

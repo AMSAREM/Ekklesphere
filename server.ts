@@ -50,6 +50,7 @@ import {
   buildHtmlFromPlainText,
   estimateSmsCredits,
   getCommunicationGatewayStatus,
+  normalizeArkeselPhone,
   sendArkeselSms,
   sendResendEmail,
 } from './src/server/communicationsService.ts';
@@ -65,6 +66,7 @@ import {
   normalizeIncomingGroupCategory,
   sanitizeCustomGroupCategories,
 } from './src/shared/groupCategories.ts';
+import { parseMemberStatusInput } from './src/shared/memberStatus.ts';
 
 // Fail closed at startup in production if JWT_SECRET, SUPABASE_URL, or SUPABASE_SERVICE_ROLE_KEY are missing.
 assertProductionAuthConfig();
@@ -1354,6 +1356,7 @@ const PremiseConfigSchema = z.object({
     const num = typeof val === 'number' ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(1, Math.min(120, Math.round(num))) : 5;
   }, z.number().default(5)),
+  geofenceEnabled: z.boolean().optional().default(true),
   updatedBy: z.preprocess(
     (val) => (typeof val === 'string' && val.trim().length > 0 ? val.trim() : 'Administrator'),
     z.string().max(200).default('Administrator')
@@ -1460,9 +1463,12 @@ app.get(
             (req.user?.name && c.personName === req.user.name)
         );
 
+    const geofenceEnabled = premiseData.premiseSettings?.geofenceEnabled !== false;
     return res.status(200).json({
       success: true,
       configured: premiseData.configured,
+      geofenceEnabled,
+      active: Boolean(premiseData.configured && geofenceEnabled),
       site: premiseData.site,
       premiseSettings: premiseData.premiseSettings,
       liveCheckins: visibleCheckins,
@@ -1499,12 +1505,16 @@ app.post(
         innerGeofenceMeters: data.innerGeofenceMeters,
         outerGeofenceMeters: Math.max(data.outerGeofenceMeters, data.innerGeofenceMeters),
         dwellTimeMinutes: data.dwellTimeMinutes,
+        geofenceEnabled: data.geofenceEnabled !== false,
         updatedBy: data.updatedBy || req.user?.email || 'Administrator',
       });
 
+      const geofenceEnabled = saved.premiseSettings.geofenceEnabled !== false;
       return res.status(200).json({
         success: true,
         configured: true,
+        geofenceEnabled,
+        active: geofenceEnabled,
         site: saved.site,
         premiseSettings: saved.premiseSettings,
         sites: saved.sites,
@@ -1562,6 +1572,7 @@ const SystemSettingsPatchSchema = z.object({
   outerGeofenceMeters: z.number().min(25).max(10000).optional(),
   innerGeofenceMeters: z.number().min(10).max(5000).optional(),
   dwellTimeMinutes: z.number().min(1).max(120).optional(),
+  geofenceEnabled: z.boolean().optional(),
   serviceWindowBeforeMinutes: z.number().min(0).max(240).optional(),
   serviceWindowAfterMinutes: z.number().min(0).max(240).optional(),
   bleBeaconRssiThreshold: z.number().min(-100).max(-20).optional(),
@@ -2150,7 +2161,11 @@ app.post(
       const targetMembers = orgMembers.filter((m) => {
         if (audienceLower === 'all') return true;
         if (audienceLower === 'absent') return Number(m.consecutiveAbsences || 0) >= threshold;
+        if (audienceLower === 'active' || audienceLower === 'active_members') return m.status === 'member';
         if (audienceLower === 'visitors') return m.status === 'visitor';
+        if (audienceLower === 'inactive') return m.status === 'inactive';
+        if (audienceLower === 'backslider' || audienceLower === 'backsliders') return m.status === 'backslider';
+        if (audienceLower === 'stopped' || audienceLower === 'stopped_church') return m.status === 'stopped';
         if (audienceLower === 'officers') return isPastoralOfficerOrLeader(m as any);
         const candidates = [m.groupName, m.homeCellGroup, m.department]
           .map((v) => String(v || '').trim().toLowerCase())
@@ -3205,9 +3220,14 @@ async function handleAttendanceEvent(req: Request, res: Response) {
   const targetLat = site?.lat ?? premiseData.premiseSettings?.lat ?? null;
   const targetLng = site?.lng ?? premiseData.premiseSettings?.lng ?? null;
 
+  const isGeofencePaused = premiseData.premiseSettings?.geofenceEnabled === false;
+
   if (targetLat != null && targetLng != null && e.lat != null && e.lng != null) {
     distance = computeDistanceMeters(e.lat, e.lng, targetLat, targetLng);
-    if (distance <= siteRadius) {
+    if (isGeofencePaused && (e.source === 'geofence' || e.source === 'web')) {
+      status = 'rejected';
+      reasons.push('geofence_paused');
+    } else if (distance <= siteRadius) {
       if (status !== 'rejected') status = 'accepted';
     } else if (distance <= siteRadius + 25) {
       downgrade(`perimeter_margin_${distance}m`);
@@ -3222,6 +3242,13 @@ async function handleAttendanceEvent(req: Request, res: Response) {
   ) {
     status = 'rejected';
     reasons.push('premise_not_configured');
+  } else if (
+    status !== 'rejected' &&
+    isGeofencePaused &&
+    (e.source === 'geofence' || e.source === 'web')
+  ) {
+    status = 'rejected';
+    reasons.push('geofence_paused');
   }
 
   if (e.accuracyM != null && e.accuracyM > MAX_ACCURACY_M) {
@@ -3257,7 +3284,11 @@ async function handleAttendanceEvent(req: Request, res: Response) {
   const isApproved =
     status !== 'rejected' &&
     !reasons.some(
-      (r) => r.startsWith('outside_') || r.includes('mock') || r === 'premise_not_configured'
+      (r) =>
+        r.startsWith('outside_') ||
+        r.includes('mock') ||
+        r === 'premise_not_configured' ||
+        r === 'geofence_paused'
     ) &&
     (distance === null || distance <= siteRadius + 25);
 
@@ -3268,6 +3299,9 @@ async function handleAttendanceEvent(req: Request, res: Response) {
   if (reasons.includes('premise_not_configured')) {
     checkinBlockedReason = 'PREMISE_NOT_CONFIGURED';
     checkinBlockedMessage = 'Church premise GPS coordinates have not been set by Admin yet.';
+  } else if (reasons.includes('geofence_paused')) {
+    checkinBlockedReason = 'GEOFENCE_PAUSED';
+    checkinBlockedMessage = 'Church geofence check-in is currently paused by Admin.';
   } else if (isApproved && e.personId) {
     const targetServiceInstanceId =
       typeof e.serviceInstanceId === 'string' ? e.serviceInstanceId.trim() : '';
@@ -3287,7 +3321,10 @@ async function handleAttendanceEvent(req: Request, res: Response) {
           personName: e.personName,
           serviceInstanceId: targetServiceInstanceId,
           campusId: site?.id || PRIMARY_CAMPUS_SITE_ID,
-          method: e.source === 'geofence' ? 'geofence' : 'manual',
+          method:
+            e.source === 'geofence' || (e.source === 'web' && distance !== null)
+              ? 'geofence'
+              : 'manual',
           confidence:
             typeof e.accuracyM === 'number'
               ? Math.max(70, Math.min(99, Math.round(100 - e.accuracyM / 3)))
@@ -4301,6 +4338,18 @@ app.post(
       });
     }
 
+    if (body.status !== undefined && body.status !== null && String(body.status).trim() !== '') {
+      const parsedStatus = parseMemberStatusInput(String(body.status));
+      if (!parsedStatus) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message:
+            'status must be one of: member, visitor, inactive, backslider, stopped, transferred, deceased',
+        });
+      }
+      body.status = parsedStatus;
+    }
+
     try {
       const created = await platformStore.createMember(req.organizationId!, body);
       return res.status(201).json(created);
@@ -4538,8 +4587,21 @@ app.put(
   requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
   requireActiveLicense,
   async (req: Request, res: Response) => {
+    const body = { ...(req.body || {}) };
+    if (body.status !== undefined && body.status !== null && String(body.status).trim() !== '') {
+      const parsedStatus = parseMemberStatusInput(String(body.status));
+      if (!parsedStatus) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message:
+            'status must be one of: member, visitor, inactive, backslider, stopped, transferred, deceased',
+        });
+      }
+      body.status = parsedStatus;
+    }
+
     try {
-      const updated = await platformStore.updateMember(req.organizationId!, req.params.id, req.body || {});
+      const updated = await platformStore.updateMember(req.organizationId!, req.params.id, body);
       return res.status(200).json(updated);
     } catch (err: any) {
       return res.status(err?.status || 404).json({
@@ -5990,6 +6052,394 @@ app.post(
       return res.status(err?.status || 400).json({
         error: err?.code || 'user_credential_provision_failed',
         message: err?.message || 'Failed to save user login credentials.',
+      });
+    }
+  }
+);
+
+const DEFAULT_PILOT_SMS_TEMPLATE =
+  'Hello {{firstName}}, welcome to the {{churchName}} app pilot! Sign in at {{appUrl}} with Username/Phone: {{username}} and Temp Password: {{password}}. Please change your password after signing in.';
+
+const PilotCredentialSmsSchema = z.object({
+  audience: z
+    .enum(['all_temp_password', 'temp_and_unprovisioned', 'selected'])
+    .optional()
+    .default('all_temp_password'),
+  userIds: z.array(z.string().trim().min(1).max(120)).max(500).optional(),
+  autoProvisionMissing: z.boolean().optional().default(true),
+  resetActivePasswords: z.boolean().optional().default(false),
+  messageTemplate: z.string().trim().min(10).max(480).optional(),
+  appUrl: z
+    .string()
+    .trim()
+    .max(300)
+    .refine(
+      (v) => v === '' || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v),
+      'App URL must be a valid http:// or https:// web address.'
+    )
+    .optional(),
+});
+
+function resolveSafePilotAppUrl(requestedUrl?: string, req?: Request): string {
+  const candidates = [
+    requestedUrl,
+    process.env.APP_BASE_URL,
+    process.env.PUBLIC_APP_URL,
+    req?.get('origin'),
+    req?.get('host') ? `${req.protocol || 'https'}://${req.get('host')}` : undefined,
+    'https://ekklesphere.vercel.app',
+  ];
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return parsed.origin;
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  return 'https://ekklesphere.vercel.app';
+}
+
+function renderPilotCredentialSms(
+  template: string,
+  vars: {
+    firstName: string;
+    fullName: string;
+    churchName: string;
+    username: string;
+    password: string;
+    appUrl: string;
+  }
+): string {
+  return template
+    .replace(/\{\{\s*firstName\s*\}\}/gi, vars.firstName)
+    .replace(/\{\{\s*fullName\s*\}\}/gi, vars.fullName)
+    .replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName)
+    .replace(/\{\{\s*(?:username|login|identifier)\s*\}\}/gi, vars.username)
+    .replace(/\{\{\s*(?:password|temporaryPassword|tempPassword)\s*\}\}/gi, vars.password)
+    .replace(/\{\{\s*appUrl\s*\}\}/gi, vars.appUrl);
+}
+
+app.post(
+  '/api/users/pilot-sms',
+  requireAuthRole('admin', 'super_admin', 'creator'),
+  requireActiveLicense,
+  async (req: Request, res: Response) => {
+    const parsed = PilotCredentialSmsSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Invalid pilot SMS dispatch payload.',
+      });
+    }
+
+    try {
+      const orgId = req.organizationId!;
+      const {
+        audience,
+        userIds,
+        autoProvisionMissing,
+        resetActivePasswords,
+        messageTemplate,
+        appUrl,
+      } = parsed.data;
+
+      if (audience === 'selected' && (!userIds || userIds.length === 0)) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message: 'Select at least one member or staff account to send pilot SMS.',
+        });
+      }
+
+      const [users, settingsRes, org, resolvedArkesel] = await Promise.all([
+        platformStore.listOrganizationUsers(orgId, { includeTemporaryPasswords: true }),
+        platformStore.getSystemSettings(orgId),
+        platformStore.getOrganisationById(orgId),
+        platformStore.getResolvedArkeselApiKey(orgId),
+      ]);
+
+      if (!resolvedArkesel.apiKey) {
+        return res.status(400).json({
+          success: false,
+          configured: false,
+          error: 'arkesel_not_configured',
+          message:
+            'Arkesel API key is not configured. Save your church Arkesel API key in System Settings → Gateways first.',
+        });
+      }
+
+      const settings = settingsRes.settings;
+      const churchName = (settings.churchName || org?.name || 'Ekklesphere Church').trim();
+      const senderId = (settings.smsSenderId || 'EKKLESPHERE').trim() || 'EKKLESPHERE';
+      const resolvedAppUrl = resolveSafePilotAppUrl(appUrl, req);
+      const effectiveTemplate = (messageTemplate || DEFAULT_PILOT_SMS_TEMPLATE).trim();
+
+      const requestedIds = new Set((userIds || []).map((id) => id.trim()));
+      const candidates = users.filter((u) => {
+        if (u.role === 'super_admin' || u.role === 'creator') return false;
+        if (requestedIds.size > 0) {
+          return requestedIds.has(u.id) || Boolean(u.memberId && requestedIds.has(u.memberId));
+        }
+        if (audience === 'temp_and_unprovisioned') {
+          return u.credentialStatus === 'temp_password' || u.credentialStatus === 'unprovisioned';
+        }
+        return u.credentialStatus === 'temp_password';
+      });
+
+      if (candidates.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'no_matching_recipients',
+          message: 'No eligible members or users matched your pilot SMS audience.',
+        });
+      }
+
+      let sentCount = 0;
+      let failedCount = 0;
+      let skippedNoPhone = 0;
+      let skippedActivePassword = 0;
+      let skippedUnprovisioned = 0;
+      let skippedSuspended = 0;
+      let autoProvisionedCount = 0;
+      let resetPasswordCount = 0;
+      let totalCreditsUsed = 0;
+
+      const deliveries: Array<{
+        userId: string;
+        fullName: string;
+        phoneMasked: string | null;
+        status: 'sent' | 'failed' | 'skipped';
+        reason?: string;
+        autoProvisioned?: boolean;
+      }> = [];
+
+      for (const u of candidates) {
+        const maskedPhone = u.phoneE164
+          ? u.phoneE164.length > 4
+            ? `${'*'.repeat(Math.max(0, u.phoneE164.length - 4))}${u.phoneE164.slice(-4)}`
+            : u.phoneE164
+          : null;
+
+        if (u.status === 'suspended' || u.credentialStatus === 'locked') {
+          skippedSuspended += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: 'skipped',
+            reason: 'account_suspended_or_locked',
+          });
+          continue;
+        }
+
+        const normalizedPhone = normalizeArkeselPhone(u.phoneE164);
+        if (!normalizedPhone || !u.phoneE164) {
+          skippedNoPhone += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: 'skipped',
+            reason: 'missing_valid_phone',
+          });
+          continue;
+        }
+
+        let tempPassword =
+          u.hasCredentials && u.mustChangePassword && u.temporaryPassword
+            ? u.temporaryPassword
+            : undefined;
+        let loginIdentifier = (u.username || u.phoneE164 || u.email || '').trim();
+        let wasAutoProvisioned = false;
+
+        if (!u.hasCredentials) {
+          if (!autoProvisionMissing) {
+            skippedUnprovisioned += 1;
+            deliveries.push({
+              userId: u.id,
+              fullName: u.fullName,
+              phoneMasked: maskedPhone,
+              status: 'skipped',
+              reason: 'unprovisioned',
+            });
+            continue;
+          }
+          const provisioned = await platformStore.provisionOrganizationMemberCredentials({
+            organizationId: orgId,
+            memberId: u.memberId || u.id,
+            fullName: u.fullName,
+            email: u.email,
+            phone: u.phoneE164,
+            role: u.role,
+            designation: u.designation,
+            requirePasswordChange: true,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || null,
+            ipAddress: req.ip,
+          });
+          tempPassword = provisioned.temporaryPassword;
+          loginIdentifier = (
+            provisioned.user.username ||
+            provisioned.user.phoneE164 ||
+            provisioned.user.email ||
+            loginIdentifier
+          ).trim();
+          wasAutoProvisioned = true;
+          autoProvisionedCount += 1;
+        } else if (!tempPassword) {
+          if (!resetActivePasswords) {
+            skippedActivePassword += 1;
+            deliveries.push({
+              userId: u.id,
+              fullName: u.fullName,
+              phoneMasked: maskedPhone,
+              status: 'skipped',
+              reason: 'personal_password_already_set',
+            });
+            continue;
+          }
+          const resetRes = await platformStore.provisionOrganizationMemberCredentials({
+            organizationId: orgId,
+            credentialId: u.id,
+            memberId: u.memberId,
+            fullName: u.fullName,
+            email: u.email,
+            phone: u.phoneE164,
+            role: u.role,
+            designation: u.designation,
+            requirePasswordChange: true,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || null,
+            ipAddress: req.ip,
+          });
+          tempPassword = resetRes.temporaryPassword;
+          loginIdentifier = (
+            resetRes.user.username ||
+            resetRes.user.phoneE164 ||
+            resetRes.user.email ||
+            loginIdentifier
+          ).trim();
+          resetPasswordCount += 1;
+        }
+
+        if (!tempPassword || !loginIdentifier) {
+          skippedUnprovisioned += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: 'skipped',
+            reason: 'missing_credentials',
+          });
+          continue;
+        }
+
+        const firstName =
+          u.fullName.trim().split(/\s+/).filter(Boolean)[0] || 'Member';
+        const personalizedMessage = renderPilotCredentialSms(effectiveTemplate, {
+          firstName,
+          fullName: u.fullName,
+          churchName,
+          username: loginIdentifier,
+          password: tempPassword,
+          appUrl: resolvedAppUrl,
+        });
+
+        const smsResult = await sendArkeselSms({
+          apiKey: resolvedArkesel.apiKey,
+          senderId,
+          recipients: [u.phoneE164],
+          message: personalizedMessage,
+        });
+
+        if (smsResult.ok) {
+          const credits = estimateSmsCredits(personalizedMessage, 1);
+          sentCount += 1;
+          totalCreditsUsed += credits;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: 'sent',
+            autoProvisioned: wasAutoProvisioned,
+          });
+        } else {
+          failedCount += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: 'failed',
+            reason: smsResult.message,
+            autoProvisioned: wasAutoProvisioned,
+          });
+        }
+      }
+
+      if (sentCount > 0) {
+        await platformStore.appendAuditLog({
+          organizationId: orgId,
+          actorId: req.user?.id || null,
+          actorEmail: req.user?.email || 'admin@ekklesphere.church',
+          actorRole: req.user?.role || 'admin',
+          action: 'communication.pilot_credential_sms',
+          targetType: 'communications',
+          targetId: orgId,
+          metadata: {
+            provider: 'Arkesel SMS',
+            senderId,
+            keySource: resolvedArkesel.source,
+            audience: requestedIds.size > 0 ? 'selected' : audience,
+            subject: 'App Pilot Login Credentials',
+            // Security: store redacted template preview, never raw temporary passwords
+            messagePreview: effectiveTemplate.slice(0, 140),
+            sentCount,
+            failedCount,
+            skippedNoPhone,
+            skippedActivePassword,
+            skippedUnprovisioned,
+            skippedSuspended,
+            autoProvisionedCount,
+            resetPasswordCount,
+            creditsUsed: totalCreditsUsed,
+          },
+          ipAddress: getClientIpKey(req),
+        });
+      }
+
+      const okStatus = sentCount > 0 || failedCount === 0;
+      return res.status(okStatus ? 200 : 502).json({
+        success: sentCount > 0,
+        provider: 'Arkesel SMS',
+        senderId,
+        matchedCount: candidates.length,
+        sentCount,
+        failedCount,
+        skippedNoPhone,
+        skippedActivePassword,
+        skippedUnprovisioned,
+        skippedSuspended,
+        autoProvisionedCount,
+        resetPasswordCount,
+        creditsUsed: totalCreditsUsed,
+        deliveries,
+        message:
+          sentCount > 0
+            ? `Sent personalized pilot SMS to ${sentCount} member${sentCount === 1 ? '' : 's'} via Arkesel (${senderId}).`
+            : failedCount > 0
+            ? deliveries.find((d) => d.status === 'failed')?.reason ||
+              'Arkesel SMS delivery failed for all matched recipients.'
+            : 'No SMS sent — all matched accounts were skipped (missing phone numbers or personal passwords already set).',
+      });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.code || 'pilot_sms_failed',
+        message: err?.message || 'Failed to dispatch pilot credential SMS messages.',
       });
     }
   }

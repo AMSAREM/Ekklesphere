@@ -59,6 +59,13 @@ import {
   ALL_BIRTH_MONTH_GROUPS,
   resolveMemberBirthFields,
 } from '../../utils/birthMonth';
+import {
+  DirectoryStatusFilter,
+  MEMBER_STATUS_OPTIONS,
+  getMemberStatusMeta,
+  normalizeMemberStatus,
+} from '../../shared/memberStatus';
+import type { MemberStatus } from '../../types/ekklesphere';
 
 interface MemberDirectoryTableProps {
   members: Person[];
@@ -73,7 +80,7 @@ interface MemberDirectoryTableProps {
   initialDepartmentFilter?: string | null;
   initialGroupFilter?: string | null;
   initialBirthMonthGroupFilter?: string | null;
-  initialStatusFilter?: 'all' | 'member' | 'visitor' | 'officers' | null;
+  initialStatusFilter?: DirectoryStatusFilter | null;
   initialPortfolioFilter?: string | null;
   initialDisplayMode?: 'table' | 'photos';
 }
@@ -95,7 +102,13 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
   initialPortfolioFilter,
   initialDisplayMode,
 }) => {
-  const { churchGroups, requestOpenSettings, requestOpenUserManagement } = useEkklesphere();
+  const {
+    churchGroups,
+    requestOpenSettings,
+    requestOpenUserManagement,
+    updateMember,
+    showToast,
+  } = useEkklesphere();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>(initialGroupFilter || 'all');
   const [selectedBirthMonthGroupFilter, setSelectedBirthMonthGroupFilter] = useState<string>(
@@ -104,9 +117,10 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
   const [selectedDepartmentFilter, setSelectedDepartmentFilter] = useState<string>(
     initialDepartmentFilter || 'all'
   );
-  const [selectedStatusFilter, setSelectedStatusFilter] = useState<
-    'all' | 'member' | 'visitor' | 'officers'
-  >(initialStatusFilter || 'all');
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<DirectoryStatusFilter>(
+    initialStatusFilter || 'all'
+  );
+  const [updatingStatusId, setUpdatingStatusId] = useState<string | null>(null);
   const [selectedPortfolioFilter, setSelectedPortfolioFilter] = useState<string>(
     initialPortfolioFilter || 'all'
   );
@@ -278,6 +292,28 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
     [members]
   );
 
+  const statusCounts = useMemo(() => {
+    const counts: Record<DirectoryStatusFilter, number> = {
+      all: members.length,
+      member: 0,
+      visitor: 0,
+      inactive: 0,
+      backslider: 0,
+      stopped: 0,
+      transferred: 0,
+      deceased: 0,
+      officers: 0,
+    };
+    for (const m of members) {
+      const s = normalizeMemberStatus(m.status);
+      counts[s] = (counts[s] ?? 0) + 1;
+      if (isPastoralOfficerOrLeader(m)) {
+        counts.officers += 1;
+      }
+    }
+    return counts;
+  }, [members]);
+
   // Filtered members list
   const filteredMembers = useMemo(() => {
     return members.filter((m) => {
@@ -285,15 +321,15 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
         return false;
       }
 
-      // Status / Visitor / Officers filter
-      if (selectedStatusFilter === 'visitor' && m.status !== 'visitor') {
-        return false;
-      }
-      if (selectedStatusFilter === 'member' && m.status !== 'member') {
-        return false;
-      }
-      if (selectedStatusFilter === 'officers' && !isPastoralOfficerOrLeader(m)) {
-        return false;
+      // Status / Lifecycle / Officers filter
+      if (selectedStatusFilter === 'officers') {
+        if (!isPastoralOfficerOrLeader(m)) {
+          return false;
+        }
+      } else if (selectedStatusFilter !== 'all') {
+        if (normalizeMemberStatus(m.status) !== selectedStatusFilter) {
+          return false;
+        }
       }
 
       // Portfolio / Designation filter
@@ -395,18 +431,36 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
     displayMode,
   ]);
 
-  // Export full 28 columns CSV
+  const handleQuickStatusChange = async (member: Person, nextStatus: MemberStatus) => {
+    const currentStatus = normalizeMemberStatus(member.status);
+    if (currentStatus === nextStatus || updatingStatusId === member.id) return;
+    setUpdatingStatusId(member.id);
+    try {
+      await updateMember(member.id, { status: nextStatus });
+      const meta = getMemberStatusMeta(nextStatus);
+      showToast(`${member.firstName} ${member.lastName} marked as ${meta.label}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to update member status.';
+      showToast(msg);
+    } finally {
+      setUpdatingStatusId((prev) => (prev === member.id ? null : prev));
+    }
+  };
+
+  // Export full 28 columns + membership status CSV
   const handleExportCSV = () => {
-    const headers = MEMBERSHIP_TABLE_HEADERS.map((h) => `"${h.header}"`).join(',');
+    const headers = [...MEMBERSHIP_TABLE_HEADERS.map((h) => `"${h.header}"`), '"STATUS"'].join(',');
     const rows = filteredMembers.map((m) => {
-      return MEMBERSHIP_TABLE_HEADERS.map((h) => {
+      const cols = MEMBERSHIP_TABLE_HEADERS.map((h) => {
         let val = ((m as unknown) as Record<string, unknown>)[h.key];
         if (h.key === 'groupName' || h.key === 'homeCellGroup') {
           val = m.homeCellGroup || m.groupName;
         }
         if (val === undefined || val === null) return '""';
         return `"${String(val).replace(/"/g, '""')}"`;
-      }).join(',');
+      });
+      cols.push(`"${getMemberStatusMeta(m.status).label.replace(/"/g, '""')}"`);
+      return cols.join(',');
     });
 
     const csvContent = `data:text/csv;charset=utf-8,${encodeURIComponent(
@@ -613,6 +667,117 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
           </div>
         </div>
 
+        {/* Membership Status Separation Bar */}
+        <div
+          role="tablist"
+          aria-label="Filter congregation by membership status"
+          className="flex items-center gap-1.5 pt-2.5 border-t border-[#E9EBF5] dark:border-[#2D2D55] overflow-x-auto scrollbar-none min-w-0 w-full"
+        >
+          {[
+            {
+              id: 'all' as const,
+              label: 'All',
+              count: statusCounts.all,
+              dotClass: 'bg-[#6D5CF2]',
+              activeClass: 'bg-[#6D5CF2] text-white border-[#6D5CF2]',
+            },
+            {
+              id: 'member' as const,
+              label: 'Active Members',
+              count: statusCounts.member,
+              dotClass: 'bg-emerald-500',
+              activeClass: 'bg-emerald-600 text-white border-emerald-600',
+            },
+            {
+              id: 'visitor' as const,
+              label: 'Visitors',
+              count: statusCounts.visitor,
+              dotClass: 'bg-[#6D5CF2]',
+              activeClass: 'bg-[#6D5CF2] text-white border-[#6D5CF2]',
+            },
+            {
+              id: 'inactive' as const,
+              label: 'Inactive',
+              count: statusCounts.inactive,
+              dotClass: 'bg-amber-500',
+              activeClass: 'bg-amber-500 text-white border-amber-500',
+            },
+            {
+              id: 'backslider' as const,
+              label: 'Backsliders',
+              count: statusCounts.backslider,
+              dotClass: 'bg-orange-500',
+              activeClass: 'bg-orange-600 text-white border-orange-600',
+            },
+            {
+              id: 'stopped' as const,
+              label: 'Stopped Church',
+              count: statusCounts.stopped,
+              dotClass: 'bg-rose-500',
+              activeClass: 'bg-rose-600 text-white border-rose-600',
+            },
+            ...(statusCounts.transferred > 0 || selectedStatusFilter === 'transferred'
+              ? [
+                  {
+                    id: 'transferred' as const,
+                    label: 'Transferred',
+                    count: statusCounts.transferred,
+                    dotClass: 'bg-sky-500',
+                    activeClass: 'bg-sky-600 text-white border-sky-600',
+                  },
+                ]
+              : []),
+            ...(statusCounts.deceased > 0 || selectedStatusFilter === 'deceased'
+              ? [
+                  {
+                    id: 'deceased' as const,
+                    label: 'Deceased',
+                    count: statusCounts.deceased,
+                    dotClass: 'bg-slate-400',
+                    activeClass: 'bg-slate-600 text-white border-slate-600',
+                  },
+                ]
+              : []),
+            {
+              id: 'officers' as const,
+              label: 'Officers & Leaders',
+              count: statusCounts.officers,
+              dotClass: 'bg-[#6D5CF2]',
+              activeClass: 'bg-[#1D1B3A] dark:bg-[#6D5CF2] text-white border-transparent',
+            },
+          ].map((tab) => {
+            const isSelected = selectedStatusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                onClick={() => setSelectedStatusFilter(tab.id)}
+                className={`min-h-[32px] px-2.5 py-1 rounded-xl border text-[11px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-all cursor-pointer tabular-nums ${
+                  isSelected
+                    ? `${tab.activeClass} shadow-xs`
+                    : 'bg-slate-50 dark:bg-[#14142E] border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8] hover:border-[#6D5CF2]/40 hover:text-[#1D1B3A] dark:hover:text-white'
+                }`}
+              >
+                {!isSelected && (
+                  <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${tab.dotClass}`} />
+                )}
+                <span>{tab.label}</span>
+                <span
+                  className={`font-mono text-[10px] px-1.5 py-0.2 rounded-md ${
+                    isSelected
+                      ? 'bg-white/20 text-white'
+                      : 'bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA]'
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Bottom Row: Field Presets + Responsive Multi-Filter Bar */}
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pt-2.5 border-t border-[#E9EBF5] dark:border-[#2D2D55] min-w-0 w-full">
           {/* Preset Buttons */}
@@ -665,21 +830,24 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
 
           {/* Responsive Filter Selects */}
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 w-full xl:w-auto xl:flex xl:flex-wrap xl:items-center xl:justify-end min-w-0">
-            {/* Status / Visitors / Officers Filter */}
+            {/* Status / Lifecycle / Officers Filter */}
             <select
               aria-label="Filter by congregation status"
               value={selectedStatusFilter}
               onChange={(e) =>
-                setSelectedStatusFilter(
-                  e.target.value as 'all' | 'member' | 'visitor' | 'officers'
-                )
+                setSelectedStatusFilter(e.target.value as DirectoryStatusFilter)
               }
-              className="w-full xl:w-auto xl:max-w-[175px] min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
+              className="w-full xl:w-auto xl:max-w-[185px] min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
             >
-              <option value="all">All Statuses</option>
-              <option value="member">Registered Members</option>
-              <option value="visitor">Visitors / Guests</option>
-              <option value="officers">Church Officers &amp; Leaders</option>
+              <option value="all">All Statuses ({statusCounts.all})</option>
+              {MEMBER_STATUS_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label} ({statusCounts[opt.value] ?? 0})
+                </option>
+              ))}
+              <option value="officers">
+                Church Officers &amp; Leaders ({statusCounts.officers})
+              </option>
             </select>
 
             {/* Portfolio / Designation Filter */}
@@ -816,6 +984,20 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
                         {member.memberId || 'ID Pending'}
                       </span>
                     </div>
+                    <div>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          getMemberStatusMeta(member.status).badgeClass
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            getMemberStatusMeta(member.status).dotClass
+                          }`}
+                        />
+                        <span>{getMemberStatusMeta(member.status).label}</span>
+                      </span>
+                    </div>
                     <div className="flex flex-wrap items-center justify-between gap-1.5 pt-1.5 border-t border-[#E9EBF5] dark:border-[#2D2D55]">
                       <div className="flex items-center gap-1">
                         <button
@@ -914,6 +1096,11 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
                 {/* Fixed Counter / Select column */}
                 <th className="py-3 px-3 w-10 text-center font-mono">#</th>
 
+                {/* Lifecycle Membership Status column */}
+                <th className="py-3 px-3.5 tracking-wider uppercase text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                  STATUS
+                </th>
+
                 {/* 28 Dynamic Exact User Headers */}
                 {MEMBERSHIP_TABLE_HEADERS.map((col) => {
                   if (!visibleColumns[col.header]) return null;
@@ -937,7 +1124,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
             <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
               {members.length === 0 ? (
                 <tr>
-                  <td colSpan={30} className="py-16 text-center text-[#666A86] dark:text-[#A9ACC8]">
+                  <td colSpan={31} className="py-16 text-center text-[#666A86] dark:text-[#A9ACC8]">
                     <div className="max-w-md mx-auto flex flex-col items-center justify-center p-6 rounded-2xl bg-slate-50/70 dark:bg-white/[0.02] border border-dashed border-[#6D5CF2]/30 text-center">
                       <div className="w-14 h-14 rounded-2xl bg-[#EFEDFF] dark:bg-[#6D5CF2]/20 flex items-center justify-center text-[#6D5CF2] mb-3 shadow-xs">
                         <Users className="w-7 h-7" />
@@ -971,7 +1158,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
                 </tr>
               ) : filteredMembers.length === 0 ? (
                 <tr>
-                  <td colSpan={30} className="py-12 text-center text-[#666A86] dark:text-[#A9ACC8]">
+                  <td colSpan={31} className="py-12 text-center text-[#666A86] dark:text-[#A9ACC8]">
                     <div className="flex flex-col items-center justify-center gap-2">
                       <Users className="w-8 h-8 text-slate-300" />
                       <span className="font-bold">No church members found matching your search.</span>
@@ -987,6 +1174,8 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               ) : (
                 filteredMembers.map((member, index) => {
                   const isCheckedIn = checkedInIds.has(member.id);
+                  const currentMemberStatus = normalizeMemberStatus(member.status);
+                  const statusMeta = getMemberStatusMeta(currentMemberStatus);
 
                   return (
                     <tr
@@ -996,6 +1185,29 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
                       {/* Row Index */}
                       <td className="py-3 px-3 text-center font-mono text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
                         {index + 1}
+                      </td>
+
+                      {/* Quick Membership Status Switcher */}
+                      <td className="py-3 px-3.5">
+                        <select
+                          aria-label={`Change status for ${member.firstName} ${member.lastName}`}
+                          value={currentMemberStatus}
+                          disabled={updatingStatusId === member.id}
+                          onChange={(e) =>
+                            handleQuickStatusChange(member, e.target.value as MemberStatus)
+                          }
+                          className={`px-2 py-1 rounded-full text-[10px] font-bold border outline-none focus:ring-2 focus:ring-[#6D5CF2] cursor-pointer disabled:opacity-60 ${statusMeta.badgeClass}`}
+                        >
+                          {MEMBER_STATUS_OPTIONS.map((opt) => (
+                            <option
+                              key={opt.value}
+                              value={opt.value}
+                              className="bg-white dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                            >
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
                       </td>
 
                       {/* 1. FIRST NAME */}

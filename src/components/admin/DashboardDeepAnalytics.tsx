@@ -35,6 +35,7 @@ import { DashboardAnalyticsResult } from '../../utils/dashboardAnalytics';
 import { ChurchGroupCategory, ChurchGroupCategoryDefinition } from '../../types/ekklesphere';
 import { SettingsGroupIntent } from '../../utils/settingsConnections';
 import { getAllGroupCategories, getGroupCategoryMeta } from '../../shared/groupCategories';
+import type { DirectoryStatusFilter } from '../../shared/memberStatus';
 
 export type AnalyticsLens = 'all' | 'departments' | 'ministries' | 'demographics' | 'services';
 
@@ -46,6 +47,7 @@ interface DashboardDeepAnalyticsProps {
   onInspectDepartment: (departmentName: string) => void;
   onInspectGroup: (groupName: string) => void;
   onInspectBirthMonthGroup?: (birthMonthGroupName: string) => void;
+  onInspectStatus?: (status: DirectoryStatusFilter) => void;
   onSelectService: (serviceId: string) => void;
   onOpenSettings: (groupIntent?: SettingsGroupIntent) => void;
   onAddMember: () => void;
@@ -83,6 +85,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
   onInspectDepartment,
   onInspectGroup,
   onInspectBirthMonthGroup,
+  onInspectStatus,
   onSelectService,
   onOpenSettings,
   onAddMember,
@@ -1266,26 +1269,79 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-xs">
-                <div className="bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55]">
-                  <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] block">Members</span>
-                  <span className="font-mono text-base font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                    {analytics.membership.activeStatusCount}
-                  </span>
-                </div>
-                <div className="bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55]">
-                  <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] block">Visitors</span>
-                  <span className="font-mono text-base font-bold text-[#6D5CF2] dark:text-[#8C7DFF]">
-                    {analytics.membership.visitorsCount}
-                  </span>
-                </div>
-                <div className="bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55]">
-                  <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] block">Inactive</span>
-                  <span className="font-mono text-base font-bold text-[#666A86] dark:text-[#A9ACC8]">
-                    {analytics.membership.inactiveCount}
-                  </span>
-                </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                {[
+                  {
+                    status: 'member' as const,
+                    label: 'Active Members',
+                    count: analytics.membership.activeStatusCount,
+                    valueClass: 'text-emerald-600 dark:text-emerald-400',
+                    hoverClass: 'hover:border-emerald-500/60',
+                  },
+                  {
+                    status: 'visitor' as const,
+                    label: 'Visitors',
+                    count: analytics.membership.visitorsCount,
+                    valueClass: 'text-[#6D5CF2] dark:text-[#8C7DFF]',
+                    hoverClass: 'hover:border-[#6D5CF2]/60',
+                  },
+                  {
+                    status: 'inactive' as const,
+                    label: 'Inactive',
+                    count: analytics.membership.inactiveMembersCount,
+                    valueClass: 'text-amber-600 dark:text-amber-400',
+                    hoverClass: 'hover:border-amber-500/60',
+                  },
+                  {
+                    status: 'backslider' as const,
+                    label: 'Backsliders',
+                    count: analytics.membership.backslidersCount,
+                    valueClass: 'text-orange-600 dark:text-orange-400',
+                    hoverClass: 'hover:border-orange-500/60',
+                  },
+                  {
+                    status: 'stopped' as const,
+                    label: 'Stopped Church',
+                    count: analytics.membership.stoppedChurchCount,
+                    valueClass: 'text-rose-600 dark:text-rose-400',
+                    hoverClass: 'hover:border-rose-500/60',
+                  },
+                ].map((tile) =>
+                  onInspectStatus ? (
+                    <button
+                      key={tile.status}
+                      type="button"
+                      onClick={() => onInspectStatus(tile.status)}
+                      title={`View ${tile.label} in Member Directory`}
+                      className={`bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55] ${tile.hoverClass} text-left transition-colors cursor-pointer`}
+                    >
+                      <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] block truncate">
+                        {tile.label}
+                      </span>
+                      <span className={`font-mono text-base font-bold ${tile.valueClass}`}>
+                        {tile.count}
+                      </span>
+                    </button>
+                  ) : (
+                    <div
+                      key={tile.status}
+                      className="bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55]"
+                    >
+                      <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] block truncate">
+                        {tile.label}
+                      </span>
+                      <span className={`font-mono text-base font-bold ${tile.valueClass}`}>
+                        {tile.count}
+                      </span>
+                    </div>
+                  )
+                )}
               </div>
+              {analytics.membership.transferredDeceasedCount > 0 && (
+                <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                  Transferred / Deceased records: <strong className="text-[#1D1B3A] dark:text-[#F2F2FA]">{analytics.membership.transferredDeceasedCount}</strong>
+                </p>
+              )}
 
               <div className="space-y-2 text-xs">
                 <div className="flex items-center justify-between text-[#666A86] dark:text-[#A9ACC8]">

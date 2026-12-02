@@ -18,6 +18,7 @@ import {
   Settings,
   Camera,
   CameraOff,
+  Radio,
 } from 'lucide-react';
 import { getCanonicalMemberId, findMemberByScannedId } from '../member/DigitalMemberCard';
 import { CameraQrScanner } from '../common/CameraQrScanner';
@@ -388,6 +389,38 @@ export const UsherTool: React.FC = () => {
               <span>Service QR</span>
             </button>
           )}
+
+          {/* Campus Geofence Status Chip */}
+          {(() => {
+            const isPremisePinned =
+              systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null;
+            const isGeofenceActive = isPremisePinned && systemSettings.geofenceEnabled !== false;
+            return (
+              <span
+                className={`min-h-[40px] px-3 py-2 rounded-2xl text-xs font-bold border flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                  isGeofenceActive
+                    ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300'
+                }`}
+                title={
+                  isGeofenceActive
+                    ? `Campus geofence active (${systemSettings.innerGeofenceMeters}m inner radius)`
+                    : isPremisePinned
+                    ? 'Campus geofence is currently paused by Admin'
+                    : 'Church premise GPS coordinates not set yet'
+                }
+              >
+                <Radio className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isGeofenceActive
+                    ? `Geofence Live · ${systemSettings.innerGeofenceMeters}m`
+                    : isPremisePinned
+                    ? 'Geofence Paused'
+                    : 'Geofence Unset'}
+                </span>
+              </span>
+            );
+          })()}
 
           {/* Network Toggle Button */}
           <button

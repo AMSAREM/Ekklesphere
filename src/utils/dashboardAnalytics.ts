@@ -37,6 +37,7 @@ import {
   getAutomaticMinistryKind,
   resolveAutomaticDemographicMinistries,
 } from './demographicMinistries';
+import { normalizeMemberStatus } from '../shared/memberStatus';
 
 export interface DepartmentAnalyticRow {
   name: string;
@@ -214,6 +215,10 @@ export interface DashboardAnalyticsResult {
     serviceVisitorsCount: number;
     officersCount: number;
     inactiveCount: number;
+    inactiveMembersCount: number;
+    backslidersCount: number;
+    stoppedChurchCount: number;
+    transferredDeceasedCount: number;
     autoCheckinCount: number;
     autoCheckinPct: number;
     manualCheckinCount: number;
@@ -373,6 +378,10 @@ export function computeDashboardAnalytics(
   let serviceVisitorsCount = 0;
   let officersCount = 0;
   let inactiveCount = 0;
+  let inactiveMembersCount = 0;
+  let backslidersCount = 0;
+  let stoppedChurchCount = 0;
+  let transferredDeceasedCount = 0;
   let autoCheckinCount = 0;
   let maleCount = 0;
   let femaleCount = 0;
@@ -450,10 +459,21 @@ export function computeDashboardAnalytics(
     const isPresent = checkedInPersonIds.has(m.id);
     const isAtRisk = !isPresent && (m.consecutiveAbsences || 0) >= threshold;
 
-    if (m.status === 'visitor') {
+    const normalizedStatus = normalizeMemberStatus(m.status);
+    if (normalizedStatus === 'visitor') {
       visitorsCount++;
       if (isPresent) serviceVisitorsCount++;
-    } else if (m.status === 'inactive' || m.status === 'transferred' || m.status === 'deceased') {
+    } else if (normalizedStatus === 'inactive') {
+      inactiveMembersCount++;
+      inactiveCount++;
+    } else if (normalizedStatus === 'backslider') {
+      backslidersCount++;
+      inactiveCount++;
+    } else if (normalizedStatus === 'stopped') {
+      stoppedChurchCount++;
+      inactiveCount++;
+    } else if (normalizedStatus === 'transferred' || normalizedStatus === 'deceased') {
+      transferredDeceasedCount++;
       inactiveCount++;
     } else {
       activeStatusCount++;
@@ -1094,6 +1114,10 @@ export function computeDashboardAnalytics(
       serviceVisitorsCount,
       officersCount,
       inactiveCount,
+      inactiveMembersCount,
+      backslidersCount,
+      stoppedChurchCount,
+      transferredDeceasedCount,
       autoCheckinCount,
       autoCheckinPct,
       manualCheckinCount,

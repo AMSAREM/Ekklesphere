@@ -69,7 +69,14 @@ export type SignalKind =
   | 'email_link'
   | 'manual';
 
-export type MemberStatus = 'visitor' | 'member' | 'inactive' | 'transferred' | 'deceased';
+export type MemberStatus =
+  | 'visitor'
+  | 'member'
+  | 'inactive'
+  | 'backslider'
+  | 'stopped'
+  | 'transferred'
+  | 'deceased';
 
 export type FollowupReason = 'absent_2' | 'absent_3' | 'first_timer' | 'manual';
 export type FollowupStatus = 'open' | 'contacted' | 'resolved' | 'dismissed';
@@ -476,6 +483,7 @@ export interface SystemSettings {
   outerGeofenceMeters: number;
   innerGeofenceMeters: number;
   dwellTimeMinutes: number;
+  geofenceEnabled?: boolean;
   serviceWindowBeforeMinutes: number;
   serviceWindowAfterMinutes: number;
   bleBeaconRssiThreshold: number;

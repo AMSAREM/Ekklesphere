@@ -12,6 +12,7 @@ import {
   isSeniorPastoralPortfolio,
 } from '../constants/portfolios';
 import { isDepartmentLikeCategory } from '../shared/groupCategories';
+import { isDisengagedMemberStatus } from '../shared/memberStatus';
 import {
   isBirthMonthGroupName,
   normalizeMonthName,
@@ -722,7 +723,7 @@ export function buildAutoAssignAbsenteesPlan(params: {
   const plan: AutoAssignAbsenteesPlanItem[] = [];
 
   for (const member of members) {
-    if (member.status === 'inactive' || member.status === 'transferred' || member.status === 'deceased') {
+    if (isDisengagedMemberStatus(member.status)) {
       continue;
     }
     if (activeTaskPersonIds.has(String(member.id))) {

@@ -21,10 +21,12 @@ import {
   Trash2,
   Eye,
   EyeOff,
+  MessageSquare,
 } from 'lucide-react';
 import { ChurchRole } from '../../lib/auth';
 import { CHURCH_PORTFOLIO_OPTIONS, CHURCH_PORTFOLIOS } from '../constants/portfolios';
 import { ContactCallButton } from './common/ContactCallButton';
+import { PilotCredentialSmsModal } from './admin/PilotCredentialSmsModal';
 
 export type CredentialStatus =
   | 'active'
@@ -124,6 +126,7 @@ export const UserManagement: React.FC = () => {
   const lastAppliedTargetNonceRef = useRef<number | null>(null);
 
   const [provisionedCred, setProvisionedCred] = useState<{
+    userId?: string;
     fullName: string;
     identifier: string;
     email?: string;
@@ -136,6 +139,8 @@ export const UserManagement: React.FC = () => {
   const [copiedField, setCopiedField] = useState<'pass' | 'bundle' | null>(null);
   const [copiedRowPassId, setCopiedRowPassId] = useState<string | null>(null);
   const [maskedTempIds, setMaskedTempIds] = useState<Record<string, boolean>>({});
+  const [isPilotSmsModalOpen, setIsPilotSmsModalOpen] = useState(false);
+  const [pilotSmsInitialIds, setPilotSmsInitialIds] = useState<string[] | undefined>(undefined);
 
   const isSuperAdmin = currentUser?.role === 'super_admin' || currentUser?.role === 'creator';
   const canManageUsers =
@@ -272,7 +277,11 @@ export const UserManagement: React.FC = () => {
     if (requestedUserTarget.searchQuery !== undefined) {
       setSearchQuery(requestedUserTarget.searchQuery);
     }
-  }, [requestedUserTarget, usersList, members, populateCredentialFormFromMember]);
+    if (requestedUserTarget.openPilotSms && canCreateUsers) {
+      setPilotSmsInitialIds(undefined);
+      setIsPilotSmsModalOpen(true);
+    }
+  }, [requestedUserTarget, usersList, members, populateCredentialFormFromMember, canCreateUsers]);
 
   const clearFormSelection = () => {
     setEditingUserId(null);
@@ -515,6 +524,7 @@ export const UserManagement: React.FC = () => {
       const savedUser = data.user as ManagedUser;
       const loginIdentifier = savedUser.email || savedUser.phoneE164 || savedUser.fullName;
       setProvisionedCred({
+        userId: savedUser.id,
         fullName: savedUser.fullName,
         identifier: loginIdentifier,
         email: savedUser.email,
@@ -717,11 +727,24 @@ export const UserManagement: React.FC = () => {
             View member and staff login status, issue or reset temporary passwords, suspend access, and assign congregation roles.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {isSuperAdmin && (
             <span className="px-3 py-1 bg-[#EFEDFF] dark:bg-[#2A2A55] border border-[#6D5CF2]/30 text-[#6D5CF2] dark:text-[#8C7DFF] text-xs rounded-full font-bold">
               Platform Super-Admin Scope
             </span>
+          )}
+          {canCreateUsers && (
+            <button
+              type="button"
+              onClick={() => {
+                setPilotSmsInitialIds(undefined);
+                setIsPilotSmsModalOpen(true);
+              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white flex items-center gap-1.5 cursor-pointer transition-colors shadow-xs"
+            >
+              <MessageSquare className="w-3.5 h-3.5" />
+              <span>Send Pilot SMS</span>
+            </button>
           )}
           <button
             type="button"
@@ -967,6 +990,19 @@ export const UserManagement: React.FC = () => {
                       </>
                     )}
                   </button>
+                  {provisionedCred.phoneE164 && provisionedCred.userId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPilotSmsInitialIds([provisionedCred.userId!]);
+                        setIsPilotSmsModalOpen(true);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#6D5CF2] text-white hover:bg-[#5B4BE0] font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      <span>Text via SMS</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <p className="text-emerald-800 dark:text-emerald-300">
@@ -1394,6 +1430,21 @@ export const UserManagement: React.FC = () => {
                           <span>Edit</span>
                         </button>
 
+                        {u.phoneE164 && u.status !== 'suspended' && (u.mustChangePassword || !u.hasCredentials) && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPilotSmsInitialIds([u.id]);
+                              setIsPilotSmsModalOpen(true);
+                            }}
+                            title={`Send pilot login & temporary password SMS to ${u.fullName}`}
+                            className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/50 font-bold text-xs flex items-center gap-1 transition-colors cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>Send SMS</span>
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => populateCredentialFormFromMember(u, 'credentials')}
@@ -1471,6 +1522,17 @@ export const UserManagement: React.FC = () => {
           </div>
         )}
       </div>
+
+      {canCreateUsers && (
+        <PilotCredentialSmsModal
+          isOpen={isPilotSmsModalOpen}
+          onClose={() => setIsPilotSmsModalOpen(false)}
+          users={usersList}
+          initialUserIds={pilotSmsInitialIds}
+          getAuthHeaders={getAuthHeaders}
+          onCompleted={fetchUsers}
+        />
+      )}
     </div>
   );
 };
