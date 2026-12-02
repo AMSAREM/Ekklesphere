@@ -113,8 +113,14 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
     updateSystemSettings,
     resetSystemSettings,
     communicationStatus,
+    arkeselOverview,
+    isLoadingArkeselOverview,
+    refreshArkeselOverview,
+    recordArkeselPurchase,
+    deleteArkeselPurchase,
     saveTenantGatewayKeys,
     testPaystackGateway,
+    testResendGateway,
     sendTestSmsGateway,
     sendTestEmailGateway,
     autoAssignAbsentees,
@@ -328,6 +334,32 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   const [showPaystackSecret, setShowPaystackSecret] = useState(false);
   const [isSavingPaystackKeys, setIsSavingPaystackKeys] = useState(false);
   const [isTestingPaystack, setIsTestingPaystack] = useState(false);
+
+  const [resendApiKeyInput, setResendApiKeyInput] = useState('');
+  const [showResendKey, setShowResendKey] = useState(false);
+  const [isSavingResendKey, setIsSavingResendKey] = useState(false);
+  const [isVerifyingResend, setIsVerifyingResend] = useState(false);
+
+  // Arkesel credits, sent messages history & purchases ledger state
+  const [arkeselActivityTab, setArkeselActivityTab] = useState<'messages' | 'purchases'>('messages');
+  const [isPurchaseFormOpen, setIsPurchaseFormOpen] = useState(false);
+  const [purchasePackageName, setPurchasePackageName] = useState('Arkesel SMS Bundle');
+  const [purchaseCreditsAdded, setPurchaseCreditsAdded] = useState('1000');
+  const [purchaseAmountPaid, setPurchaseAmountPaid] = useState('50');
+  const [purchaseCurrency, setPurchaseCurrency] = useState('GHS');
+  const [purchasePaymentMethod, setPurchasePaymentMethod] = useState('Mobile Money');
+  const [purchaseReference, setPurchaseReference] = useState('');
+  const [purchaseNotes, setPurchaseNotes] = useState('');
+  const [isRecordingPurchase, setIsRecordingPurchase] = useState(false);
+  const [confirmDeletePurchaseId, setConfirmDeletePurchaseId] = useState<string | null>(null);
+  const [deletingPurchaseId, setDeletingPurchaseId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeTab === 'gateways' && isSessionVerified) {
+      refreshArkeselOverview().catch(() => {});
+    }
+  }, [activeTab, isSessionVerified]);
+
   const [isUploadingChurchLogo, setIsUploadingChurchLogo] = useState(false);
   const churchLogoFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -1729,6 +1761,105 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
       await testPaystackGateway();
     } finally {
       setIsTestingPaystack(false);
+    }
+  };
+
+  const handleSaveResendKey = async () => {
+    if (!isSettingsAdmin) {
+      showToast('Only church admins can activate or update tenant Resend API keys.');
+      return;
+    }
+    const cleanKey = resendApiKeyInput.trim();
+    if (!cleanKey) {
+      showToast('Enter your Resend API key (re_...) before saving.');
+      return;
+    }
+    setIsSavingResendKey(true);
+    try {
+      const res = await saveTenantGatewayKeys({ resendApiKey: cleanKey });
+      if (res.success) {
+        setResendApiKeyInput('');
+        setShowResendKey(false);
+      }
+    } finally {
+      setIsSavingResendKey(false);
+    }
+  };
+
+  const handleClearResendKey = async () => {
+    if (!isSettingsAdmin) return;
+    setIsSavingResendKey(true);
+    try {
+      await saveTenantGatewayKeys({ clearResendApiKey: true });
+      setResendApiKeyInput('');
+    } finally {
+      setIsSavingResendKey(false);
+    }
+  };
+
+  const handleVerifyResend = async () => {
+    setIsVerifyingResend(true);
+    try {
+      await testResendGateway();
+    } finally {
+      setIsVerifyingResend(false);
+    }
+  };
+
+  const canManageArkeselPurchases = isSettingsAdmin || currentUser?.role === 'finance';
+
+  const handleRecordArkeselPurchase = async () => {
+    if (!canManageArkeselPurchases) {
+      showToast('Only church admins or finance officers can record SMS credit purchases.');
+      return;
+    }
+    const cleanPkg = purchasePackageName.trim();
+    const credits = Math.round(Number(purchaseCreditsAdded));
+    const amount = Number(purchaseAmountPaid);
+    if (!cleanPkg) {
+      showToast('Enter a bundle or package name.');
+      return;
+    }
+    if (!Number.isFinite(credits) || credits < 1) {
+      showToast('Enter a valid SMS credits count (at least 1).');
+      return;
+    }
+    if (!Number.isFinite(amount) || amount < 0) {
+      showToast('Enter a valid payment amount.');
+      return;
+    }
+    setIsRecordingPurchase(true);
+    try {
+      const res = await recordArkeselPurchase({
+        packageName: cleanPkg,
+        creditsAdded: credits,
+        amountPaid: amount,
+        currency: purchaseCurrency.trim() || 'GHS',
+        paymentMethod: purchasePaymentMethod.trim() || 'Mobile Money',
+        ...(purchaseReference.trim() ? { reference: purchaseReference.trim() } : {}),
+        ...(purchaseNotes.trim() ? { notes: purchaseNotes.trim() } : {}),
+      });
+      if (res.success) {
+        setPurchaseReference('');
+        setPurchaseNotes('');
+        setIsPurchaseFormOpen(false);
+        setArkeselActivityTab('purchases');
+      }
+    } finally {
+      setIsRecordingPurchase(false);
+    }
+  };
+
+  const handleDeleteArkeselPurchase = async (purchaseId: string) => {
+    if (!canManageArkeselPurchases) return;
+    setDeletingPurchaseId(purchaseId);
+    try {
+      const res = await deleteArkeselPurchase(purchaseId);
+      if (res.success) {
+        setConfirmDeletePurchaseId(null);
+      }
+    } finally {
+      setDeletingPurchaseId(null);
     }
   };
 
@@ -4060,6 +4191,397 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                   </div>
                 </div>
               </div>
+
+              {/* Arkesel Credits, Messages Sent & Purchases Ledger */}
+              <div className="pt-3 border-t border-[#E9EBF5] dark:border-[#2D2D55] space-y-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-1.5">
+                      <Smartphone className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                      <span>Arkesel Credits, Sent Messages &amp; Purchases</span>
+                    </h4>
+                    <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                      Live SMS credit balance, outbound dispatch log, and top-up purchase records.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={isLoadingArkeselOverview}
+                      onClick={() => refreshArkeselOverview()}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:border-[#6D5CF2]/50 flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${isLoadingArkeselOverview ? 'animate-spin' : ''}`} />
+                      <span>{isLoadingArkeselOverview ? 'Syncing...' : 'Sync Balance'}</span>
+                    </button>
+                    {canManageArkeselPurchases && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsPurchaseFormOpen((prev) => !prev);
+                          setArkeselActivityTab('purchases');
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>{isPurchaseFormOpen ? 'Close Top-Up Form' : 'Record Purchase'}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4 KPI Summary Cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
+                  <div className="p-3 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      SMS Credits Left
+                    </div>
+                    <div className="text-lg font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] mt-0.5">
+                      {arkeselOverview?.balance?.smsCredits != null
+                        ? arkeselOverview.balance.smsCredits.toLocaleString()
+                        : '—'}
+                    </div>
+                    <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate mt-0.5">
+                      {arkeselOverview?.balance?.mainBalance != null
+                        ? `Wallet: ${arkeselOverview.balance.currency} ${arkeselOverview.balance.mainBalance.toFixed(2)}`
+                        : arkeselOverview?.balance?.error || (communicationStatus.arkeselConfigured ? 'Ready to sync' : 'Add API key')}
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Messages Sent
+                    </div>
+                    <div className="text-lg font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] mt-0.5">
+                      {(arkeselOverview?.usage?.totalMessagesSent ?? 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate mt-0.5">
+                      {(arkeselOverview?.usage?.totalRecipientsReached ?? 0).toLocaleString()} reached ·{' '}
+                      {(arkeselOverview?.usage?.totalCreditsUsed ?? 0).toLocaleString()} credits used
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Credits Purchased
+                    </div>
+                    <div className="text-lg font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] mt-0.5">
+                      {(arkeselOverview?.purchasesSummary?.totalCreditsPurchased ?? 0).toLocaleString()}
+                    </div>
+                    <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate mt-0.5">
+                      {arkeselOverview?.purchasesSummary?.totalPurchasesCount ?? 0} top-up(s) ·{' '}
+                      {arkeselOverview?.purchasesSummary?.primaryCurrency || formData.currency || 'GHS'}{' '}
+                      {(arkeselOverview?.purchasesSummary?.totalAmountSpent ?? 0).toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Dispatch Breakdown
+                    </div>
+                    <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mt-1">
+                      {arkeselOverview?.usage?.broadcastCount ?? 0} broadcast ·{' '}
+                      {arkeselOverview?.usage?.pastoralSmsCount ?? 0} care ·{' '}
+                      {arkeselOverview?.usage?.testSmsCount ?? 0} test
+                    </div>
+                    <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate mt-1">
+                      {arkeselOverview?.usage?.lastSentAt
+                        ? `Last sent ${new Date(arkeselOverview.usage.lastSentAt).toLocaleString([], {
+                            month: 'short',
+                            day: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}`
+                        : 'No SMS dispatches logged yet'}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Record New Purchase Drawer */}
+                {isPurchaseFormOpen && canManageArkeselPurchases && (
+                  <div className="p-3.5 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#6D5CF2]/40 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                        <span>Record Arkesel SMS Credit Purchase</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsPurchaseFormOpen(false)}
+                        className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                        aria-label="Close record purchase form"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                          Bundle / Package Name *
+                        </label>
+                        <input
+                          type="text"
+                          value={purchasePackageName}
+                          onChange={(e) => setPurchasePackageName(e.target.value)}
+                          placeholder="e.g. Arkesel 5,000 SMS Pack"
+                          className="w-full px-3 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                          Credits Added *
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          step={1}
+                          value={purchaseCreditsAdded}
+                          onChange={(e) => setPurchaseCreditsAdded(e.target.value)}
+                          className="w-full px-3 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] tabular-nums"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-2">
+                          <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                            Amount Paid *
+                          </label>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            value={purchaseAmountPaid}
+                            onChange={(e) => setPurchaseAmountPaid(e.target.value)}
+                            className="w-full px-3 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] tabular-nums"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                            Currency
+                          </label>
+                          <select
+                            value={purchaseCurrency}
+                            onChange={(e) => setPurchaseCurrency(e.target.value)}
+                            className="w-full px-2 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                          >
+                            <option value="GHS">GHS</option>
+                            <option value="USD">USD</option>
+                            <option value="NGN">NGN</option>
+                            <option value="KES">KES</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                          Payment Method
+                        </label>
+                        <select
+                          value={purchasePaymentMethod}
+                          onChange={(e) => setPurchasePaymentMethod(e.target.value)}
+                          className="w-full px-3 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                        >
+                          <option value="Mobile Money">Mobile Money</option>
+                          <option value="Bank Card">Bank Card</option>
+                          <option value="Bank Transfer">Bank Transfer</option>
+                          <option value="Arkesel Portal Top-Up">Arkesel Portal Top-Up</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                          Receipt / MoMo Reference
+                        </label>
+                        <input
+                          type="text"
+                          value={purchaseReference}
+                          onChange={(e) => setPurchaseReference(e.target.value)}
+                          placeholder="Optional transaction ref"
+                          className="w-full px-3 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                          Notes (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={purchaseNotes}
+                          onChange={(e) => setPurchaseNotes(e.target.value)}
+                          placeholder="e.g. Easter outreach SMS budget"
+                          className="w-full px-3 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsPurchaseFormOpen(false)}
+                        className="px-3 py-1.5 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold text-[#666A86] dark:text-[#A9ACC8] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isRecordingPurchase}
+                        onClick={handleRecordArkeselPurchase}
+                        className="px-4 py-1.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                      >
+                        {isRecordingPurchase ? 'Saving...' : 'Save Purchase Record'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Activity Switcher: Messages Sent vs Credit Purchases */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setArkeselActivityTab('messages')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer tabular-nums ${
+                      arkeselActivityTab === 'messages'
+                        ? 'bg-[#6D5CF2] text-white'
+                        : 'bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]'
+                    }`}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>Messages Sent ({arkeselOverview?.recentMessages?.length ?? 0})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setArkeselActivityTab('purchases')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer tabular-nums ${
+                      arkeselActivityTab === 'purchases'
+                        ? 'bg-[#6D5CF2] text-white'
+                        : 'bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]'
+                    }`}
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Credit Purchases ({arkeselOverview?.purchases?.length ?? 0})</span>
+                  </button>
+                </div>
+
+                {arkeselActivityTab === 'messages' ? (
+                  <div className="rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] max-h-72 overflow-y-auto">
+                    {!arkeselOverview || arkeselOverview.recentMessages.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                        No Arkesel SMS dispatches recorded yet. Send a test SMS or congregation broadcast to see live delivery logs here.
+                      </div>
+                    ) : (
+                      arkeselOverview.recentMessages.slice(0, 25).map((msg) => (
+                        <div key={msg.id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                                {msg.recipientLabel}
+                              </span>
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#F6F7FC] dark:bg-[#14142E] text-[#6D5CF2] dark:text-[#9D90FF]">
+                                {msg.senderId}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded uppercase ${
+                                  msg.status === 'failed'
+                                    ? 'bg-rose-500/10 text-rose-600 dark:text-rose-400'
+                                    : msg.status === 'pending'
+                                    ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                                    : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                                }`}
+                              >
+                                {msg.status}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] line-clamp-2">
+                              {msg.messagePreview}
+                            </p>
+                          </div>
+                          <div className="sm:text-right shrink-0 tabular-nums space-y-0.5">
+                            <div className="text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                              {msg.creditsUsed} credit{msg.creditsUsed === 1 ? '' : 's'}
+                            </div>
+                            <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] flex sm:justify-end items-center gap-1">
+                              <Clock className="w-3 h-3" />
+                              <span>
+                                {new Date(msg.sentAt).toLocaleString([], {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] max-h-72 overflow-y-auto">
+                    {!arkeselOverview || arkeselOverview.purchases.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                        No Arkesel credit top-ups logged yet. Click <b>Record Purchase</b> above to track bundle top-ups and spend.
+                      </div>
+                    ) : (
+                      arkeselOverview.purchases.map((pur) => (
+                        <div key={pur.id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs tabular-nums">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                                {pur.packageName}
+                              </span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                                +{pur.creditsAdded.toLocaleString()} credits
+                              </span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#F6F7FC] dark:bg-[#14142E] text-[#666A86] dark:text-[#A9ACC8]">
+                                {pur.paymentMethod}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                              {pur.currency} {pur.amountPaid.toFixed(2)}
+                              {pur.reference ? ` · Ref: ${pur.reference}` : ''}
+                              {pur.notes ? ` · ${pur.notes}` : ''}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                            <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                              {new Date(pur.purchasedAt).toLocaleDateString()}
+                            </span>
+                            {canManageArkeselPurchases && (
+                              confirmDeletePurchaseId === pur.id ? (
+                                <button
+                                  type="button"
+                                  disabled={deletingPurchaseId === pur.id}
+                                  onClick={() => handleDeleteArkeselPurchase(pur.id)}
+                                  className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {deletingPurchaseId === pur.id ? '...' : 'Confirm'}
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeletePurchaseId(pur.id)}
+                                  title="Delete purchase entry"
+                                  aria-label={`Delete purchase ${pur.packageName}`}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
 
             {/* Paystack & Mobile Money Payment Gateway (Per-Tenant Keys) */}
@@ -4211,11 +4733,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                    Email Delivery Gateway (Resend API)
+                  <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-1.5">
+                    <Mail className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Email Delivery Gateway (Resend API)</span>
                   </div>
                   <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-                    Authenticated server-side via <span className="font-mono">RESEND_API_KEY</span>.
+                    {communicationStatus.resendSource === 'tenant'
+                      ? `Using your church's encrypted Resend API key (${communicationStatus.resendKeyMasked || 'Saved'}).`
+                      : communicationStatus.resendSource === 'platform_env'
+                      ? 'Using platform environment RESEND_API_KEY. Save a church key below to send from your own Resend account.'
+                      : 'Enter your Resend API key below (re_...) to activate transactional & congregational emails.'}
                   </div>
                 </div>
                 <span
@@ -4225,8 +4752,83 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                       : 'bg-amber-500/10 text-amber-700 dark:text-amber-300'
                   }`}
                 >
-                  {communicationStatus.resendConfigured ? 'Resend API Ready' : 'Set RESEND_API_KEY in Env'}
+                  {communicationStatus.resendSource === 'tenant'
+                    ? 'Tenant Resend Key Active'
+                    : communicationStatus.resendConfigured
+                    ? 'Platform Env Key Active'
+                    : 'Resend Key Needed'}
                 </span>
+              </div>
+
+              {/* Per-Tenant Encrypted Resend API Key Input */}
+              <div className="p-3.5 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Tenant Resend API Key (Write-Only)</span>
+                  </label>
+                  <span className="text-[10px] font-medium text-[#666A86] dark:text-[#A9ACC8] flex items-center gap-1">
+                    <Lock className="w-3 h-3" />
+                    <span>AES-256-GCM Encrypted</span>
+                  </span>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <input
+                      type={showResendKey ? 'text' : 'password'}
+                      autoComplete="off"
+                      value={resendApiKeyInput}
+                      onChange={(e) => setResendApiKeyInput(e.target.value)}
+                      placeholder={
+                        communicationStatus.resendSource === 'tenant' && communicationStatus.resendKeyMasked
+                          ? `Saved (${communicationStatus.resendKeyMasked}) — enter new key to replace`
+                          : 'Paste your Resend API key (re_...)'
+                      }
+                      className="w-full pr-9 pl-3.5 py-2 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResendKey((prev) => !prev)}
+                      aria-label={showResendKey ? 'Hide Resend API key' : 'Show Resend API key'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#666A86] hover:text-[#1D1B3A] dark:text-[#A9ACC8] cursor-pointer"
+                    >
+                      {showResendKey ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isSavingResendKey || !resendApiKeyInput.trim() || !isSettingsAdmin}
+                      onClick={handleSaveResendKey}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {isSavingResendKey
+                        ? 'Activating...'
+                        : communicationStatus.resendConfigured
+                        ? 'Save Resend Key'
+                        : 'Activate Resend'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isVerifyingResend || !communicationStatus.resendConfigured}
+                      onClick={handleVerifyResend}
+                      className="px-3.5 py-2 rounded-xl text-xs font-bold border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#2A2A55] text-[#1D1B3A] dark:text-[#F2F2FA] transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {isVerifyingResend ? 'Verifying...' : 'Verify Resend API'}
+                    </button>
+                    {communicationStatus.resendSource === 'tenant' && (
+                      <button
+                        type="button"
+                        disabled={isSavingResendKey || !isSettingsAdmin}
+                        onClick={handleClearResendKey}
+                        title="Remove tenant Resend API key"
+                        className="px-2.5 py-2 rounded-xl text-xs font-semibold border border-rose-200 dark:border-rose-800/60 text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -4251,7 +4853,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                     type="email"
                     value={formData.emailFromAddress || ''}
                     onChange={(e) => handleChange('emailFromAddress', e.target.value)}
-                    placeholder={communicationStatus.defaultFromEmail || 'noreply@yourchurch.org'}
+                    placeholder={communicationStatus.defaultFromEmail || 'onboarding@resend.dev'}
                     className="w-full px-3.5 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] font-mono"
                   />
                 </div>

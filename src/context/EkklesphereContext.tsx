@@ -253,6 +253,8 @@ export interface CommunicationGatewayStatusState {
   arkeselSource?: 'tenant' | 'platform_env' | 'none';
   arkeselKeyMasked?: string | null;
   resendConfigured: boolean;
+  resendSource?: 'tenant' | 'platform_env' | 'none';
+  resendKeyMasked?: string | null;
   paystackConfigured?: boolean;
   paystackSource?: 'tenant' | 'platform_env' | 'none';
   paystackPublicKey?: string;
@@ -451,11 +453,19 @@ interface EkklesphereContextType {
   saveTenantGatewayKeys: (patch: {
     arkeselApiKey?: string;
     clearArkeselApiKey?: boolean;
+    resendApiKey?: string;
+    clearResendApiKey?: boolean;
     paystackPublicKey?: string;
     paystackSecretKey?: string;
     clearPaystackKeys?: boolean;
   }) => Promise<{ success: boolean; message: string }>;
   testPaystackGateway: () => Promise<{ success: boolean; mode?: 'live' | 'test' | 'unconfigured'; message: string }>;
+  testResendGateway: () => Promise<{
+    success: boolean;
+    domainsCount?: number;
+    verifiedDomains?: string[];
+    message: string;
+  }>;
   sendTestSmsGateway: (
     provider: string,
     senderId: string,
@@ -2499,6 +2509,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     arkeselSource: 'none',
     arkeselKeyMasked: null,
     resendConfigured: false,
+    resendSource: 'none',
+    resendKeyMasked: null,
     paystackConfigured: false,
     paystackSource: 'none',
     paystackPublicKey: '',
@@ -5056,6 +5068,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
           arkeselSource: data.arkeselSource || 'none',
           arkeselKeyMasked: data.arkeselKeyMasked ?? null,
           resendConfigured: Boolean(data.resendConfigured),
+          resendSource: data.resendSource || 'none',
+          resendKeyMasked: data.resendKeyMasked ?? null,
           paystackConfigured: Boolean(data.paystackConfigured),
           paystackSource: data.paystackSource || 'none',
           paystackPublicKey: String(data.paystackPublicKey || ''),
@@ -5173,6 +5187,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const saveTenantGatewayKeys = async (patch: {
     arkeselApiKey?: string;
     clearArkeselApiKey?: boolean;
+    resendApiKey?: string;
+    clearResendApiKey?: boolean;
     paystackPublicKey?: string;
     paystackSecretKey?: string;
     clearPaystackKeys?: boolean;
@@ -5195,6 +5211,9 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
           arkeselConfigured: Boolean(data.gateways.arkeselConfigured),
           arkeselSource: data.gateways.arkeselSource || 'none',
           arkeselKeyMasked: data.gateways.arkeselKeyMasked ?? null,
+          resendConfigured: Boolean(data.gateways.resendConfigured),
+          resendSource: data.gateways.resendSource || 'none',
+          resendKeyMasked: data.gateways.resendKeyMasked ?? null,
           paystackConfigured: Boolean(data.gateways.paystackConfigured),
           paystackSource: data.gateways.paystackSource || 'none',
           paystackPublicKey: String(data.gateways.paystackPublicKey || ''),
@@ -5240,6 +5259,44 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return { success: true, mode: data?.mode, message: msg };
     } catch {
       const msg = 'Network error verifying Paystack API.';
+      showToast(msg);
+      return { success: false, message: msg };
+    }
+  };
+
+  const testResendGateway = async (): Promise<{
+    success: boolean;
+    domainsCount?: number;
+    verifiedDomains?: string[];
+    message: string;
+  }> => {
+    try {
+      const res = await fetch('/api/system-settings/test-resend', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const msg = data?.message || 'Resend API verification failed.';
+        showToast(msg);
+        return {
+          success: false,
+          domainsCount: data?.domainsCount,
+          verifiedDomains: data?.verifiedDomains,
+          message: msg,
+        };
+      }
+      const msg = data?.message || 'Resend API connection verified.';
+      showToast(msg);
+      refreshAuditLogs().catch(() => {});
+      return {
+        success: true,
+        domainsCount: data?.domainsCount,
+        verifiedDomains: data?.verifiedDomains,
+        message: msg,
+      };
+    } catch {
+      const msg = 'Network error verifying Resend API.';
       showToast(msg);
       return { success: false, message: msg };
     }
@@ -6455,6 +6512,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       deleteArkeselPurchase,
       saveTenantGatewayKeys,
       testPaystackGateway,
+      testResendGateway,
       sendTestSmsGateway,
       sendTestEmailGateway,
       sendCommunicationBroadcast,

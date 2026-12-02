@@ -964,7 +964,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                         ) : (
                           <AlertCircle className="w-3 h-3" />
                         )}
-                        {communicationStatus?.arkeselConfigured ? 'Arkesel API Ready' : 'Env Key Needed'}
+                        {communicationStatus?.arkeselConfigured ? 'Arkesel API Ready' : 'Key Needed'}
                       </span>
                       <span className="truncate">
                         {smsGatewayProvider || 'Arkesel SMS'} · Sender: {effectiveSenderId}
@@ -984,7 +984,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                         ) : (
                           <AlertCircle className="w-3 h-3" />
                         )}
-                        {communicationStatus?.resendConfigured ? 'Resend API Ready' : 'Env Key Needed'}
+                        {communicationStatus?.resendConfigured ? 'Resend API Ready' : 'Key Needed'}
                       </span>
                       <span className="truncate">
                         {effectiveFromName} ({effectiveFromEmail})

@@ -1252,7 +1252,7 @@ async function sendResendEmail(params) {
       sentCount: 0,
       failedCount: recipients.length,
       emailIds: [],
-      message: "Resend API key is not configured on the server (set RESEND_API_KEY in environment secrets).",
+      message: "Resend API key is not configured yet. Save your Resend API key in System Settings \u2192 Gateways or set RESEND_API_KEY in server environment secrets.",
       error: "RESEND_NOT_CONFIGURED"
     };
   }
@@ -1370,6 +1370,63 @@ async function sendResendEmail(params) {
       message: err?.message || "Network error reaching Resend Email API.",
       error: "RESEND_NETWORK_ERROR"
     };
+  }
+}
+async function testResendConnection(params) {
+  const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      domainsCount: 0,
+      verifiedDomains: [],
+      message: "No Resend API key is configured for this church tenant yet.",
+      error: "RESEND_NOT_CONFIGURED"
+    };
+  }
+  const doFetch = params.fetchImpl || fetch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12e3);
+  try {
+    const resp = await doFetch("https://api.resend.com/domains", {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: "application/json"
+      },
+      signal: controller.signal
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        ok: false,
+        configured: true,
+        domainsCount: 0,
+        verifiedDomains: [],
+        message: data?.message || data?.error || `Resend rejected the API key (HTTP ${resp.status}). Verify your key in the Resend Dashboard.`,
+        error: "RESEND_AUTH_FAILED"
+      };
+    }
+    const domains = Array.isArray(data?.data) ? data.data : [];
+    const verifiedDomains = domains.filter((d) => String(d?.status || "").toLowerCase() === "verified" && d?.name).map((d) => String(d.name));
+    return {
+      ok: true,
+      configured: true,
+      domainsCount: domains.length,
+      verifiedDomains,
+      message: verifiedDomains.length > 0 ? `Resend API key verified (${verifiedDomains.length} verified domain${verifiedDomains.length === 1 ? "" : "s"}: ${verifiedDomains.join(", ")}).` : domains.length > 0 ? `Resend API key verified (${domains.length} domain${domains.length === 1 ? "" : "s"} registered; verify DNS or use onboarding@resend.dev for test sends).` : "Resend API key verified and ready (use onboarding@resend.dev or verify a custom sending domain in Resend)."
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      domainsCount: 0,
+      verifiedDomains: [],
+      message: err?.message || "Network error verifying Resend API connection.",
+      error: "RESEND_NETWORK_ERROR"
+    };
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
@@ -2944,6 +3001,7 @@ var DEFAULT_ORG_SYSTEM_SETTINGS = {
   outerGeofenceMeters: 300,
   innerGeofenceMeters: 100,
   dwellTimeMinutes: 5,
+  geofenceEnabled: true,
   serviceWindowBeforeMinutes: 45,
   serviceWindowAfterMinutes: 30,
   bleBeaconRssiThreshold: -70,
@@ -3056,8 +3114,13 @@ function mapSupabaseRoleToChurchRole(rawRole) {
   if (r === "pastor") return "pastor";
   if (r === "usher") return "usher";
   if (r === "finance") return "finance";
-  if (r === "group_leader") return "group_leader";
+  if (r === "group_leader" || r === "leader") return "group_leader";
   return "member";
+}
+function toDbMemberRole(rawRole) {
+  const canonical = mapSupabaseRoleToChurchRole(typeof rawRole === "string" ? rawRole : void 0);
+  if (canonical === "group_leader") return "leader";
+  return canonical;
 }
 function mapCredentialRoleToChurchRole(rawRole, isCreator) {
   const r = (rawRole || "").toLowerCase();
@@ -3071,6 +3134,7 @@ var PlatformStore = class {
   constructor() {
     this.customSupabaseAuthVerifier = null;
     this.customSupabaseClientOverride = null;
+    this.useSupabaseOverrideForAllTables = false;
     // Relational backing tables for Vitest & local unconfigured preview sandbox ONLY
     this.orgs = /* @__PURE__ */ new Map();
     this.plans = /* @__PURE__ */ new Map();
@@ -3126,6 +3190,9 @@ var PlatformStore = class {
   get activeSupabase() {
     return this.customSupabaseClientOverride || this.supabase;
   }
+  get operationalSupabase() {
+    return this.useSupabaseOverrideForAllTables ? this.activeSupabase : this.supabase;
+  }
   get canVerifyViaSupabaseAuth() {
     return Boolean(this.customSupabaseAuthVerifier || this.supabaseUrl && this.supabaseAuthKey);
   }
@@ -3144,6 +3211,14 @@ var PlatformStore = class {
     }
     if ("client" in hooks) {
       this.customSupabaseClientOverride = hooks.client ?? null;
+      if (!hooks.client) {
+        this.useSupabaseOverrideForAllTables = false;
+      }
+    }
+    if ("includeTenantOperationalTables" in hooks) {
+      this.useSupabaseOverrideForAllTables = Boolean(
+        hooks.includeTenantOperationalTables && this.customSupabaseClientOverride
+      );
     }
     if ("authVerifier" in hooks) {
       this.customSupabaseAuthVerifier = hooks.authVerifier ?? null;
@@ -3199,6 +3274,7 @@ var PlatformStore = class {
     this.gatewaySecretsByOrg.clear();
     this.arkeselPurchasesByOrg.clear();
     this.customSupabaseClientOverride = null;
+    this.useSupabaseOverrideForAllTables = false;
     this.customSupabaseAuthVerifier = null;
     this.landingLeads.clear();
     resetSessionRegistryForTests();
@@ -5468,8 +5544,11 @@ var PlatformStore = class {
     const orgId = organizationId.toLowerCase();
     const sites = await this.getSitesForOrg(orgId);
     const activeSite = sites.find((s) => s.active) || sites[0] || null;
-    if (this.supabase) {
-      const { data: orgRow } = await this.supabase.from("organizations").select("*").eq("id", orgId).maybeSingle();
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { data: orgRow } = await sb.from("organizations").select("*").eq("id", orgId).maybeSingle();
+      const rawOrgSettings = orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
+      const resolvedGeofenceEnabled = typeof rawOrgSettings.geofence_enabled === "boolean" ? rawOrgSettings.geofence_enabled : true;
       if (orgRow && activeSite && Number.isFinite(activeSite.lat) && Number.isFinite(activeSite.lng)) {
         const ps = {
           organizationId: orgId,
@@ -5482,6 +5561,7 @@ var PlatformStore = class {
           innerGeofenceMeters: activeSite.radius_m || orgRow.inner_geofence_m || 60,
           outerGeofenceMeters: activeSite.outer_radius_m || orgRow.outer_geofence_m || 300,
           dwellTimeMinutes: activeSite.dwell_min || orgRow.dwell_time_min || 5,
+          geofenceEnabled: resolvedGeofenceEnabled,
           updatedAt: activeSite.updated_at || orgRow.updated_at || null,
           updatedBy: activeSite.updated_by
         };
@@ -5502,18 +5582,30 @@ var PlatformStore = class {
             innerGeofenceMeters: orgRow.inner_geofence_m || 60,
             outerGeofenceMeters: orgRow.outer_geofence_m || 300,
             dwellTimeMinutes: orgRow.dwell_time_min || 5,
+            geofenceEnabled: resolvedGeofenceEnabled,
             updatedAt: null
           },
           sites
         };
       }
+      return {
+        configured: false,
+        site: null,
+        premiseSettings: null,
+        sites: []
+      };
     }
     const memPremise = this.premiseByOrg.get(orgId) || null;
-    const isConfigured = memPremise !== null && typeof memPremise.lat === "number" && typeof memPremise.lng === "number" && Number.isFinite(memPremise.lat) && Number.isFinite(memPremise.lng);
+    const memSettings = this.systemSettingsByOrg.get(orgId);
+    const resolvedMemPremise = memPremise ? {
+      ...memPremise,
+      geofenceEnabled: typeof memSettings?.geofenceEnabled === "boolean" ? memSettings.geofenceEnabled : typeof memPremise.geofenceEnabled === "boolean" ? memPremise.geofenceEnabled : true
+    } : null;
+    const isConfigured = resolvedMemPremise !== null && typeof resolvedMemPremise.lat === "number" && typeof resolvedMemPremise.lng === "number" && Number.isFinite(resolvedMemPremise.lat) && Number.isFinite(resolvedMemPremise.lng);
     return {
       configured: isConfigured,
       site: isConfigured ? activeSite : null,
-      premiseSettings: memPremise,
+      premiseSettings: resolvedMemPremise,
       sites: isConfigured ? sites : []
     };
   }
@@ -5549,8 +5641,9 @@ var PlatformStore = class {
       updated_at: nowIso,
       updated_by: params.updatedBy
     };
-    if (this.supabase) {
-      const { error: siteErr } = await this.supabase.from("sites").upsert({
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { error: siteErr } = await sb.from("sites").upsert({
         id: site.id,
         organization_id: orgId,
         name: site.name,
@@ -5568,7 +5661,8 @@ var PlatformStore = class {
       if (siteErr) {
         throw new Error(`Failed to save site in Supabase: ${siteErr.message}`);
       }
-      const { data: orgRow } = await this.supabase.from("organizations").select("settings").eq("id", orgId).maybeSingle();
+      const { data: orgRow } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
+      const nextGeofenceEnabled = typeof params.geofenceEnabled === "boolean" ? params.geofenceEnabled : true;
       const mergedSettingsJson = {
         ...orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {},
         campus_name: params.campusName,
@@ -5577,9 +5671,10 @@ var PlatformStore = class {
         campus_location_updated_at: nowIso,
         inner_geofence_m: site.radius_m,
         outer_geofence_m: site.outer_radius_m,
-        dwell_time_min: site.dwell_min
+        dwell_time_min: site.dwell_min,
+        geofence_enabled: nextGeofenceEnabled
       };
-      const { error: orgErr } = await this.supabase.from("organizations").update({
+      const { error: orgErr } = await sb.from("organizations").update({
         ...params.churchName.trim() ? { name: params.churchName.trim() } : {},
         premise_address: params.campusAddress,
         inner_geofence_m: site.radius_m,
@@ -5603,6 +5698,7 @@ var PlatformStore = class {
         innerGeofenceMeters: site.radius_m,
         outerGeofenceMeters: site.outer_radius_m,
         dwellTimeMinutes: site.dwell_min,
+        geofenceEnabled: nextGeofenceEnabled,
         updatedAt: nowIso,
         updatedBy: params.updatedBy
       };
@@ -5610,6 +5706,7 @@ var PlatformStore = class {
     }
     const updatedSites = existingSites.some((s) => s.id === site.id) ? existingSites.map((s) => s.id === site.id ? site : s) : [site, ...existingSites];
     this.sitesByOrg.set(orgId, updatedSites);
+    const nextMemGeofenceEnabled = typeof params.geofenceEnabled === "boolean" ? params.geofenceEnabled : true;
     const premiseSettings = {
       organizationId: orgId,
       churchName: params.churchName,
@@ -5621,6 +5718,7 @@ var PlatformStore = class {
       innerGeofenceMeters: site.radius_m,
       outerGeofenceMeters: site.outer_radius_m,
       dwellTimeMinutes: site.dwell_min,
+      geofenceEnabled: nextMemGeofenceEnabled,
       updatedAt: nowIso,
       updatedBy: params.updatedBy
     };
@@ -5637,7 +5735,8 @@ var PlatformStore = class {
       campusLocationUpdatedAt: nowIso,
       innerGeofenceMeters: site.radius_m,
       outerGeofenceMeters: site.outer_radius_m,
-      dwellTimeMinutes: site.dwell_min
+      dwellTimeMinutes: site.dwell_min,
+      geofenceEnabled: nextMemGeofenceEnabled
     });
     const org = this.orgs.get(orgId);
     if (org) {
@@ -5654,19 +5753,20 @@ var PlatformStore = class {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    if (this.supabase) {
-      const { error: siteDelErr } = await this.supabase.from("sites").delete().eq("organization_id", orgId);
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { error: siteDelErr } = await sb.from("sites").delete().eq("organization_id", orgId);
       if (siteDelErr) {
         throw new Error(`Failed to clear campus site in Supabase: ${siteDelErr.message}`);
       }
-      const { data: orgRow } = await this.supabase.from("organizations").select("settings").eq("id", orgId).maybeSingle();
+      const { data: orgRow } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
       if (orgRow) {
         const nextJson = {
           ...orgRow.settings && typeof orgRow.settings === "object" ? orgRow.settings : {},
           campus_location_accuracy_m: null,
           campus_location_updated_at: null
         };
-        await this.supabase.from("organizations").update({ settings: nextJson, updated_at: nowIso }).eq("id", orgId);
+        await sb.from("organizations").update({ settings: nextJson, updated_at: nowIso }).eq("id", orgId);
       }
       return null;
     }
@@ -5784,6 +5884,7 @@ var PlatformStore = class {
           dwellTimeMinutes: Number(
             activeSite?.dwell_min ?? orgRow.dwell_time_min ?? raw.dwell_time_min ?? DEFAULT_ORG_SYSTEM_SETTINGS.dwellTimeMinutes
           ),
+          geofenceEnabled: typeof raw.geofence_enabled === "boolean" ? raw.geofence_enabled : DEFAULT_ORG_SYSTEM_SETTINGS.geofenceEnabled,
           serviceWindowBeforeMinutes: Number(
             raw.service_window_before_minutes ?? DEFAULT_ORG_SYSTEM_SETTINGS.serviceWindowBeforeMinutes
           ),
@@ -5863,7 +5964,8 @@ var PlatformStore = class {
         campusLocationUpdatedAt: memPremise.updatedAt,
         innerGeofenceMeters: memPremise.innerGeofenceMeters,
         outerGeofenceMeters: memPremise.outerGeofenceMeters,
-        dwellTimeMinutes: memPremise.dwellTimeMinutes
+        dwellTimeMinutes: memPremise.dwellTimeMinutes,
+        geofenceEnabled: typeof memPremise.geofenceEnabled === "boolean" ? memPremise.geofenceEnabled : true
       } : {},
       ...memSettings || {},
       customGroupCategories: sanitizeCustomGroupCategories(memSettings?.customGroupCategories)
@@ -5946,6 +6048,7 @@ var PlatformStore = class {
       innerGeofenceMeters,
       outerGeofenceMeters,
       dwellTimeMinutes,
+      geofenceEnabled: typeof patch.geofenceEnabled === "boolean" ? patch.geofenceEnabled : typeof current.geofenceEnabled === "boolean" ? current.geofenceEnabled : true,
       serviceWindowBeforeMinutes,
       serviceWindowAfterMinutes,
       bleBeaconRssiThreshold,
@@ -5991,6 +6094,7 @@ var PlatformStore = class {
         innerGeofenceMeters: merged.innerGeofenceMeters,
         outerGeofenceMeters: merged.outerGeofenceMeters,
         dwellTimeMinutes: merged.dwellTimeMinutes,
+        geofenceEnabled: merged.geofenceEnabled,
         updatedBy: actor?.name || actor?.email || "Administrator"
       });
     } else if (patch.campusLatitude === null && patch.campusLongitude === null) {
@@ -6023,6 +6127,7 @@ var PlatformStore = class {
         inner_geofence_m: merged.innerGeofenceMeters,
         outer_geofence_m: merged.outerGeofenceMeters,
         dwell_time_min: merged.dwellTimeMinutes,
+        geofence_enabled: merged.geofenceEnabled !== false,
         service_window_before_minutes: merged.serviceWindowBeforeMinutes,
         service_window_after_minutes: merged.serviceWindowAfterMinutes,
         ble_beacon_rssi_threshold: merged.bleBeaconRssiThreshold,
@@ -6096,6 +6201,7 @@ var PlatformStore = class {
           innerGeofenceMeters: merged.innerGeofenceMeters,
           outerGeofenceMeters: merged.outerGeofenceMeters,
           dwellTimeMinutes: merged.dwellTimeMinutes,
+          geofenceEnabled: merged.geofenceEnabled !== false,
           updatedAt: nowIso
         });
       }
@@ -6159,6 +6265,7 @@ var PlatformStore = class {
         inner_geofence_m: DEFAULT_ORG_SYSTEM_SETTINGS.innerGeofenceMeters,
         outer_geofence_m: DEFAULT_ORG_SYSTEM_SETTINGS.outerGeofenceMeters,
         dwell_time_min: DEFAULT_ORG_SYSTEM_SETTINGS.dwellTimeMinutes,
+        geofence_enabled: DEFAULT_ORG_SYSTEM_SETTINGS.geofenceEnabled,
         service_window_before_minutes: DEFAULT_ORG_SYSTEM_SETTINGS.serviceWindowBeforeMinutes,
         service_window_after_minutes: DEFAULT_ORG_SYSTEM_SETTINGS.serviceWindowAfterMinutes,
         ble_beacon_rssi_threshold: DEFAULT_ORG_SYSTEM_SETTINGS.bleBeaconRssiThreshold,
@@ -6225,6 +6332,11 @@ var PlatformStore = class {
     const msg = `${err.code || ""} ${err.message || ""}`;
     return /tenant_gateway_secrets/i.test(msg) && /does not exist|schema cache|42P01|PGRST205/i.test(msg);
   }
+  isMissingResendGatewayColumnError(err) {
+    if (!err) return false;
+    const msg = `${err.code || ""} ${err.message || ""}`;
+    return /resend_api_key/i.test(msg) && /column|schema cache|42703|PGRST204|does not exist/i.test(msg);
+  }
   async readEncryptedGatewayRow(organizationId) {
     const orgId = (organizationId || "").trim().toLowerCase();
     if (!orgId) return {};
@@ -6232,10 +6344,16 @@ var PlatformStore = class {
     if (sb) {
       if (!UUID_REGEX2.test(orgId)) return {};
       const { data, error } = await sb.from("tenant_gateway_secrets").select("*").eq("organization_id", orgId).maybeSingle();
-      if (!error && data) {
+      if (error && !this.isMissingTenantGatewaySecretsTableError(error)) {
+        throw new Error(`Failed to read tenant gateway keys: ${error.message}`);
+      }
+      const hasResendColumn = Boolean(data && Object.prototype.hasOwnProperty.call(data, "resend_api_key_enc"));
+      if (!error && data && hasResendColumn) {
         return {
           arkeselApiKeyEnc: data.arkesel_api_key_enc || null,
           arkeselApiKeyMasked: data.arkesel_api_key_masked || null,
+          resendApiKeyEnc: data.resend_api_key_enc || null,
+          resendApiKeyMasked: data.resend_api_key_masked || null,
           paystackPublicKey: data.paystack_public_key || null,
           paystackSecretKeyEnc: data.paystack_secret_key_enc || null,
           paystackSecretKeyMasked: data.paystack_secret_key_masked || null,
@@ -6243,16 +6361,28 @@ var PlatformStore = class {
           updatedAt: data.updated_at ? String(data.updated_at) : null
         };
       }
-      if (error && !this.isMissingTenantGatewaySecretsTableError(error)) {
-        throw new Error(`Failed to read tenant gateway keys: ${error.message}`);
-      }
       const { data: orgRow } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
       const rawSettings = orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
-      const embedded = rawSettings._encrypted_gateway_secrets;
-      if (embedded && typeof embedded === "object") {
+      const embedded = rawSettings._encrypted_gateway_secrets && typeof rawSettings._encrypted_gateway_secrets === "object" ? rawSettings._encrypted_gateway_secrets : {};
+      if (data) {
+        return {
+          arkeselApiKeyEnc: data.arkesel_api_key_enc || embedded.arkesel_api_key_enc || null,
+          arkeselApiKeyMasked: data.arkesel_api_key_masked || embedded.arkesel_api_key_masked || null,
+          resendApiKeyEnc: embedded.resend_api_key_enc || null,
+          resendApiKeyMasked: embedded.resend_api_key_masked || null,
+          paystackPublicKey: data.paystack_public_key || embedded.paystack_public_key || null,
+          paystackSecretKeyEnc: data.paystack_secret_key_enc || embedded.paystack_secret_key_enc || null,
+          paystackSecretKeyMasked: data.paystack_secret_key_masked || embedded.paystack_secret_key_masked || null,
+          updatedBy: data.updated_by || embedded.updated_by || null,
+          updatedAt: data.updated_at ? String(data.updated_at) : embedded.updated_at ? String(embedded.updated_at) : null
+        };
+      }
+      if (Object.keys(embedded).length > 0) {
         return {
           arkeselApiKeyEnc: embedded.arkesel_api_key_enc || null,
           arkeselApiKeyMasked: embedded.arkesel_api_key_masked || null,
+          resendApiKeyEnc: embedded.resend_api_key_enc || null,
+          resendApiKeyMasked: embedded.resend_api_key_masked || null,
           paystackPublicKey: embedded.paystack_public_key || null,
           paystackSecretKeyEnc: embedded.paystack_secret_key_enc || null,
           paystackSecretKeyMasked: embedded.paystack_secret_key_masked || null,
@@ -6271,6 +6401,9 @@ var PlatformStore = class {
     const tenantArkesel = unsealTenantSecret(row.arkeselApiKeyEnc);
     const envArkesel = (process.env.ARKESEL_API_KEY || "").trim();
     const arkeselSource = tenantArkesel ? "tenant" : envArkesel ? "platform_env" : "none";
+    const tenantResend = unsealTenantSecret(row.resendApiKeyEnc);
+    const envResend = (process.env.RESEND_API_KEY || "").trim();
+    const resendSource = tenantResend ? "tenant" : envResend ? "platform_env" : "none";
     const tenantPaystackSecret = unsealTenantSecret(row.paystackSecretKeyEnc);
     const tenantPaystackPublic = String(row.paystackPublicKey || "").trim();
     const envPaystackSecret = (process.env.PAYSTACK_SECRET_KEY || "").trim();
@@ -6282,6 +6415,9 @@ var PlatformStore = class {
       arkeselConfigured: arkeselSource !== "none",
       arkeselSource,
       arkeselKeyMasked: tenantArkesel ? row.arkeselApiKeyMasked || maskSecretTail(tenantArkesel) : envArkesel ? maskSecretTail(envArkesel) : null,
+      resendConfigured: resendSource !== "none",
+      resendSource,
+      resendKeyMasked: tenantResend ? row.resendApiKeyMasked || maskSecretTail(tenantResend) : envResend ? maskSecretTail(envResend) : null,
       paystackConfigured: paystackSource !== "none",
       paystackSource,
       paystackPublicKey: effectivePublicKey,
@@ -6301,6 +6437,22 @@ var PlatformStore = class {
       }
     }
     const envKey = (process.env.ARKESEL_API_KEY || "").trim();
+    if (envKey) {
+      return { apiKey: envKey, source: "platform_env" };
+    }
+    return { apiKey: "", source: "none" };
+  }
+  async getResolvedResendApiKey(organizationId) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    if (orgId) {
+      const row = await this.readEncryptedGatewayRow(orgId);
+      const tenantKey = unsealTenantSecret(row.resendApiKeyEnc);
+      if (tenantKey) {
+        return { apiKey: tenantKey, source: "tenant" };
+      }
+    }
+    const envKey = (process.env.RESEND_API_KEY || "").trim();
     if (envKey) {
       return { apiKey: envKey, source: "platform_env" };
     }
@@ -6350,6 +6502,16 @@ var PlatformStore = class {
       nextArkeselEnc = sealTenantSecret(clean);
       nextArkeselMasked = maskSecretTail(clean);
     }
+    let nextResendEnc = existing.resendApiKeyEnc || null;
+    let nextResendMasked = existing.resendApiKeyMasked || null;
+    if (patch.clearResendApiKey) {
+      nextResendEnc = null;
+      nextResendMasked = null;
+    } else if (typeof patch.resendApiKey === "string" && patch.resendApiKey.trim()) {
+      const clean = patch.resendApiKey.trim();
+      nextResendEnc = sealTenantSecret(clean);
+      nextResendMasked = maskSecretTail(clean);
+    }
     let nextPaystackPublic = existing.paystackPublicKey || null;
     let nextPaystackSecretEnc = existing.paystackSecretKeyEnc || null;
     let nextPaystackSecretMasked = existing.paystackSecretKeyMasked || null;
@@ -6379,6 +6541,8 @@ var PlatformStore = class {
           organization_id: orgId,
           arkesel_api_key_enc: nextArkeselEnc,
           arkesel_api_key_masked: nextArkeselMasked,
+          resend_api_key_enc: nextResendEnc,
+          resend_api_key_masked: nextResendMasked,
           paystack_public_key: nextPaystackPublic,
           paystack_secret_key_enc: nextPaystackSecretEnc,
           paystack_secret_key_masked: nextPaystackSecretMasked,
@@ -6388,8 +6552,25 @@ var PlatformStore = class {
         { onConflict: "organization_id" }
       );
       if (error) {
-        if (!this.isMissingTenantGatewaySecretsTableError(error)) {
+        const missingTable = this.isMissingTenantGatewaySecretsTableError(error);
+        const missingResendCol = this.isMissingResendGatewayColumnError(error);
+        if (!missingTable && !missingResendCol) {
           throw new Error(`Failed to persist tenant gateway keys in Supabase: ${error.message}`);
+        }
+        if (missingResendCol) {
+          await sb.from("tenant_gateway_secrets").upsert(
+            {
+              organization_id: orgId,
+              arkesel_api_key_enc: nextArkeselEnc,
+              arkesel_api_key_masked: nextArkeselMasked,
+              paystack_public_key: nextPaystackPublic,
+              paystack_secret_key_enc: nextPaystackSecretEnc,
+              paystack_secret_key_masked: nextPaystackSecretMasked,
+              updated_by: updatedBy,
+              updated_at: nowIso
+            },
+            { onConflict: "organization_id" }
+          );
         }
         const { data: orgRow } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
         const rawSettings = orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
@@ -6398,6 +6579,8 @@ var PlatformStore = class {
           _encrypted_gateway_secrets: {
             arkesel_api_key_enc: nextArkeselEnc,
             arkesel_api_key_masked: nextArkeselMasked,
+            resend_api_key_enc: nextResendEnc,
+            resend_api_key_masked: nextResendMasked,
             paystack_public_key: nextPaystackPublic,
             paystack_secret_key_enc: nextPaystackSecretEnc,
             paystack_secret_key_masked: nextPaystackSecretMasked,
@@ -6416,6 +6599,8 @@ var PlatformStore = class {
       this.gatewaySecretsByOrg.set(orgId, {
         arkeselApiKeyEnc: nextArkeselEnc,
         arkeselApiKeyMasked: nextArkeselMasked,
+        resendApiKeyEnc: nextResendEnc,
+        resendApiKeyMasked: nextResendMasked,
         paystackPublicKey: nextPaystackPublic,
         paystackSecretKeyEnc: nextPaystackSecretEnc,
         paystackSecretKeyMasked: nextPaystackSecretMasked,
@@ -6438,6 +6623,8 @@ var PlatformStore = class {
       metadata: {
         arkeselUpdated: Boolean(patch.arkeselApiKey || patch.clearArkeselApiKey),
         arkeselCleared: Boolean(patch.clearArkeselApiKey),
+        resendUpdated: Boolean(patch.resendApiKey || patch.clearResendApiKey),
+        resendCleared: Boolean(patch.clearResendApiKey),
         paystackUpdated: Boolean(
           patch.paystackPublicKey !== void 0 || patch.paystackSecretKey || patch.clearPaystackKeys
         ),
@@ -6624,9 +6811,12 @@ var PlatformStore = class {
     let totalCreditsUsed = 0;
     for (const row of auditLogs) {
       const meta = row.metadata || {};
-      if (row.action === "communication.broadcast_sms") {
+      if (row.action === "communication.broadcast_sms" || row.action === "communication.pilot_credential_sms") {
+        const isPilot = row.action === "communication.pilot_credential_sms";
         const sentCount = Math.max(0, Number(meta.sentCount || 0));
-        const preview = String(meta.messagePreview || meta.subject || `Broadcast to ${meta.audience || "congregation"}`);
+        const preview = String(
+          meta.messagePreview || meta.subject || (isPilot ? "Personalized App Pilot Login SMS" : `Broadcast to ${meta.audience || "congregation"}`)
+        );
         const credits = typeof meta.creditsUsed === "number" && meta.creditsUsed >= 0 ? meta.creditsUsed : estimateSmsCredits(preview, sentCount || 1);
         broadcastCount += 1;
         totalRecipientsReached += sentCount;
@@ -6635,7 +6825,7 @@ var PlatformStore = class {
           id: `audit-${row.id}`,
           source: "broadcast",
           senderId: String(meta.senderId || defaultSenderId).toUpperCase(),
-          recipientLabel: meta.audience ? `Audience: ${String(meta.audience)}` : `${sentCount} recipient(s)`,
+          recipientLabel: isPilot ? `App Pilot (${sentCount} member${sentCount === 1 ? "" : "s"})` : meta.audience ? `Audience: ${String(meta.audience)}` : `${sentCount} recipient(s)`,
           recipientCount: sentCount,
           creditsUsed: credits,
           status: "sent",
@@ -7496,8 +7686,9 @@ var PlatformStore = class {
   async getSitesForOrg(organizationId) {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    if (this.supabase) {
-      const { data, error } = await this.supabase.from("sites").select("*").eq("organization_id", orgId).eq("active", true).order("created_at", { ascending: true });
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { data, error } = await sb.from("sites").select("*").eq("organization_id", orgId).eq("active", true).order("created_at", { ascending: true });
       if (error) {
         throw new Error(`Failed to fetch sites from Supabase: ${error.message}`);
       }
@@ -7908,6 +8099,13 @@ var PlatformStore = class {
     if (payload.status !== void 0) {
       next.memberStatus = normalizeMemberStatus(payload.status);
     }
+    if (payload.role !== void 0) {
+      if (payload.role === "" || payload.role === null) {
+        delete next.churchRole;
+      } else {
+        next.churchRole = mapSupabaseRoleToChurchRole(String(payload.role));
+      }
+    }
     return next;
   }
   mapSupabaseMemberRow(orgId, row) {
@@ -7971,14 +8169,18 @@ var PlatformStore = class {
       dateOfMembership: row.date_of_membership ?? custom.dateOfMembership ?? (row.joined_at ? String(row.joined_at).slice(0, 10) : void 0),
       autoCheckinOptedIn: custom.autoCheckinOptedIn ?? true,
       consecutiveAbsences: typeof custom.consecutiveAbsences === "number" ? custom.consecutiveAbsences : 0,
+      role: mapSupabaseRoleToChurchRole(
+        typeof custom.churchRole === "string" && custom.churchRole.trim() ? custom.churchRole : typeof custom.role === "string" && custom.role.trim() ? custom.role : row.role
+      ),
       status: this.mapDbStatusToPersonStatus(row.status, custom)
     };
   }
   async getMembers(organizationId) {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    if (this.supabase) {
-      const { data, error } = await this.supabase.from("members").select("*").eq("organization_id", orgId).order("created_at", { ascending: false });
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { data, error } = await sb.from("members").select("*").eq("organization_id", orgId).order("created_at", { ascending: false });
       if (error) {
         throw new Error(`Failed to load members from Supabase: ${error.message}`);
       }
@@ -8007,8 +8209,9 @@ var PlatformStore = class {
   async getMemberCountForOrg(organizationId) {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    if (this.supabase) {
-      const { count, error } = await this.supabase.from("members").select("id", { count: "exact", head: true }).eq("organization_id", orgId);
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { count, error } = await sb.from("members").select("id", { count: "exact", head: true }).eq("organization_id", orgId);
       if (error) {
         throw new Error(`Failed to count members in Supabase: ${error.message}`);
       }
@@ -8071,7 +8274,9 @@ var PlatformStore = class {
       payload.image
     ].find((val) => typeof val === "string" && val.trim().length > 0)?.trim() || null;
     let createdMember;
-    if (this.supabase) {
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const dbRole = payload.role ? toDbMemberRole(payload.role) : "member";
       const baseInsert = {
         organization_id: orgId,
         first_name: firstName,
@@ -8079,7 +8284,7 @@ var PlatformStore = class {
         preferred_name: `${firstName} ${lastName}`.trim(),
         email,
         phone_e164: phone,
-        role: payload.role && ["owner", "admin", "pastor", "usher", "leader", "member", "guest"].includes(payload.role) ? payload.role : "member",
+        role: dbRole,
         status: this.mapPersonStatusToDbStatus(payload.status),
         gender: genderVal,
         date_of_birth: dobVal,
@@ -8113,21 +8318,29 @@ var PlatformStore = class {
         date_of_salvation: payload.dateOfSalvation || null,
         date_of_membership: payload.dateOfMembership || null
       };
-      let { data, error } = await this.supabase.from("members").insert(extendedInsert).select("*").single();
+      let effectiveInsert = extendedInsert;
+      let { data, error } = await sb.from("members").insert(effectiveInsert).select("*").single();
       if (error && /column .* does not exist|Could not find the '[^']+' column|schema cache/i.test(
         error.message || ""
       )) {
-        const retry = await this.supabase.from("members").insert(baseInsert).select("*").single();
+        effectiveInsert = baseInsert;
+        const retry = await sb.from("members").insert(effectiveInsert).select("*").single();
         data = retry.data;
         error = retry.error;
         if (error && /column .* does not exist|Could not find the '[^']+' column|schema cache/i.test(
           error.message || ""
         )) {
           const { photo_url: _dropPhoto, ...minimalInsert } = baseInsert;
-          const retryMinimal = await this.supabase.from("members").insert(minimalInsert).select("*").single();
+          effectiveInsert = minimalInsert;
+          const retryMinimal = await sb.from("members").insert(effectiveInsert).select("*").single();
           data = retryMinimal.data;
           error = retryMinimal.error;
         }
+      }
+      if (error && effectiveInsert.role !== "member" && /members_role_check|violates check constraint/i.test(error.message || "")) {
+        const retrySafeRole = await sb.from("members").insert({ ...effectiveInsert, role: "member" }).select("*").single();
+        data = retrySafeRole.data;
+        error = retrySafeRole.error;
       }
       if (error || !data) {
         throw new Error(`Failed to create member in Supabase: ${error?.message || "Unknown error"}`);
@@ -8330,13 +8543,14 @@ var PlatformStore = class {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
     let updatedMember = null;
-    if (this.supabase) {
+    const sb = this.operationalSupabase;
+    if (sb) {
       if (!UUID_REGEX2.test(memberId)) {
         const notFoundErr = new Error("Member not found in organisation");
         notFoundErr.status = 404;
         throw notFoundErr;
       }
-      const { data: existingRow } = await this.supabase.from("members").select("*").eq("organization_id", orgId).eq("id", memberId).maybeSingle();
+      const { data: existingRow } = await sb.from("members").select("*").eq("organization_id", orgId).eq("id", memberId).maybeSingle();
       if (!existingRow) {
         const notFoundErr = new Error("Member not found in organisation");
         notFoundErr.status = 404;
@@ -8410,22 +8624,33 @@ var PlatformStore = class {
       if (updates.status !== void 0) {
         patch.status = this.mapPersonStatusToDbStatus(updates.status);
       }
-      let { data, error } = await this.supabase.from("members").update(patch).eq("organization_id", orgId).eq("id", memberId).select("*").maybeSingle();
+      if (updates.role !== void 0) {
+        patch.role = toDbMemberRole(updates.role);
+      }
+      let effectivePatch = patch;
+      let { data, error } = await sb.from("members").update(effectivePatch).eq("organization_id", orgId).eq("id", memberId).select("*").maybeSingle();
       if (error && /column .* does not exist|Could not find the '[^']+' column|schema cache/i.test(
         error.message || ""
       )) {
         const { image_url: _dropImg, ...fallbackPatch } = patch;
-        const retry = await this.supabase.from("members").update(fallbackPatch).eq("organization_id", orgId).eq("id", memberId).select("*").maybeSingle();
+        effectivePatch = fallbackPatch;
+        const retry = await sb.from("members").update(effectivePatch).eq("organization_id", orgId).eq("id", memberId).select("*").maybeSingle();
         data = retry.data;
         error = retry.error;
         if (error && /column .* does not exist|Could not find the '[^']+' column|schema cache/i.test(
           error.message || ""
         )) {
           const { photo_url: _dropPhoto, department: _dropDept, ...minimalPatch } = fallbackPatch;
-          const retryMinimal = await this.supabase.from("members").update(minimalPatch).eq("organization_id", orgId).eq("id", memberId).select("*").maybeSingle();
+          effectivePatch = minimalPatch;
+          const retryMinimal = await sb.from("members").update(effectivePatch).eq("organization_id", orgId).eq("id", memberId).select("*").maybeSingle();
           data = retryMinimal.data;
           error = retryMinimal.error;
         }
+      }
+      if (error && effectivePatch.role !== void 0 && effectivePatch.role !== "member" && /members_role_check|violates check constraint/i.test(error.message || "")) {
+        const retrySafeRole = await sb.from("members").update({ ...effectivePatch, role: "member" }).eq("organization_id", orgId).eq("id", memberId).select("*").maybeSingle();
+        data = retrySafeRole.data;
+        error = retrySafeRole.error;
       }
       if (error) {
         throw new Error(`Failed to update member in Supabase: ${error.message}`);
@@ -8674,7 +8899,7 @@ var PlatformStore = class {
       resultMember = await this.updateMember(orgId, String(matched.id), safeUpdates);
     }
     const updatedFullName = `${resultMember.firstName || ""} ${resultMember.lastName || ""}`.trim();
-    const sb = this.activeSupabase;
+    const sb = this.operationalSupabase;
     if (cred) {
       const nextCredEmail = safeUpdates.email !== void 0 ? safeUpdates.email || void 0 : cred.email;
       const nextCredPhone = safeUpdates.phoneE164 !== void 0 ? safeUpdates.phoneE164 || void 0 : cred.phoneE164;
@@ -12341,13 +12566,14 @@ var PlatformStore = class {
         message: `Absence sweep already completed for "${eventName}".`
       };
     }
-    const [membersRaw, checkins, settingsRes, churchGroups, existingTasks, arkeselResolved] = await Promise.all([
+    const [membersRaw, checkins, settingsRes, churchGroups, existingTasks, arkeselResolved, resendResolved] = await Promise.all([
       this.getMembers(orgId),
       this.getLiveCheckins(orgId, eventId),
       this.getSystemSettings(orgId),
       this.listChurchGroups(orgId),
       this.listFollowupTasks(orgId),
-      this.getResolvedArkeselApiKey(orgId)
+      this.getResolvedArkeselApiKey(orgId),
+      this.getResolvedResendApiKey(orgId)
     ]);
     const settings = settingsRes.settings;
     const presentIds = new Set(checkins.map((c) => String(c.personId)));
@@ -12379,7 +12605,7 @@ var PlatformStore = class {
     let memberMessagesAttempted = 0;
     if (settings.autoMessageAbsentMembers !== false && absentMembers.length > 0) {
       const channelPref = settings.absentMemberMessageChannel || "sms_and_email";
-      const resendConfigured = Boolean((process.env.RESEND_API_KEY || "").trim());
+      const resendConfigured = Boolean(resendResolved.apiKey);
       const arkeselConfigured = Boolean(arkeselResolved.apiKey);
       const churchDisplay = settings.churchName || "Your Church Family";
       const churchContactPhone = settings.contactPhone || "our pastoral desk";
@@ -12533,6 +12759,7 @@ var PlatformStore = class {
             }
           } else {
             const emailRes = await sendResendEmail({
+              apiKey: resendResolved.apiKey,
               fromEmail: settings.emailFromAddress || void 0,
               fromName: settings.emailSenderName || settings.churchName || void 0,
               organizationName: settings.churchName || void 0,
@@ -12647,15 +12874,16 @@ var PlatformStore = class {
   async sendPendingLeaderCareReminders(organizationId, opts) {
     this.assertDatabaseAvailable();
     const orgId = (organizationId || "").trim().toLowerCase();
-    const [allTasks, orgMembers, churchGroups, settingsRes, arkeselResolved] = await Promise.all([
+    const [allTasks, orgMembers, churchGroups, settingsRes, arkeselResolved, resendResolved] = await Promise.all([
       this.listFollowupTasks(orgId),
       this.getMembers(orgId),
       this.listChurchGroups(orgId).catch(() => []),
       this.getSystemSettings(orgId),
-      this.getResolvedArkeselApiKey(orgId)
+      this.getResolvedArkeselApiKey(orgId),
+      this.getResolvedResendApiKey(orgId)
     ]);
     const settings = settingsRes.settings;
-    const resendConfigured = Boolean((process.env.RESEND_API_KEY || "").trim());
+    const resendConfigured = Boolean(resendResolved.apiKey);
     const arkeselConfigured = Boolean(arkeselResolved.apiKey);
     let targetTasks = allTasks.filter((t) => t.status === "open" || t.status === "contacted");
     if (opts?.taskId) {
@@ -12754,6 +12982,7 @@ var PlatformStore = class {
       }
       if (leaderEmail && resendConfigured) {
         const emailRes = await sendResendEmail({
+          apiKey: resendResolved.apiKey,
           fromEmail: settings.emailFromAddress || void 0,
           fromName: settings.emailSenderName || settings.churchName || void 0,
           organizationName: settings.churchName || void 0,
@@ -13194,10 +13423,11 @@ var PlatformStore = class {
     const generatedTempPassword = suppliedPassword ? void 0 : `Ek!${(0, import_crypto4.randomBytes)(6).toString("base64url")}9`;
     const effectivePassword = suppliedPassword || generatedTempPassword;
     let existingSameOrg;
-    if (this.supabase) {
+    const sb = this.activeSupabase;
+    if (sb) {
       const orFilters = [`email.ilike.${email}`];
       if (phoneE164) orFilters.push(`phone_e164.eq.${phoneE164}`);
-      const { data: rows, error } = await this.supabase.from("account_credentials").select("*").or(orFilters.join(",")).limit(5);
+      const { data: rows, error } = await sb.from("account_credentials").select("*").or(orFilters.join(",")).limit(5);
       if (error) {
         throw new Error(`Failed querying staff credentials in Supabase: ${error.message}`);
       }
@@ -13304,7 +13534,7 @@ var PlatformStore = class {
       mustChangePassword: !suppliedPassword,
       passwordUpdatedAt: nowIso
     });
-    if (params.designation && !this.supabase) {
+    if (params.designation && !sb) {
       const memCred = this.userCredentials.get(record.id);
       if (memCred) {
         this.userCredentials.set(record.id, { ...memCred, designation: params.designation });
@@ -16959,6 +17189,7 @@ var PremiseConfigSchema = import_zod2.z.object({
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(1, Math.min(120, Math.round(num))) : 5;
   }, import_zod2.z.number().default(5)),
+  geofenceEnabled: import_zod2.z.boolean().optional().default(true),
   updatedBy: import_zod2.z.preprocess(
     (val) => typeof val === "string" && val.trim().length > 0 ? val.trim() : "Administrator",
     import_zod2.z.string().max(200).default("Administrator")
@@ -17041,9 +17272,12 @@ app.get(
     const visibleCheckins = isStaff ? allCheckins : allCheckins.filter(
       (c) => c.personId === req.user?.id || c.personId === req.user?.email || req.user?.name && c.personName === req.user.name
     );
+    const geofenceEnabled = premiseData.premiseSettings?.geofenceEnabled !== false;
     return res.status(200).json({
       success: true,
       configured: premiseData.configured,
+      geofenceEnabled,
+      active: Boolean(premiseData.configured && geofenceEnabled),
       site: premiseData.site,
       premiseSettings: premiseData.premiseSettings,
       liveCheckins: visibleCheckins,
@@ -17078,11 +17312,15 @@ app.post(
         innerGeofenceMeters: data.innerGeofenceMeters,
         outerGeofenceMeters: Math.max(data.outerGeofenceMeters, data.innerGeofenceMeters),
         dwellTimeMinutes: data.dwellTimeMinutes,
+        geofenceEnabled: data.geofenceEnabled !== false,
         updatedBy: data.updatedBy || req.user?.email || "Administrator"
       });
+      const geofenceEnabled = saved.premiseSettings.geofenceEnabled !== false;
       return res.status(200).json({
         success: true,
         configured: true,
+        geofenceEnabled,
+        active: geofenceEnabled,
         site: saved.site,
         premiseSettings: saved.premiseSettings,
         sites: saved.sites
@@ -17134,6 +17372,7 @@ var SystemSettingsPatchSchema = import_zod2.z.object({
   outerGeofenceMeters: import_zod2.z.number().min(25).max(1e4).optional(),
   innerGeofenceMeters: import_zod2.z.number().min(10).max(5e3).optional(),
   dwellTimeMinutes: import_zod2.z.number().min(1).max(120).optional(),
+  geofenceEnabled: import_zod2.z.boolean().optional(),
   serviceWindowBeforeMinutes: import_zod2.z.number().min(0).max(240).optional(),
   serviceWindowAfterMinutes: import_zod2.z.number().min(0).max(240).optional(),
   bleBeaconRssiThreshold: import_zod2.z.number().min(-100).max(-20).optional(),
@@ -17345,6 +17584,11 @@ app.post(
 var TenantGatewayKeysPatchSchema = import_zod2.z.object({
   arkeselApiKey: import_zod2.z.string().trim().max(300).optional(),
   clearArkeselApiKey: import_zod2.z.boolean().optional(),
+  resendApiKey: import_zod2.z.string().trim().max(300).refine(
+    (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val) || val.length >= 10,
+    "Resend API Key should start with re_."
+  ).optional(),
+  clearResendApiKey: import_zod2.z.boolean().optional(),
   paystackPublicKey: import_zod2.z.string().trim().max(300).refine(
     (val) => !val || /^pk_(live|test)_[a-zA-Z0-9]+$/.test(val) || val.length >= 8,
     "Paystack Public Key should start with pk_live_ or pk_test_."
@@ -17534,6 +17778,60 @@ app.post(
   }
 );
 app.post(
+  "/api/system-settings/test-resend",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  requireActiveLicense,
+  async (req, res) => {
+    try {
+      const resolved = await platformStore.getResolvedResendApiKey(req.organizationId);
+      const result = await testResendConnection({
+        apiKey: resolved.apiKey
+      });
+      await platformStore.appendAuditLog({
+        organizationId: req.organizationId,
+        actorId: req.user?.id || null,
+        actorEmail: req.user?.email || "admin@ekklesphere.church",
+        actorRole: req.user?.role || "admin",
+        action: result.ok ? "resend.connection_verified" : "resend.connection_failed",
+        targetType: "email_gateway",
+        targetId: req.organizationId,
+        metadata: {
+          source: resolved.source,
+          ok: result.ok,
+          domainsCount: result.domainsCount,
+          verifiedDomains: result.verifiedDomains
+        },
+        ipAddress: getClientIpKey(req)
+      });
+      if (!result.ok) {
+        return res.status(result.configured ? 502 : 400).json({
+          success: false,
+          configured: result.configured,
+          source: resolved.source,
+          domainsCount: result.domainsCount,
+          verifiedDomains: result.verifiedDomains,
+          error: result.error || "resend_test_failed",
+          message: result.message
+        });
+      }
+      return res.status(200).json({
+        success: true,
+        configured: true,
+        source: resolved.source,
+        domainsCount: result.domainsCount,
+        verifiedDomains: result.verifiedDomains,
+        message: result.message
+      });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.code || "resend_test_error",
+        message: err?.message || "Could not verify Resend API connection."
+      });
+    }
+  }
+);
+app.post(
   "/api/system-settings/test-email",
   requireAuthRole("admin", "pastor", "super_admin", "creator"),
   requireActiveLicense,
@@ -17545,7 +17843,10 @@ app.post(
         message: parsed.error.issues[0]?.message || "Valid test email recipient is required."
       });
     }
-    const settingsRes = await platformStore.getSystemSettings(req.organizationId).catch(() => null);
+    const [settingsRes, resolvedResend] = await Promise.all([
+      platformStore.getSystemSettings(req.organizationId).catch(() => null),
+      platformStore.getResolvedResendApiKey(req.organizationId)
+    ]);
     const churchName = settingsRes?.settings?.churchName || "Ekklesphere Church";
     const fromEmail = parsed.data.fromEmail || settingsRes?.settings?.emailFromAddress || void 0;
     const fromName = parsed.data.fromName || settingsRes?.settings?.emailSenderName || churchName;
@@ -17557,6 +17858,7 @@ This is a live test message from ${churchName} verifying that the Resend Email A
 Blessings,
 ${churchName}`;
     const result = await sendResendEmail({
+      apiKey: resolvedResend.apiKey,
       fromEmail,
       fromName,
       organizationName: churchName,
@@ -17568,6 +17870,7 @@ ${churchName}`;
       return res.status(result.configured ? 502 : 400).json({
         success: false,
         configured: result.configured,
+        source: resolvedResend.source,
         error: result.error || "email_dispatch_failed",
         provider: result.provider,
         message: result.message
@@ -17583,6 +17886,7 @@ ${churchName}`;
       targetId: req.organizationId,
       metadata: {
         provider: "Resend Email",
+        keySource: resolvedResend.source,
         from: result.from,
         recipient: parsed.data.recipientEmail,
         emailIds: result.emailIds
@@ -17592,6 +17896,7 @@ ${churchName}`;
     return res.status(200).json({
       success: true,
       configured: true,
+      source: resolvedResend.source,
       provider: "Resend Email",
       from: result.from,
       emailIds: result.emailIds,
@@ -17613,6 +17918,9 @@ app.get(
       arkeselConfigured: tenantSummary.arkeselConfigured,
       arkeselSource: tenantSummary.arkeselSource,
       arkeselKeyMasked: isAdminOrFinance ? tenantSummary.arkeselKeyMasked : null,
+      resendConfigured: tenantSummary.resendConfigured,
+      resendSource: tenantSummary.resendSource,
+      resendKeyMasked: isAdminOrFinance ? tenantSummary.resendKeyMasked : null,
       paystackConfigured: tenantSummary.paystackConfigured,
       paystackSource: tenantSummary.paystackSource,
       paystackPublicKey: tenantSummary.paystackPublicKey,
@@ -17635,10 +17943,11 @@ app.post(
     }
     try {
       const orgId = req.organizationId;
-      const [orgMembers, settingsRes, resolvedArkesel] = await Promise.all([
+      const [orgMembers, settingsRes, resolvedArkesel, resolvedResend] = await Promise.all([
         platformStore.getMembers(orgId),
         platformStore.getSystemSettings(orgId),
-        platformStore.getResolvedArkeselApiKey(orgId)
+        platformStore.getResolvedArkeselApiKey(orgId),
+        platformStore.getResolvedResendApiKey(orgId)
       ]);
       const settings = settingsRes.settings;
       const threshold = Math.max(1, Number(settings.absenteeThresholdServices) || 2);
@@ -17711,6 +18020,7 @@ app.post(
       if (channel === "email") {
         const emails = targetMembers.map((m) => String(m.email || "").trim().toLowerCase()).filter(Boolean);
         const emailResult = await sendResendEmail({
+          apiKey: resolvedResend.apiKey,
           fromEmail: settings.emailFromAddress || void 0,
           fromName: settings.emailSenderName || settings.churchName || void 0,
           organizationName: settings.churchName || "Ekklesphere Church",
@@ -17738,6 +18048,7 @@ app.post(
           targetId: orgId,
           metadata: {
             provider: "Resend Email",
+            keySource: resolvedResend.source,
             from: emailResult.from,
             audience,
             sentCount: emailResult.sentCount,
@@ -18551,9 +18862,13 @@ async function handleAttendanceEvent(req, res) {
   const siteRadius = site?.radius_m || premiseData.premiseSettings?.innerGeofenceMeters || 50;
   const targetLat = site?.lat ?? premiseData.premiseSettings?.lat ?? null;
   const targetLng = site?.lng ?? premiseData.premiseSettings?.lng ?? null;
+  const isGeofencePaused = premiseData.premiseSettings?.geofenceEnabled === false;
   if (targetLat != null && targetLng != null && e.lat != null && e.lng != null) {
     distance = computeDistanceMeters(e.lat, e.lng, targetLat, targetLng);
-    if (distance <= siteRadius) {
+    if (isGeofencePaused && (e.source === "geofence" || e.source === "web")) {
+      status = "rejected";
+      reasons.push("geofence_paused");
+    } else if (distance <= siteRadius) {
       if (status !== "rejected") status = "accepted";
     } else if (distance <= siteRadius + 25) {
       downgrade(`perimeter_margin_${distance}m`);
@@ -18564,6 +18879,9 @@ async function handleAttendanceEvent(req, res) {
   } else if (status !== "rejected" && (e.source === "geofence" || e.source === "web") && (targetLat == null || targetLng == null)) {
     status = "rejected";
     reasons.push("premise_not_configured");
+  } else if (status !== "rejected" && isGeofencePaused && (e.source === "geofence" || e.source === "web")) {
+    status = "rejected";
+    reasons.push("geofence_paused");
   }
   if (e.accuracyM != null && e.accuracyM > MAX_ACCURACY_M) {
     downgrade(`low_accuracy_${Math.round(e.accuracyM)}m`);
@@ -18593,7 +18911,7 @@ async function handleAttendanceEvent(req, res) {
   };
   await platformStore.recordRawGeofenceEvent(orgId, row);
   const isApproved = status !== "rejected" && !reasons.some(
-    (r) => r.startsWith("outside_") || r.includes("mock") || r === "premise_not_configured"
+    (r) => r.startsWith("outside_") || r.includes("mock") || r === "premise_not_configured" || r === "geofence_paused"
   ) && (distance === null || distance <= siteRadius + 25);
   let checkinRecorded = false;
   let checkinBlockedReason = null;
@@ -18601,6 +18919,9 @@ async function handleAttendanceEvent(req, res) {
   if (reasons.includes("premise_not_configured")) {
     checkinBlockedReason = "PREMISE_NOT_CONFIGURED";
     checkinBlockedMessage = "Church premise GPS coordinates have not been set by Admin yet.";
+  } else if (reasons.includes("geofence_paused")) {
+    checkinBlockedReason = "GEOFENCE_PAUSED";
+    checkinBlockedMessage = "Church geofence check-in is currently paused by Admin.";
   } else if (isApproved && e.personId) {
     const targetServiceInstanceId = typeof e.serviceInstanceId === "string" ? e.serviceInstanceId.trim() : "";
     if (!targetServiceInstanceId || targetServiceInstanceId === "svc-live-main" || targetServiceInstanceId === "svc-sun-1") {
@@ -18614,7 +18935,7 @@ async function handleAttendanceEvent(req, res) {
           personName: e.personName,
           serviceInstanceId: targetServiceInstanceId,
           campusId: site?.id || PRIMARY_CAMPUS_SITE_ID,
-          method: e.source === "geofence" ? "geofence" : "manual",
+          method: e.source === "geofence" || e.source === "web" && distance !== null ? "geofence" : "manual",
           confidence: typeof e.accuracyM === "number" ? Math.max(70, Math.min(99, Math.round(100 - e.accuracyM / 3))) : 95,
           checkedInAt: (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
           checkedInIso: now,
@@ -20924,6 +21245,311 @@ app.post(
       return res.status(err?.status || 400).json({
         error: err?.code || "user_credential_provision_failed",
         message: err?.message || "Failed to save user login credentials."
+      });
+    }
+  }
+);
+var DEFAULT_PILOT_SMS_TEMPLATE = "Hello {{firstName}}, welcome to the {{churchName}} app pilot! Sign in at {{appUrl}} with Username/Phone: {{username}} and Temp Password: {{password}}. Please change your password after signing in.";
+var PilotCredentialSmsSchema = import_zod2.z.object({
+  audience: import_zod2.z.enum(["all_temp_password", "temp_and_unprovisioned", "selected"]).optional().default("all_temp_password"),
+  userIds: import_zod2.z.array(import_zod2.z.string().trim().min(1).max(120)).max(500).optional(),
+  autoProvisionMissing: import_zod2.z.boolean().optional().default(true),
+  resetActivePasswords: import_zod2.z.boolean().optional().default(false),
+  messageTemplate: import_zod2.z.string().trim().min(10).max(480).optional(),
+  appUrl: import_zod2.z.string().trim().max(300).refine(
+    (v) => v === "" || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v),
+    "App URL must be a valid http:// or https:// web address."
+  ).optional()
+});
+function resolveSafePilotAppUrl(requestedUrl, req) {
+  const candidates = [
+    requestedUrl,
+    process.env.APP_BASE_URL,
+    process.env.PUBLIC_APP_URL,
+    req?.get("origin"),
+    req?.get("host") ? `${req.protocol || "https"}://${req.get("host")}` : void 0,
+    "https://ekklesphere.vercel.app"
+  ];
+  for (const raw of candidates) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        return parsed.origin;
+      }
+    } catch {
+    }
+  }
+  return "https://ekklesphere.vercel.app";
+}
+function renderPilotCredentialSms(template, vars) {
+  return template.replace(/\{\{\s*firstName\s*\}\}/gi, vars.firstName).replace(/\{\{\s*fullName\s*\}\}/gi, vars.fullName).replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName).replace(/\{\{\s*(?:username|login|identifier)\s*\}\}/gi, vars.username).replace(/\{\{\s*(?:password|temporaryPassword|tempPassword)\s*\}\}/gi, vars.password).replace(/\{\{\s*appUrl\s*\}\}/gi, vars.appUrl);
+}
+app.post(
+  "/api/users/pilot-sms",
+  requireAuthRole("admin", "super_admin", "creator"),
+  requireActiveLicense,
+  async (req, res) => {
+    const parsed = PilotCredentialSmsSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid pilot SMS dispatch payload."
+      });
+    }
+    try {
+      const orgId = req.organizationId;
+      const {
+        audience,
+        userIds,
+        autoProvisionMissing,
+        resetActivePasswords,
+        messageTemplate,
+        appUrl
+      } = parsed.data;
+      if (audience === "selected" && (!userIds || userIds.length === 0)) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: "Select at least one member or staff account to send pilot SMS."
+        });
+      }
+      const [users, settingsRes, org, resolvedArkesel] = await Promise.all([
+        platformStore.listOrganizationUsers(orgId, { includeTemporaryPasswords: true }),
+        platformStore.getSystemSettings(orgId),
+        platformStore.getOrganisationById(orgId),
+        platformStore.getResolvedArkeselApiKey(orgId)
+      ]);
+      if (!resolvedArkesel.apiKey) {
+        return res.status(400).json({
+          success: false,
+          configured: false,
+          error: "arkesel_not_configured",
+          message: "Arkesel API key is not configured. Save your church Arkesel API key in System Settings \u2192 Gateways first."
+        });
+      }
+      const settings = settingsRes.settings;
+      const churchName = (settings.churchName || org?.name || "Ekklesphere Church").trim();
+      const senderId = (settings.smsSenderId || "EKKLESPHERE").trim() || "EKKLESPHERE";
+      const resolvedAppUrl = resolveSafePilotAppUrl(appUrl, req);
+      const effectiveTemplate = (messageTemplate || DEFAULT_PILOT_SMS_TEMPLATE).trim();
+      const requestedIds = new Set((userIds || []).map((id) => id.trim()));
+      const candidates = users.filter((u) => {
+        if (u.role === "super_admin" || u.role === "creator") return false;
+        if (requestedIds.size > 0) {
+          return requestedIds.has(u.id) || Boolean(u.memberId && requestedIds.has(u.memberId));
+        }
+        if (audience === "temp_and_unprovisioned") {
+          return u.credentialStatus === "temp_password" || u.credentialStatus === "unprovisioned";
+        }
+        return u.credentialStatus === "temp_password";
+      });
+      if (candidates.length === 0) {
+        return res.status(400).json({
+          success: false,
+          error: "no_matching_recipients",
+          message: "No eligible members or users matched your pilot SMS audience."
+        });
+      }
+      let sentCount = 0;
+      let failedCount = 0;
+      let skippedNoPhone = 0;
+      let skippedActivePassword = 0;
+      let skippedUnprovisioned = 0;
+      let skippedSuspended = 0;
+      let autoProvisionedCount = 0;
+      let resetPasswordCount = 0;
+      let totalCreditsUsed = 0;
+      const deliveries = [];
+      for (const u of candidates) {
+        const maskedPhone = u.phoneE164 ? u.phoneE164.length > 4 ? `${"*".repeat(Math.max(0, u.phoneE164.length - 4))}${u.phoneE164.slice(-4)}` : u.phoneE164 : null;
+        if (u.status === "suspended" || u.credentialStatus === "locked") {
+          skippedSuspended += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: "skipped",
+            reason: "account_suspended_or_locked"
+          });
+          continue;
+        }
+        const normalizedPhone = normalizeArkeselPhone(u.phoneE164);
+        if (!normalizedPhone || !u.phoneE164) {
+          skippedNoPhone += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: "skipped",
+            reason: "missing_valid_phone"
+          });
+          continue;
+        }
+        let tempPassword = u.hasCredentials && u.mustChangePassword && u.temporaryPassword ? u.temporaryPassword : void 0;
+        let loginIdentifier = (u.username || u.phoneE164 || u.email || "").trim();
+        let wasAutoProvisioned = false;
+        if (!u.hasCredentials) {
+          if (!autoProvisionMissing) {
+            skippedUnprovisioned += 1;
+            deliveries.push({
+              userId: u.id,
+              fullName: u.fullName,
+              phoneMasked: maskedPhone,
+              status: "skipped",
+              reason: "unprovisioned"
+            });
+            continue;
+          }
+          const provisioned = await platformStore.provisionOrganizationMemberCredentials({
+            organizationId: orgId,
+            memberId: u.memberId || u.id,
+            fullName: u.fullName,
+            email: u.email,
+            phone: u.phoneE164,
+            role: u.role,
+            designation: u.designation,
+            requirePasswordChange: true,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || null,
+            ipAddress: req.ip
+          });
+          tempPassword = provisioned.temporaryPassword;
+          loginIdentifier = (provisioned.user.username || provisioned.user.phoneE164 || provisioned.user.email || loginIdentifier).trim();
+          wasAutoProvisioned = true;
+          autoProvisionedCount += 1;
+        } else if (!tempPassword) {
+          if (!resetActivePasswords) {
+            skippedActivePassword += 1;
+            deliveries.push({
+              userId: u.id,
+              fullName: u.fullName,
+              phoneMasked: maskedPhone,
+              status: "skipped",
+              reason: "personal_password_already_set"
+            });
+            continue;
+          }
+          const resetRes = await platformStore.provisionOrganizationMemberCredentials({
+            organizationId: orgId,
+            credentialId: u.id,
+            memberId: u.memberId,
+            fullName: u.fullName,
+            email: u.email,
+            phone: u.phoneE164,
+            role: u.role,
+            designation: u.designation,
+            requirePasswordChange: true,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || null,
+            ipAddress: req.ip
+          });
+          tempPassword = resetRes.temporaryPassword;
+          loginIdentifier = (resetRes.user.username || resetRes.user.phoneE164 || resetRes.user.email || loginIdentifier).trim();
+          resetPasswordCount += 1;
+        }
+        if (!tempPassword || !loginIdentifier) {
+          skippedUnprovisioned += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: "skipped",
+            reason: "missing_credentials"
+          });
+          continue;
+        }
+        const firstName = u.fullName.trim().split(/\s+/).filter(Boolean)[0] || "Member";
+        const personalizedMessage = renderPilotCredentialSms(effectiveTemplate, {
+          firstName,
+          fullName: u.fullName,
+          churchName,
+          username: loginIdentifier,
+          password: tempPassword,
+          appUrl: resolvedAppUrl
+        });
+        const smsResult = await sendArkeselSms({
+          apiKey: resolvedArkesel.apiKey,
+          senderId,
+          recipients: [u.phoneE164],
+          message: personalizedMessage
+        });
+        if (smsResult.ok) {
+          const credits = estimateSmsCredits(personalizedMessage, 1);
+          sentCount += 1;
+          totalCreditsUsed += credits;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: "sent",
+            autoProvisioned: wasAutoProvisioned
+          });
+        } else {
+          failedCount += 1;
+          deliveries.push({
+            userId: u.id,
+            fullName: u.fullName,
+            phoneMasked: maskedPhone,
+            status: "failed",
+            reason: smsResult.message,
+            autoProvisioned: wasAutoProvisioned
+          });
+        }
+      }
+      if (sentCount > 0) {
+        await platformStore.appendAuditLog({
+          organizationId: orgId,
+          actorId: req.user?.id || null,
+          actorEmail: req.user?.email || "admin@ekklesphere.church",
+          actorRole: req.user?.role || "admin",
+          action: "communication.pilot_credential_sms",
+          targetType: "communications",
+          targetId: orgId,
+          metadata: {
+            provider: "Arkesel SMS",
+            senderId,
+            keySource: resolvedArkesel.source,
+            audience: requestedIds.size > 0 ? "selected" : audience,
+            subject: "App Pilot Login Credentials",
+            // Security: store redacted template preview, never raw temporary passwords
+            messagePreview: effectiveTemplate.slice(0, 140),
+            sentCount,
+            failedCount,
+            skippedNoPhone,
+            skippedActivePassword,
+            skippedUnprovisioned,
+            skippedSuspended,
+            autoProvisionedCount,
+            resetPasswordCount,
+            creditsUsed: totalCreditsUsed
+          },
+          ipAddress: getClientIpKey(req)
+        });
+      }
+      const okStatus = sentCount > 0 || failedCount === 0;
+      return res.status(okStatus ? 200 : 502).json({
+        success: sentCount > 0,
+        provider: "Arkesel SMS",
+        senderId,
+        matchedCount: candidates.length,
+        sentCount,
+        failedCount,
+        skippedNoPhone,
+        skippedActivePassword,
+        skippedUnprovisioned,
+        skippedSuspended,
+        autoProvisionedCount,
+        resetPasswordCount,
+        creditsUsed: totalCreditsUsed,
+        deliveries,
+        message: sentCount > 0 ? `Sent personalized pilot SMS to ${sentCount} member${sentCount === 1 ? "" : "s"} via Arkesel (${senderId}).` : failedCount > 0 ? deliveries.find((d) => d.status === "failed")?.reason || "Arkesel SMS delivery failed for all matched recipients." : "No SMS sent \u2014 all matched accounts were skipped (missing phone numbers or personal passwords already set)."
+      });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.code || "pilot_sms_failed",
+        message: err?.message || "Failed to dispatch pilot credential SMS messages."
       });
     }
   }

@@ -42,6 +42,15 @@ export interface ResendEmailResult {
   error?: string;
 }
 
+export interface ResendConnectionTestResult {
+  ok: boolean;
+  configured: boolean;
+  domainsCount: number;
+  verifiedDomains: string[];
+  message: string;
+  error?: string;
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')
@@ -523,7 +532,7 @@ export async function sendResendEmail(params: {
       failedCount: recipients.length,
       emailIds: [],
       message:
-        'Resend API key is not configured on the server (set RESEND_API_KEY in environment secrets).',
+        'Resend API key is not configured yet. Save your Resend API key in System Settings → Gateways or set RESEND_API_KEY in server environment secrets.',
       error: 'RESEND_NOT_CONFIGURED',
     };
   }
@@ -651,5 +660,79 @@ export async function sendResendEmail(params: {
       message: err?.message || 'Network error reaching Resend Email API.',
       error: 'RESEND_NETWORK_ERROR',
     };
+  }
+}
+
+export async function testResendConnection(params: {
+  apiKey?: string | null;
+  fetchImpl?: typeof fetch;
+}): Promise<ResendConnectionTestResult> {
+  const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return {
+      ok: false,
+      configured: false,
+      domainsCount: 0,
+      verifiedDomains: [],
+      message: 'No Resend API key is configured for this church tenant yet.',
+      error: 'RESEND_NOT_CONFIGURED',
+    };
+  }
+
+  const doFetch = params.fetchImpl || fetch;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const resp = await doFetch('https://api.resend.com/domains', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        Accept: 'application/json',
+      },
+      signal: controller.signal,
+    });
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      return {
+        ok: false,
+        configured: true,
+        domainsCount: 0,
+        verifiedDomains: [],
+        message:
+          data?.message ||
+          data?.error ||
+          `Resend rejected the API key (HTTP ${resp.status}). Verify your key in the Resend Dashboard.`,
+        error: 'RESEND_AUTH_FAILED',
+      };
+    }
+
+    const domains = Array.isArray(data?.data) ? data.data : [];
+    const verifiedDomains = domains
+      .filter((d: any) => String(d?.status || '').toLowerCase() === 'verified' && d?.name)
+      .map((d: any) => String(d.name));
+
+    return {
+      ok: true,
+      configured: true,
+      domainsCount: domains.length,
+      verifiedDomains,
+      message:
+        verifiedDomains.length > 0
+          ? `Resend API key verified (${verifiedDomains.length} verified domain${verifiedDomains.length === 1 ? '' : 's'}: ${verifiedDomains.join(', ')}).`
+          : domains.length > 0
+          ? `Resend API key verified (${domains.length} domain${domains.length === 1 ? '' : 's'} registered; verify DNS or use onboarding@resend.dev for test sends).`
+          : 'Resend API key verified and ready (use onboarding@resend.dev or verify a custom sending domain in Resend).',
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      configured: true,
+      domainsCount: 0,
+      verifiedDomains: [],
+      message: err?.message || 'Network error verifying Resend API connection.',
+      error: 'RESEND_NETWORK_ERROR',
+    };
+  } finally {
+    clearTimeout(timeout);
   }
 }

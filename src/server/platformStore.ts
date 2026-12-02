@@ -456,8 +456,14 @@ function mapSupabaseRoleToChurchRole(rawRole?: string | null): ChurchRole {
   if (r === 'pastor') return 'pastor';
   if (r === 'usher') return 'usher';
   if (r === 'finance') return 'finance';
-  if (r === 'group_leader') return 'group_leader';
+  if (r === 'group_leader' || r === 'leader') return 'group_leader';
   return 'member';
+}
+
+function toDbMemberRole(rawRole?: unknown): string {
+  const canonical = mapSupabaseRoleToChurchRole(typeof rawRole === 'string' ? rawRole : undefined);
+  if (canonical === 'group_leader') return 'leader';
+  return canonical;
 }
 
 function mapCredentialRoleToChurchRole(rawRole?: string | null, isCreator?: boolean): ChurchRole {
@@ -478,6 +484,7 @@ class PlatformStore {
     | ((email: string, password: string) => Promise<{ matched: boolean; authUserId?: string }>)
     | null = null;
   private customSupabaseClientOverride: SupabaseClient | null = null;
+  private useSupabaseOverrideForAllTables = false;
 
   // Relational backing tables for Vitest & local unconfigured preview sandbox ONLY
   private orgs = new Map<string, TenantChurch>();
@@ -532,6 +539,8 @@ class PlatformStore {
     {
       arkeselApiKeyEnc?: string | null;
       arkeselApiKeyMasked?: string | null;
+      resendApiKeyEnc?: string | null;
+      resendApiKeyMasked?: string | null;
       paystackPublicKey?: string | null;
       paystackSecretKeyEnc?: string | null;
       paystackSecretKeyMasked?: string | null;
@@ -581,6 +590,10 @@ class PlatformStore {
     return this.customSupabaseClientOverride || this.supabase;
   }
 
+  private get operationalSupabase(): SupabaseClient | null {
+    return this.useSupabaseOverrideForAllTables ? this.activeSupabase : this.supabase;
+  }
+
   private get canVerifyViaSupabaseAuth(): boolean {
     return Boolean(this.customSupabaseAuthVerifier || (this.supabaseUrl && this.supabaseAuthKey));
   }
@@ -615,12 +628,21 @@ class PlatformStore {
     authVerifier?:
       | ((email: string, password: string) => Promise<{ matched: boolean; authUserId?: string }>)
       | null;
+    includeTenantOperationalTables?: boolean;
   }): void {
     if (!this.isTestRuntime) {
       throw new Error('setSupabaseTestHooks may only be invoked inside Vitest test runtime.');
     }
     if ('client' in hooks) {
       this.customSupabaseClientOverride = hooks.client ?? null;
+      if (!hooks.client) {
+        this.useSupabaseOverrideForAllTables = false;
+      }
+    }
+    if ('includeTenantOperationalTables' in hooks) {
+      this.useSupabaseOverrideForAllTables = Boolean(
+        hooks.includeTenantOperationalTables && this.customSupabaseClientOverride
+      );
     }
     if ('authVerifier' in hooks) {
       this.customSupabaseAuthVerifier = hooks.authVerifier ?? null;
@@ -679,6 +701,7 @@ class PlatformStore {
     this.gatewaySecretsByOrg.clear();
     this.arkeselPurchasesByOrg.clear();
     this.customSupabaseClientOverride = null;
+    this.useSupabaseOverrideForAllTables = false;
     this.customSupabaseAuthVerifier = null;
     this.landingLeads.clear();
     resetSessionRegistryForTests();
@@ -3686,15 +3709,16 @@ class PlatformStore {
     const sites = await this.getSitesForOrg(orgId);
     const activeSite = sites.find((s) => s.active) || sites[0] || null;
 
-    if (this.supabase) {
-      const { data: orgRow } = await this.supabase
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { data: orgRow } = await sb
         .from('organizations')
         .select('*')
         .eq('id', orgId)
         .maybeSingle();
 
       const rawOrgSettings =
-        orgRow.settings && typeof orgRow.settings === 'object'
+        orgRow?.settings && typeof orgRow.settings === 'object'
           ? (orgRow.settings as Record<string, any>)
           : {};
       const resolvedGeofenceEnabled =
@@ -3739,6 +3763,12 @@ class PlatformStore {
           sites,
         };
       }
+      return {
+        configured: false,
+        site: null,
+        premiseSettings: null,
+        sites: [],
+      };
     }
 
     const memPremise = this.premiseByOrg.get(orgId) || null;
@@ -3824,8 +3854,9 @@ class PlatformStore {
       updated_by: params.updatedBy,
     };
 
-    if (this.supabase) {
-      const { error: siteErr } = await this.supabase.from('sites').upsert({
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { error: siteErr } = await sb.from('sites').upsert({
         id: site.id,
         organization_id: orgId,
         name: site.name,
@@ -3844,7 +3875,7 @@ class PlatformStore {
         throw new Error(`Failed to save site in Supabase: ${siteErr.message}`);
       }
 
-      const { data: orgRow } = await this.supabase
+      const { data: orgRow } = await sb
         .from('organizations')
         .select('settings')
         .eq('id', orgId)
@@ -3864,7 +3895,7 @@ class PlatformStore {
         geofence_enabled: nextGeofenceEnabled,
       };
 
-      const { error: orgErr } = await this.supabase
+      const { error: orgErr } = await sb
         .from('organizations')
         .update({
           ...(params.churchName.trim() ? { name: params.churchName.trim() } : {}),
@@ -3962,15 +3993,16 @@ class PlatformStore {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
     const nowIso = new Date().toISOString();
-    if (this.supabase) {
-      const { error: siteDelErr } = await this.supabase
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { error: siteDelErr } = await sb
         .from('sites')
         .delete()
         .eq('organization_id', orgId);
       if (siteDelErr) {
         throw new Error(`Failed to clear campus site in Supabase: ${siteDelErr.message}`);
       }
-      const { data: orgRow } = await this.supabase
+      const { data: orgRow } = await sb
         .from('organizations')
         .select('settings')
         .eq('id', orgId)
@@ -3981,7 +4013,7 @@ class PlatformStore {
           campus_location_accuracy_m: null,
           campus_location_updated_at: null,
         };
-        await this.supabase
+        await sb
           .from('organizations')
           .update({ settings: nextJson, updated_at: nowIso })
           .eq('id', orgId);
@@ -4756,9 +4788,17 @@ class PlatformStore {
     return /tenant_gateway_secrets/i.test(msg) && /does not exist|schema cache|42P01|PGRST205/i.test(msg);
   }
 
+  private isMissingResendGatewayColumnError(err: { message?: string; code?: string } | null | undefined): boolean {
+    if (!err) return false;
+    const msg = `${err.code || ''} ${err.message || ''}`;
+    return /resend_api_key/i.test(msg) && /column|schema cache|42703|PGRST204|does not exist/i.test(msg);
+  }
+
   private async readEncryptedGatewayRow(organizationId: string): Promise<{
     arkeselApiKeyEnc?: string | null;
     arkeselApiKeyMasked?: string | null;
+    resendApiKeyEnc?: string | null;
+    resendApiKeyMasked?: string | null;
     paystackPublicKey?: string | null;
     paystackSecretKeyEnc?: string | null;
     paystackSecretKeyMasked?: string | null;
@@ -4777,10 +4817,17 @@ class PlatformStore {
         .eq('organization_id', orgId)
         .maybeSingle();
 
-      if (!error && data) {
+      if (error && !this.isMissingTenantGatewaySecretsTableError(error)) {
+        throw new Error(`Failed to read tenant gateway keys: ${error.message}`);
+      }
+
+      const hasResendColumn = Boolean(data && Object.prototype.hasOwnProperty.call(data, 'resend_api_key_enc'));
+      if (!error && data && hasResendColumn) {
         return {
           arkeselApiKeyEnc: data.arkesel_api_key_enc || null,
           arkeselApiKeyMasked: data.arkesel_api_key_masked || null,
+          resendApiKeyEnc: data.resend_api_key_enc || null,
+          resendApiKeyMasked: data.resend_api_key_masked || null,
           paystackPublicKey: data.paystack_public_key || null,
           paystackSecretKeyEnc: data.paystack_secret_key_enc || null,
           paystackSecretKeyMasked: data.paystack_secret_key_masked || null,
@@ -4789,11 +4836,7 @@ class PlatformStore {
         };
       }
 
-      if (error && !this.isMissingTenantGatewaySecretsTableError(error)) {
-        throw new Error(`Failed to read tenant gateway keys: ${error.message}`);
-      }
-
-      // Graceful fallback when migration hasn't run yet: store encrypted blobs in organizations.settings._encrypted_gateway_secrets
+      // Graceful fallback when migration hasn't run yet: read encrypted blobs from organizations.settings._encrypted_gateway_secrets
       const { data: orgRow } = await sb
         .from('organizations')
         .select('settings')
@@ -4804,11 +4847,32 @@ class PlatformStore {
         orgRow?.settings && typeof orgRow.settings === 'object'
           ? (orgRow.settings as Record<string, any>)
           : {};
-      const embedded = rawSettings._encrypted_gateway_secrets;
-      if (embedded && typeof embedded === 'object') {
+      const embedded =
+        rawSettings._encrypted_gateway_secrets && typeof rawSettings._encrypted_gateway_secrets === 'object'
+          ? (rawSettings._encrypted_gateway_secrets as Record<string, any>)
+          : {};
+
+      if (data) {
+        return {
+          arkeselApiKeyEnc: data.arkesel_api_key_enc || embedded.arkesel_api_key_enc || null,
+          arkeselApiKeyMasked: data.arkesel_api_key_masked || embedded.arkesel_api_key_masked || null,
+          resendApiKeyEnc: embedded.resend_api_key_enc || null,
+          resendApiKeyMasked: embedded.resend_api_key_masked || null,
+          paystackPublicKey: data.paystack_public_key || embedded.paystack_public_key || null,
+          paystackSecretKeyEnc: data.paystack_secret_key_enc || embedded.paystack_secret_key_enc || null,
+          paystackSecretKeyMasked:
+            data.paystack_secret_key_masked || embedded.paystack_secret_key_masked || null,
+          updatedBy: data.updated_by || embedded.updated_by || null,
+          updatedAt: data.updated_at ? String(data.updated_at) : embedded.updated_at ? String(embedded.updated_at) : null,
+        };
+      }
+
+      if (Object.keys(embedded).length > 0) {
         return {
           arkeselApiKeyEnc: embedded.arkesel_api_key_enc || null,
           arkeselApiKeyMasked: embedded.arkesel_api_key_masked || null,
+          resendApiKeyEnc: embedded.resend_api_key_enc || null,
+          resendApiKeyMasked: embedded.resend_api_key_masked || null,
           paystackPublicKey: embedded.paystack_public_key || null,
           paystackSecretKeyEnc: embedded.paystack_secret_key_enc || null,
           paystackSecretKeyMasked: embedded.paystack_secret_key_masked || null,
@@ -4835,6 +4899,14 @@ class PlatformStore {
       ? 'platform_env'
       : 'none';
 
+    const tenantResend = unsealTenantSecret(row.resendApiKeyEnc);
+    const envResend = (process.env.RESEND_API_KEY || '').trim();
+    const resendSource: 'tenant' | 'platform_env' | 'none' = tenantResend
+      ? 'tenant'
+      : envResend
+      ? 'platform_env'
+      : 'none';
+
     const tenantPaystackSecret = unsealTenantSecret(row.paystackSecretKeyEnc);
     const tenantPaystackPublic = String(row.paystackPublicKey || '').trim();
     const envPaystackSecret = (process.env.PAYSTACK_SECRET_KEY || '').trim();
@@ -4856,6 +4928,13 @@ class PlatformStore {
         ? row.arkeselApiKeyMasked || maskSecretTail(tenantArkesel)
         : envArkesel
         ? maskSecretTail(envArkesel)
+        : null,
+      resendConfigured: resendSource !== 'none',
+      resendSource,
+      resendKeyMasked: tenantResend
+        ? row.resendApiKeyMasked || maskSecretTail(tenantResend)
+        : envResend
+        ? maskSecretTail(envResend)
         : null,
       paystackConfigured: paystackSource !== 'none',
       paystackSource,
@@ -4884,6 +4963,26 @@ class PlatformStore {
       }
     }
     const envKey = (process.env.ARKESEL_API_KEY || '').trim();
+    if (envKey) {
+      return { apiKey: envKey, source: 'platform_env' };
+    }
+    return { apiKey: '', source: 'none' };
+  }
+
+  public async getResolvedResendApiKey(organizationId: string): Promise<{
+    apiKey: string;
+    source: 'tenant' | 'platform_env' | 'none';
+  }> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+    if (orgId) {
+      const row = await this.readEncryptedGatewayRow(orgId);
+      const tenantKey = unsealTenantSecret(row.resendApiKeyEnc);
+      if (tenantKey) {
+        return { apiKey: tenantKey, source: 'tenant' };
+      }
+    }
+    const envKey = (process.env.RESEND_API_KEY || '').trim();
     if (envKey) {
       return { apiKey: envKey, source: 'platform_env' };
     }
@@ -4926,6 +5025,8 @@ class PlatformStore {
     patch: {
       arkeselApiKey?: string;
       clearArkeselApiKey?: boolean;
+      resendApiKey?: string;
+      clearResendApiKey?: boolean;
       paystackPublicKey?: string;
       paystackSecretKey?: string;
       clearPaystackKeys?: boolean;
@@ -4950,6 +5051,17 @@ class PlatformStore {
       const clean = patch.arkeselApiKey.trim();
       nextArkeselEnc = sealTenantSecret(clean);
       nextArkeselMasked = maskSecretTail(clean);
+    }
+
+    let nextResendEnc = existing.resendApiKeyEnc || null;
+    let nextResendMasked = existing.resendApiKeyMasked || null;
+    if (patch.clearResendApiKey) {
+      nextResendEnc = null;
+      nextResendMasked = null;
+    } else if (typeof patch.resendApiKey === 'string' && patch.resendApiKey.trim()) {
+      const clean = patch.resendApiKey.trim();
+      nextResendEnc = sealTenantSecret(clean);
+      nextResendMasked = maskSecretTail(clean);
     }
 
     let nextPaystackPublic = existing.paystackPublicKey || null;
@@ -4983,6 +5095,8 @@ class PlatformStore {
           organization_id: orgId,
           arkesel_api_key_enc: nextArkeselEnc,
           arkesel_api_key_masked: nextArkeselMasked,
+          resend_api_key_enc: nextResendEnc,
+          resend_api_key_masked: nextResendMasked,
           paystack_public_key: nextPaystackPublic,
           paystack_secret_key_enc: nextPaystackSecretEnc,
           paystack_secret_key_masked: nextPaystackSecretMasked,
@@ -4993,8 +5107,25 @@ class PlatformStore {
       );
 
       if (error) {
-        if (!this.isMissingTenantGatewaySecretsTableError(error)) {
+        const missingTable = this.isMissingTenantGatewaySecretsTableError(error);
+        const missingResendCol = this.isMissingResendGatewayColumnError(error);
+        if (!missingTable && !missingResendCol) {
           throw new Error(`Failed to persist tenant gateway keys in Supabase: ${error.message}`);
+        }
+        if (missingResendCol) {
+          await sb.from('tenant_gateway_secrets').upsert(
+            {
+              organization_id: orgId,
+              arkesel_api_key_enc: nextArkeselEnc,
+              arkesel_api_key_masked: nextArkeselMasked,
+              paystack_public_key: nextPaystackPublic,
+              paystack_secret_key_enc: nextPaystackSecretEnc,
+              paystack_secret_key_masked: nextPaystackSecretMasked,
+              updated_by: updatedBy,
+              updated_at: nowIso,
+            },
+            { onConflict: 'organization_id' }
+          );
         }
         // Fallback into organizations.settings._encrypted_gateway_secrets when migration pending
         const { data: orgRow } = await sb
@@ -5011,6 +5142,8 @@ class PlatformStore {
           _encrypted_gateway_secrets: {
             arkesel_api_key_enc: nextArkeselEnc,
             arkesel_api_key_masked: nextArkeselMasked,
+            resend_api_key_enc: nextResendEnc,
+            resend_api_key_masked: nextResendMasked,
             paystack_public_key: nextPaystackPublic,
             paystack_secret_key_enc: nextPaystackSecretEnc,
             paystack_secret_key_masked: nextPaystackSecretMasked,
@@ -5035,6 +5168,8 @@ class PlatformStore {
       this.gatewaySecretsByOrg.set(orgId, {
         arkeselApiKeyEnc: nextArkeselEnc,
         arkeselApiKeyMasked: nextArkeselMasked,
+        resendApiKeyEnc: nextResendEnc,
+        resendApiKeyMasked: nextResendMasked,
         paystackPublicKey: nextPaystackPublic,
         paystackSecretKeyEnc: nextPaystackSecretEnc,
         paystackSecretKeyMasked: nextPaystackSecretMasked,
@@ -5058,6 +5193,8 @@ class PlatformStore {
       metadata: {
         arkeselUpdated: Boolean(patch.arkeselApiKey || patch.clearArkeselApiKey),
         arkeselCleared: Boolean(patch.clearArkeselApiKey),
+        resendUpdated: Boolean(patch.resendApiKey || patch.clearResendApiKey),
+        resendCleared: Boolean(patch.clearResendApiKey),
         paystackUpdated: Boolean(
           patch.paystackPublicKey !== undefined || patch.paystackSecretKey || patch.clearPaystackKeys
         ),
@@ -6503,8 +6640,9 @@ class PlatformStore {
   public async getSitesForOrg(organizationId: string): Promise<RegisteredSiteRecord[]> {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    if (this.supabase) {
-      const { data, error } = await this.supabase
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { data, error } = await sb
         .from('sites')
         .select('*')
         .eq('organization_id', orgId)
@@ -7018,6 +7156,13 @@ class PlatformStore {
     if (payload.status !== undefined) {
       next.memberStatus = normalizeMemberStatus(payload.status);
     }
+    if (payload.role !== undefined) {
+      if (payload.role === '' || payload.role === null) {
+        delete next.churchRole;
+      } else {
+        next.churchRole = mapSupabaseRoleToChurchRole(String(payload.role));
+      }
+    }
     return next;
   }
 
@@ -7114,6 +7259,13 @@ class PlatformStore {
       autoCheckinOptedIn: custom.autoCheckinOptedIn ?? true,
       consecutiveAbsences:
         typeof custom.consecutiveAbsences === 'number' ? custom.consecutiveAbsences : 0,
+      role: mapSupabaseRoleToChurchRole(
+        (typeof custom.churchRole === 'string' && custom.churchRole.trim()
+          ? custom.churchRole
+          : typeof custom.role === 'string' && custom.role.trim()
+          ? custom.role
+          : row.role) as string | undefined
+      ),
       status: this.mapDbStatusToPersonStatus(row.status, custom),
     };
   }
@@ -7121,8 +7273,9 @@ class PlatformStore {
   public async getMembers(organizationId: string): Promise<Record<string, any>[]> {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    if (this.supabase) {
-      const { data, error } = await this.supabase
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { data, error } = await sb
         .from('members')
         .select('*')
         .eq('organization_id', orgId)
@@ -7156,8 +7309,9 @@ class PlatformStore {
   public async getMemberCountForOrg(organizationId: string): Promise<number> {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    if (this.supabase) {
-      const { count, error } = await this.supabase
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const { count, error } = await sb
         .from('members')
         .select('id', { count: 'exact', head: true })
         .eq('organization_id', orgId);
@@ -7241,7 +7395,9 @@ class PlatformStore {
 
     let createdMember: Record<string, any>;
 
-    if (this.supabase) {
+    const sb = this.operationalSupabase;
+    if (sb) {
+      const dbRole = payload.role ? toDbMemberRole(payload.role) : 'member';
       const baseInsert: Record<string, unknown> = {
         organization_id: orgId,
         first_name: firstName,
@@ -7249,9 +7405,7 @@ class PlatformStore {
         preferred_name: `${firstName} ${lastName}`.trim(),
         email,
         phone_e164: phone,
-        role: payload.role && ['owner', 'admin', 'pastor', 'usher', 'leader', 'member', 'guest'].includes(payload.role)
-          ? payload.role
-          : 'member',
+        role: dbRole,
         status: this.mapPersonStatusToDbStatus(payload.status),
         gender: genderVal,
         date_of_birth: dobVal,
@@ -7288,9 +7442,10 @@ class PlatformStore {
         date_of_membership: payload.dateOfMembership || null,
       };
 
-      let { data, error } = await this.supabase
+      let effectiveInsert = extendedInsert;
+      let { data, error } = await sb
         .from('members')
-        .insert(extendedInsert)
+        .insert(effectiveInsert)
         .select('*')
         .single();
 
@@ -7301,9 +7456,10 @@ class PlatformStore {
           error.message || ''
         )
       ) {
-        const retry = await this.supabase
+        effectiveInsert = baseInsert;
+        const retry = await sb
           .from('members')
-          .insert(baseInsert)
+          .insert(effectiveInsert)
           .select('*')
           .single();
         data = retry.data;
@@ -7316,14 +7472,29 @@ class PlatformStore {
           )
         ) {
           const { photo_url: _dropPhoto, ...minimalInsert } = baseInsert;
-          const retryMinimal = await this.supabase
+          effectiveInsert = minimalInsert;
+          const retryMinimal = await sb
             .from('members')
-            .insert(minimalInsert)
+            .insert(effectiveInsert)
             .select('*')
             .single();
           data = retryMinimal.data;
           error = retryMinimal.error;
         }
+      }
+
+      if (
+        error &&
+        effectiveInsert.role !== 'member' &&
+        /members_role_check|violates check constraint/i.test(error.message || '')
+      ) {
+        const retrySafeRole = await sb
+          .from('members')
+          .insert({ ...effectiveInsert, role: 'member' })
+          .select('*')
+          .single();
+        data = retrySafeRole.data;
+        error = retrySafeRole.error;
       }
 
       if (error || !data) {
@@ -7615,13 +7786,14 @@ class PlatformStore {
     const orgId = organizationId.toLowerCase();
     let updatedMember: Record<string, any> | null = null;
 
-    if (this.supabase) {
+    const sb = this.operationalSupabase;
+    if (sb) {
       if (!UUID_REGEX.test(memberId)) {
         const notFoundErr: any = new Error('Member not found in organisation');
         notFoundErr.status = 404;
         throw notFoundErr;
       }
-      const { data: existingRow } = await this.supabase
+      const { data: existingRow } = await sb
         .from('members')
         .select('*')
         .eq('organization_id', orgId)
@@ -7740,10 +7912,14 @@ class PlatformStore {
       if (updates.status !== undefined) {
         patch.status = this.mapPersonStatusToDbStatus(updates.status);
       }
+      if (updates.role !== undefined) {
+        patch.role = toDbMemberRole(updates.role);
+      }
 
-      let { data, error } = await this.supabase
+      let effectivePatch = patch;
+      let { data, error } = await sb
         .from('members')
-        .update(patch)
+        .update(effectivePatch)
         .eq('organization_id', orgId)
         .eq('id', memberId)
         .select('*')
@@ -7756,9 +7932,10 @@ class PlatformStore {
         )
       ) {
         const { image_url: _dropImg, ...fallbackPatch } = patch;
-        const retry = await this.supabase
+        effectivePatch = fallbackPatch;
+        const retry = await sb
           .from('members')
-          .update(fallbackPatch)
+          .update(effectivePatch)
           .eq('organization_id', orgId)
           .eq('id', memberId)
           .select('*')
@@ -7773,9 +7950,10 @@ class PlatformStore {
           )
         ) {
           const { photo_url: _dropPhoto, department: _dropDept, ...minimalPatch } = fallbackPatch;
-          const retryMinimal = await this.supabase
+          effectivePatch = minimalPatch;
+          const retryMinimal = await sb
             .from('members')
-            .update(minimalPatch)
+            .update(effectivePatch)
             .eq('organization_id', orgId)
             .eq('id', memberId)
             .select('*')
@@ -7783,6 +7961,23 @@ class PlatformStore {
           data = retryMinimal.data;
           error = retryMinimal.error;
         }
+      }
+
+      if (
+        error &&
+        effectivePatch.role !== undefined &&
+        effectivePatch.role !== 'member' &&
+        /members_role_check|violates check constraint/i.test(error.message || '')
+      ) {
+        const retrySafeRole = await sb
+          .from('members')
+          .update({ ...effectivePatch, role: 'member' })
+          .eq('organization_id', orgId)
+          .eq('id', memberId)
+          .select('*')
+          .maybeSingle();
+        data = retrySafeRole.data;
+        error = retrySafeRole.error;
       }
 
       if (error) {
@@ -8096,7 +8291,7 @@ class PlatformStore {
 
     // Sync updated display name / email / phone back to credential record
     const updatedFullName = `${resultMember.firstName || ''} ${resultMember.lastName || ''}`.trim();
-    const sb = this.activeSupabase;
+    const sb = this.operationalSupabase;
     if (cred) {
       const nextCredEmail =
         safeUpdates.email !== undefined
@@ -13176,7 +13371,7 @@ class PlatformStore {
       };
     }
 
-    const [membersRaw, checkins, settingsRes, churchGroups, existingTasks, arkeselResolved] =
+    const [membersRaw, checkins, settingsRes, churchGroups, existingTasks, arkeselResolved, resendResolved] =
       await Promise.all([
         this.getMembers(orgId),
         this.getLiveCheckins(orgId, eventId),
@@ -13184,6 +13379,7 @@ class PlatformStore {
         this.listChurchGroups(orgId),
         this.listFollowupTasks(orgId),
         this.getResolvedArkeselApiKey(orgId),
+        this.getResolvedResendApiKey(orgId),
       ]);
 
     const settings = settingsRes.settings;
@@ -13221,7 +13417,7 @@ class PlatformStore {
 
     if (settings.autoMessageAbsentMembers !== false && absentMembers.length > 0) {
       const channelPref = settings.absentMemberMessageChannel || 'sms_and_email';
-      const resendConfigured = Boolean((process.env.RESEND_API_KEY || '').trim());
+      const resendConfigured = Boolean(resendResolved.apiKey);
       const arkeselConfigured = Boolean(arkeselResolved.apiKey);
       const churchDisplay = settings.churchName || 'Your Church Family';
       const churchContactPhone = settings.contactPhone || 'our pastoral desk';
@@ -13380,6 +13576,7 @@ class PlatformStore {
             }
           } else {
             const emailRes = await sendResendEmail({
+              apiKey: resendResolved.apiKey,
               fromEmail: settings.emailFromAddress || undefined,
               fromName: settings.emailSenderName || settings.churchName || undefined,
               organizationName: settings.churchName || undefined,
@@ -13523,16 +13720,17 @@ class PlatformStore {
   }> {
     this.assertDatabaseAvailable();
     const orgId = (organizationId || '').trim().toLowerCase();
-    const [allTasks, orgMembers, churchGroups, settingsRes, arkeselResolved] = await Promise.all([
+    const [allTasks, orgMembers, churchGroups, settingsRes, arkeselResolved, resendResolved] = await Promise.all([
       this.listFollowupTasks(orgId),
       this.getMembers(orgId),
       this.listChurchGroups(orgId).catch(() => [] as ChurchGroup[]),
       this.getSystemSettings(orgId),
       this.getResolvedArkeselApiKey(orgId),
+      this.getResolvedResendApiKey(orgId),
     ]);
 
     const settings = settingsRes.settings;
-    const resendConfigured = Boolean((process.env.RESEND_API_KEY || '').trim());
+    const resendConfigured = Boolean(resendResolved.apiKey);
     const arkeselConfigured = Boolean(arkeselResolved.apiKey);
 
     let targetTasks = allTasks.filter((t) => t.status === 'open' || t.status === 'contacted');
@@ -13667,6 +13865,7 @@ class PlatformStore {
 
       if (leaderEmail && resendConfigured) {
         const emailRes = await sendResendEmail({
+          apiKey: resendResolved.apiKey,
           fromEmail: settings.emailFromAddress || undefined,
           fromName: settings.emailSenderName || settings.churchName || undefined,
           organizationName: settings.churchName || undefined,
@@ -14299,10 +14498,11 @@ class PlatformStore {
 
     // Check duplicate credentials across other orgs / creator
     let existingSameOrg: UserCredentialRecord | undefined;
-    if (this.supabase) {
+    const sb = this.activeSupabase;
+    if (sb) {
       const orFilters = [`email.ilike.${email}`];
       if (phoneE164) orFilters.push(`phone_e164.eq.${phoneE164}`);
-      const { data: rows, error } = await this.supabase
+      const { data: rows, error } = await sb
         .from('account_credentials')
         .select('*')
         .or(orFilters.join(','))
@@ -14423,7 +14623,7 @@ class PlatformStore {
       mustChangePassword: !suppliedPassword,
       passwordUpdatedAt: nowIso,
     });
-    if (params.designation && !this.supabase) {
+    if (params.designation && !sb) {
       const memCred = this.userCredentials.get(record.id);
       if (memCred) {
         this.userCredentials.set(record.id, { ...memCred, designation: params.designation });

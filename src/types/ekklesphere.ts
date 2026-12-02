@@ -511,6 +511,9 @@ export interface TenantGatewayConfigSummary {
   arkeselConfigured: boolean;
   arkeselSource: 'tenant' | 'platform_env' | 'none';
   arkeselKeyMasked: string | null;
+  resendConfigured: boolean;
+  resendSource: 'tenant' | 'platform_env' | 'none';
+  resendKeyMasked: string | null;
   paystackConfigured: boolean;
   paystackSource: 'tenant' | 'platform_env' | 'none';
   paystackPublicKey: string;

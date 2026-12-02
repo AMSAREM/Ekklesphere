@@ -2475,21 +2475,34 @@ export const AdminDashboard: React.FC = () => {
                         </div>
                       </button>
 
-                      <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E]">
-                        <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                          <Mail className="w-3.5 h-3.5 text-[#6D5CF2]" />
-                          Resend Email
-                        </span>
-                        <span
-                          className={`font-bold ${
-                            communicationStatus.resendConfigured
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-amber-600 dark:text-amber-400'
-                          }`}
-                        >
-                          {communicationStatus.resendConfigured ? 'Ready' : 'Env Unset'}
-                        </span>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => requestOpenSettings('gateways')}
+                        className="w-full text-left p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#232347] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            <Mail className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                            Resend Email
+                          </span>
+                          <span
+                            className={`font-bold ${
+                              communicationStatus.resendConfigured
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {communicationStatus.resendConfigured ? 'Active' : 'Activate'}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate">
+                          {communicationStatus.resendSource === 'tenant'
+                            ? `Tenant key active (${communicationStatus.resendKeyMasked || 'Saved'})`
+                            : communicationStatus.resendConfigured
+                            ? 'Platform env key active'
+                            : 'Click to activate Resend API key'}
+                        </div>
+                      </button>
 
                       <div className="p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E]">
                         <div className="flex items-center justify-between">
@@ -2651,12 +2664,12 @@ export const AdminDashboard: React.FC = () => {
                   <span>PostGIS Campus Geofencing</span>
                   <span
                     className={`text-[11px] font-semibold ${
-                      isPremiseConfigured
+                      isGeofenceActive
                         ? 'text-emerald-600 dark:text-emerald-400'
                         : 'text-amber-600 dark:text-amber-400'
                     }`}
                   >
-                    {isPremiseConfigured ? 'Active' : 'Unset'}
+                    {isGeofenceActive ? 'Active' : isPremiseConfigured ? 'Paused' : 'Unset'}
                   </span>
                 </h3>
                 <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mb-3 tabular-nums">
@@ -2672,16 +2685,27 @@ export const AdminDashboard: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() =>
-                    showToast(
-                      isPremiseConfigured
-                        ? `Geofence verified at ${systemSettings.campusName}`
-                        : 'Please pin your Church Premise GPS in System Settings first.'
-                    )
-                  }
-                  className="w-full bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-2 text-xs font-bold cursor-pointer"
+                  disabled={isActivatingGeofence}
+                  onClick={() => {
+                    if (!isPremiseConfigured) {
+                      showToast('Please pin your Church Premise GPS in System Settings first.');
+                      return;
+                    }
+                    if (!isGeofenceActive) {
+                      handleActivateGeofence();
+                      return;
+                    }
+                    showToast(`Geofence verified active at ${systemSettings.campusName}`);
+                  }}
+                  className="w-full bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-2 text-xs font-bold cursor-pointer disabled:opacity-60"
                 >
-                  Test Radius Accuracy
+                  {isGeofenceActive
+                    ? 'Test Radius Accuracy'
+                    : isPremiseConfigured
+                    ? isActivatingGeofence
+                      ? 'Activating...'
+                      : 'Activate Paused Geofence'
+                    : 'Test Radius Accuracy'}
                 </button>
               </div>
 
@@ -2730,6 +2754,38 @@ export const AdminDashboard: React.FC = () => {
                   className="w-full bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-2 text-xs font-bold cursor-pointer"
                 >
                   Test MoMo Webhook
+                </button>
+              </div>
+
+              <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-[#E9EBF5] dark:border-[#2D2D55] shadow-xs">
+                <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-2 flex items-center justify-between">
+                  <span>Resend Email Delivery</span>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      communicationStatus.resendConfigured
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {communicationStatus.resendConfigured ? 'Active' : 'Setup Needed'}
+                  </span>
+                </h3>
+                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mb-3">
+                  Transactional church emails, absentee care alerts, and pastoral leader notifications.
+                </p>
+                <div className="bg-[#F6F7FC] dark:bg-[#14142E] p-2.5 rounded-xl text-xs text-[#666A86] dark:text-[#A9ACC8] mb-3 truncate font-mono">
+                  {communicationStatus.resendConfigured
+                    ? `${systemSettings.emailFromAddress || communicationStatus.defaultFromEmail} (${
+                        communicationStatus.resendSource === 'tenant' ? 'Tenant Key' : 'Env Key'
+                      })`
+                    : 'No Resend API key activated yet'}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => requestOpenSettings('gateways')}
+                  className="w-full bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-2 text-xs font-bold cursor-pointer"
+                >
+                  {communicationStatus.resendConfigured ? 'Manage Resend Gateway' : 'Activate Resend'}
                 </button>
               </div>
             </div>

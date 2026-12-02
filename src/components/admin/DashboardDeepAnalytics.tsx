@@ -239,46 +239,49 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
   return (
     <section
       aria-label="In-Depth Congregation and Service Analytics"
-      className="bg-white dark:bg-[#1D1D3D] rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] p-5 sm:p-6 space-y-6"
+      className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5 sm:p-5 lg:p-6 space-y-5 sm:space-y-6 min-w-0 overflow-hidden"
     >
       {/* Top Analytics Header & Controls */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-5 border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 sm:gap-4 pb-4 sm:pb-5 border-b border-[#E9EBF5] dark:border-[#2D2D55] min-w-0">
         <div className="min-w-0">
-          <h2 className="text-lg font-bold text-[#1D1B3A] dark:text-[#F2F2FA] tracking-tight">
+          <h2 className="text-base sm:text-lg font-bold text-[#1D1B3A] dark:text-[#F2F2FA] tracking-tight">
             Congregation &amp; Ministry Analytics
           </h2>
-          <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mt-1 tabular-nums">
-            <span>Active: {analytics.activeService.name}</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
+          <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 tabular-nums">
+            <span className="font-medium text-[#1D1B3A]/85 dark:text-[#F2F2FA]/90">
+              Active: {analytics.activeService.name}
+            </span>
+            <span aria-hidden="true">·</span>
             <span>{analytics.membership.totalMembers} members</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
+            <span aria-hidden="true">·</span>
             <span>{analytics.namedDepartmentsCount} departments</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
+            <span aria-hidden="true">·</span>
             <span>{analytics.leadership.distinctLeadersCount} assigned leaders</span>
-            <span className="mx-1.5" aria-hidden="true">·</span>
+            <span aria-hidden="true">·</span>
             <span>{analytics.leadership.leadershipCoveragePct}% structure coverage</span>
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+        <div className="flex flex-col md:flex-row md:items-center gap-2.5 min-w-0 max-w-full">
           {/* Search filter */}
-          <div className="relative w-full sm:w-auto sm:min-w-[215px] min-w-0">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#666A86] dark:text-[#A9ACC8]" />
+          <div className="relative w-full md:w-56 lg:w-64 shrink-0 min-w-0">
+            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#666A86] dark:text-[#A9ACC8] pointer-events-none" />
             <input
               type="text"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
+              aria-label="Filter groups, leaders, and services"
               placeholder="Filter groups, leaders, services..."
-              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] placeholder-[#666A86] dark:placeholder-[#A9ACC8] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+              className="w-full min-h-[38px] sm:min-h-[36px] pl-8 pr-8 py-1.5 text-xs rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] placeholder-[#666A86] dark:placeholder-[#A9ACC8] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
             />
             {filterQuery && (
               <button
                 type="button"
                 onClick={() => setFilterQuery('')}
                 aria-label="Clear analytics filter"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-[#666A86] hover:text-[#1D1B3A] dark:hover:text-white cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-md text-[#666A86] hover:text-[#1D1B3A] dark:hover:text-white cursor-pointer"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -287,7 +290,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
           <div
             role="tablist"
             aria-label="Analytics lens"
-            className="flex items-center gap-1 p-1 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] overflow-x-auto"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] overflow-x-auto max-w-full scrollbar-none min-w-0"
           >
             {lensOptions.map((opt) => (
               <button
@@ -296,7 +299,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 role="tab"
                 aria-selected={activeLens === opt.id}
                 onClick={() => onChangeLens(opt.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`min-h-[34px] sm:min-h-[30px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#6D5CF2] focus-visible:outline-offset-1 ${
                   activeLens === opt.id
                     ? 'bg-white dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#F2F2FA] shadow-xs'
                     : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
@@ -310,12 +313,12 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
       </div>
 
       {/* Congregational Structure & Leadership Coverage Hairline Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] tabular-nums">
-        <div className="p-3.5 sm:px-4">
+      <div className="grid grid-cols-1 min-[420px]:grid-cols-2 lg:grid-cols-4 gap-px bg-[#E9EBF5] dark:bg-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden tabular-nums">
+        <div className="bg-[#F8F9FD] dark:bg-[#14142E] p-3.5 sm:px-4 min-w-0">
           <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
             Configured Structure
           </span>
-          <div className="flex items-baseline gap-2 mt-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mt-1">
             <span className="font-mono text-xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
               {analytics.leadership.activeGroupsCount}/{analytics.leadership.configuredGroupsCount}
             </span>
@@ -323,17 +326,17 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               active units
             </span>
           </div>
-          <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 block">
+          <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-1 block break-words">
             {analytics.groupCounts.ministries} min · {analytics.groupCounts.fellowships} fel · {analytics.groupCounts.cellGroups} cells
             {customCategoriesCount > 0 ? ` · ${customCategoriesCount} custom` : ''}
           </span>
         </div>
 
-        <div className="p-3.5 sm:px-4">
+        <div className="bg-[#F8F9FD] dark:bg-[#14142E] p-3.5 sm:px-4 min-w-0">
           <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
             Leadership Coverage
           </span>
-          <div className="flex items-baseline gap-2 mt-1">
+          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mt-1">
             <span className="font-mono text-xl font-bold text-[#6D5CF2] dark:text-[#9D90FF]">
               {analytics.leadership.leadershipCoveragePct}%
             </span>
@@ -341,22 +344,24 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               of congregation
             </span>
           </div>
-          <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 block">
+          <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-1 block break-words">
             {analytics.leadership.membersUnderConfiguredLeadershipCount}/{analytics.membership.totalMembers} under assigned lead
           </span>
         </div>
 
-        <div className="p-3.5 sm:px-4">
-          <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
-            Active Pastoral Leaders
-          </span>
-          <div className="flex items-baseline gap-2 mt-1">
-            <span className="font-mono text-xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-              {analytics.leadership.distinctLeadersCount}
+        <div className="bg-[#F8F9FD] dark:bg-[#14142E] p-3.5 sm:px-4 min-w-0 flex flex-col justify-between">
+          <div>
+            <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
+              Active Pastoral Leaders
             </span>
-            <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-              {analytics.leadership.coLedGroupsCount} with co-lead
-            </span>
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mt-1">
+              <span className="font-mono text-xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                {analytics.leadership.distinctLeadersCount}
+              </span>
+              <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                {analytics.leadership.coLedGroupsCount} with co-lead
+              </span>
+            </div>
           </div>
           <button
             type="button"
@@ -364,19 +369,19 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               onChangeLens('ministries');
               setMinistryViewMode('leaders');
             }}
-            className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline mt-0.5 inline-flex items-center gap-1 cursor-pointer"
+            className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline mt-1.5 inline-flex items-center gap-1 self-start cursor-pointer"
           >
             <span>Inspect leader accountability</span>
-            <ArrowUpRight className="w-3 h-3" />
+            <ArrowUpRight className="w-3 h-3 shrink-0" />
           </button>
         </div>
 
-        <div className="p-3.5 sm:px-4 flex flex-col justify-between">
+        <div className="bg-[#F8F9FD] dark:bg-[#14142E] p-3.5 sm:px-4 min-w-0 flex flex-col justify-between">
           <div>
             <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
               Structure Gaps
             </span>
-            <div className="flex items-baseline gap-2 mt-1">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 mt-1">
               <span
                 className={`font-mono text-xl font-bold ${
                   analytics.leadership.groupsMissingLeaderCount > 0
@@ -394,9 +399,9 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
           <button
             type="button"
             onClick={() => onOpenSettings()}
-            className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline mt-0.5 inline-flex items-center gap-1 self-start cursor-pointer"
+            className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline mt-1.5 inline-flex items-center gap-1 self-start cursor-pointer"
           >
-            <Settings className="w-3 h-3" />
+            <Settings className="w-3 h-3 shrink-0" />
             <span>Manage Structure &amp; Leadership</span>
           </button>
         </div>
@@ -404,26 +409,26 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
 
       {/* SECTION 1: DEPARTMENTS BREAKDOWN & LIVE TURNOUT */}
       {(activeLens === 'all' || activeLens === 'departments') && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-[#6D5CF2] shrink-0" />
-              <div>
+        <div className="space-y-4 min-w-0">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <Building2 className="w-4 h-4 text-[#6D5CF2] shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                   Department Roster &amp; Active Service Turnout
                 </h3>
-                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] leading-relaxed">
                   Headcount, assigned ministry leadership, attendance rate for {analytics.activeService.name}, and repeat absences by department.
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] max-w-full overflow-x-auto scrollbar-none">
                 <button
                   type="button"
                   onClick={() => setDeptSortKey('members')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[32px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                     deptSortKey === 'members'
                       ? 'bg-white dark:bg-[#2A2A55] text-[#1D1B3A] dark:text-white shadow-xs'
                       : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -434,7 +439,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 <button
                   type="button"
                   onClick={() => setDeptSortKey('turnout')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[32px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
                     deptSortKey === 'turnout'
                       ? 'bg-white dark:bg-[#2A2A55] text-[#1D1B3A] dark:text-white shadow-xs'
                       : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -446,7 +451,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <button
                 type="button"
                 onClick={() => onOpenSettings()}
-                className="px-3 py-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Settings className="w-3.5 h-3.5 text-[#6D5CF2]" />
                 <span>Manage Departments</span>
@@ -465,21 +470,21 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <button
                 type="button"
                 onClick={onAddMember}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Add Member</span>
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 items-start min-w-0">
               {/* Left: Recharts Stacked Present vs Absent Chart */}
-              <div className="xl:col-span-5 bg-[#F8F9FD] dark:bg-[#14142E] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
-                <div className="flex items-center justify-between mb-3">
+              <div className="xl:col-span-5 min-w-0 w-full bg-[#F8F9FD] dark:bg-[#14142E] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <span className="text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
                     Top Departments — Present vs Unarrived
                   </span>
-                  <div className="flex items-center gap-3 text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                  <div className="flex items-center gap-3 text-[11px] text-[#666A86] dark:text-[#A9ACC8] shrink-0">
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2 h-2 rounded-xs bg-[#4FBF98]" />
                       Present
@@ -490,12 +495,12 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                     </span>
                   </div>
                 </div>
-                <div className="h-[270px] w-full">
+                <div className="h-[230px] sm:h-[270px] w-full min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
                       data={topDepartmentChartData}
                       layout="vertical"
-                      margin={{ top: 4, right: 16, left: 4, bottom: 4 }}
+                      margin={{ top: 4, right: 12, left: 0, bottom: 4 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={gridStrokeColor} />
                       <XAxis
@@ -508,7 +513,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       <YAxis
                         type="category"
                         dataKey="name"
-                        width={118}
+                        width={102}
                         tick={{ fontSize: 11, fill: axisTickColor }}
                         axisLine={false}
                         tickLine={false}
@@ -548,107 +553,49 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 </div>
               </div>
 
-              {/* Right: High-Density Department Matrix Table */}
-              <div className="xl:col-span-7 overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
-                    <tr>
-                      <th className="py-2.5 px-3.5 font-semibold">Department</th>
-                      <th className="py-2.5 px-3 font-semibold">Ministry Lead</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Members</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Present</th>
-                      <th className="py-2.5 px-3 font-semibold min-w-[110px]">Turnout</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">At-Risk</th>
-                      <th className="py-2.5 px-3.5 font-semibold text-right">Structure</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                    {filteredDepartments.map((dept) => {
-                      const isGeneral =
-                        dept.name.toLowerCase() === 'general' ||
-                        dept.name.toLowerCase() === 'general congregation';
-                      return (
-                        <tr
-                          key={dept.name}
-                          onClick={() => onInspectDepartment(dept.name)}
-                          className="hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03] transition-colors cursor-pointer group"
-                          title={`View ${dept.name} members in directory`}
-                        >
-                          <td className="py-2.5 px-3.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                            <span className="inline-flex items-center gap-1 group-hover:text-[#6D5CF2] dark:group-hover:text-[#9D90FF]">
-                              <span className="truncate max-w-[165px]">{dept.name}</span>
-                              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
-                            </span>
-                            {dept.meetingDay && (
-                              <span className="block text-[10px] font-normal text-[#666A86] dark:text-[#A9ACC8]">
-                                {dept.meetingDay}
-                                {dept.meetingTime ? ` · ${dept.meetingTime}` : ''}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            {dept.leaderName ? (
-                              <div className="min-w-0">
-                                <span className="font-medium text-[#1D1B3A] dark:text-[#F2F2FA] truncate block max-w-[130px]">
-                                  {dept.leaderName}
-                                </span>
-                                {dept.assistantLeader && (
-                                  <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate block max-w-[130px]">
-                                    Co: {dept.assistantLeader}
-                                  </span>
-                                )}
-                              </div>
-                            ) : (
-                              <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-                                {isGeneral ? 'All Elders' : 'Unassigned'}
-                              </span>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                            {dept.totalMembers}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                            {dept.presentCount}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-[#4FBF98]"
-                                  style={{ width: `${dept.turnoutPct}%` }}
-                                />
-                              </div>
-                              <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
-                                {dept.turnoutPct}%
-                              </span>
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono">
-                            <span
-                              className={
-                                dept.atRiskCount > 0
-                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                  : 'text-[#666A86] dark:text-[#A9ACC8]'
-                              }
-                            >
-                              {dept.atRiskCount}
-                            </span>
-                          </td>
-                          <td
-                            className="py-2.5 px-3.5 text-right whitespace-nowrap"
-                            onClick={(e) => e.stopPropagation()}
+              {/* Right: Mobile Cards (<768px) + Desktop High-Density Department Matrix Table (768px+) */}
+              <div className="xl:col-span-7 min-w-0 w-full">
+                {/* Mobile / Small-Tablet Stack */}
+                <div className="md:hidden divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] tabular-nums">
+                  {filteredDepartments.map((dept) => {
+                    const isGeneral =
+                      dept.name.toLowerCase() === 'general' ||
+                      dept.name.toLowerCase() === 'general congregation';
+                    return (
+                      <div
+                        key={dept.name}
+                        className="p-3.5 space-y-2.5 bg-white dark:bg-[#1D1D3D] first:rounded-t-2xl last:rounded-b-2xl"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onInspectDepartment(dept.name)}
+                            className="min-w-0 flex-1 text-left group cursor-pointer"
                           >
-                            {isGeneral ? (
-                              <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-                                Base
-                              </span>
-                            ) : dept.isConfiguredInDb && dept.groupId ? (
+                            <div className="flex items-center gap-1 font-bold text-xs text-[#1D1B3A] dark:text-[#F2F2FA] group-hover:text-[#6D5CF2] dark:group-hover:text-[#9D90FF]">
+                              <span className="truncate">{dept.name}</span>
+                              <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-[#666A86]" />
+                            </div>
+                            <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate">
+                              {dept.leaderName
+                                ? `Lead: ${dept.leaderName}${dept.assistantLeader ? ` · Co: ${dept.assistantLeader}` : ''}`
+                                : isGeneral
+                                ? 'All Elders'
+                                : 'Unassigned lead'}
+                              {dept.meetingDay
+                                ? ` · ${dept.meetingDay}${dept.meetingTime ? ` ${dept.meetingTime}` : ''}`
+                                : ''}
+                            </p>
+                          </button>
+
+                          {!isGeneral && (
+                            dept.isConfiguredInDb && dept.groupId ? (
                               <button
                                 type="button"
                                 onClick={() =>
                                   onOpenSettings({ mode: 'edit', groupId: dept.groupId })
                                 }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
                                 <span>Edit Lead</span>
@@ -663,18 +610,184 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                                     prefillCategory: 'ministry',
                                   })
                                 }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
                               >
                                 <Plus className="w-3 h-3" />
                                 <span>Assign Lead</span>
                               </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            )
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-3 text-[11px]">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                                <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                                  {dept.presentCount}
+                                </strong>
+                                /{dept.totalMembers} present
+                              </span>
+                              <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                                {dept.turnoutPct}%
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#4FBF98]"
+                                style={{ width: `${dept.turnoutPct}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 text-right pl-2 border-l border-[#E9EBF5] dark:border-[#2D2D55]">
+                            <span className="block text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                              At-Risk
+                            </span>
+                            <span
+                              className={`font-mono font-bold ${
+                                dept.atRiskCount > 0
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-[#666A86] dark:text-[#A9ACC8]'
+                              }`}
+                            >
+                              {dept.atRiskCount}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Tablet & Desktop Matrix Table */}
+                <div className="hidden md:block overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
+                      <tr>
+                        <th className="py-2.5 px-3.5 font-semibold">Department</th>
+                        <th className="py-2.5 px-3 font-semibold">Ministry Lead</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Members</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Present</th>
+                        <th className="py-2.5 px-3 font-semibold min-w-[110px]">Turnout</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">At-Risk</th>
+                        <th className="py-2.5 px-3.5 font-semibold text-right">Structure</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
+                      {filteredDepartments.map((dept) => {
+                        const isGeneral =
+                          dept.name.toLowerCase() === 'general' ||
+                          dept.name.toLowerCase() === 'general congregation';
+                        return (
+                          <tr
+                            key={dept.name}
+                            onClick={() => onInspectDepartment(dept.name)}
+                            className="hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03] transition-colors cursor-pointer group"
+                            title={`View ${dept.name} members in directory`}
+                          >
+                            <td className="py-2.5 px-3.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                              <span className="inline-flex items-center gap-1 group-hover:text-[#6D5CF2] dark:group-hover:text-[#9D90FF]">
+                                <span className="truncate max-w-[165px]">{dept.name}</span>
+                                <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                              </span>
+                              {dept.meetingDay && (
+                                <span className="block text-[10px] font-normal text-[#666A86] dark:text-[#A9ACC8]">
+                                  {dept.meetingDay}
+                                  {dept.meetingTime ? ` · ${dept.meetingTime}` : ''}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {dept.leaderName ? (
+                                <div className="min-w-0">
+                                  <span className="font-medium text-[#1D1B3A] dark:text-[#F2F2FA] truncate block max-w-[130px]">
+                                    {dept.leaderName}
+                                  </span>
+                                  {dept.assistantLeader && (
+                                    <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate block max-w-[130px]">
+                                      Co: {dept.assistantLeader}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                                  {isGeneral ? 'All Elders' : 'Unassigned'}
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                              {dept.totalMembers}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                              {dept.presentCount}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-[#4FBF98]"
+                                    style={{ width: `${dept.turnoutPct}%` }}
+                                  />
+                                </div>
+                                <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
+                                  {dept.turnoutPct}%
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              <span
+                                className={
+                                  dept.atRiskCount > 0
+                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                    : 'text-[#666A86] dark:text-[#A9ACC8]'
+                                }
+                              >
+                                {dept.atRiskCount}
+                              </span>
+                            </td>
+                            <td
+                              className="py-2.5 px-3.5 text-right whitespace-nowrap"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {isGeneral ? (
+                                <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                                  Base
+                                </span>
+                              ) : dept.isConfiguredInDb && dept.groupId ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenSettings({ mode: 'edit', groupId: dept.groupId })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
+                                  <span>Edit Lead</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenSettings({
+                                      mode: 'create',
+                                      prefillName: dept.name,
+                                      prefillCategory: 'ministry',
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <Plus className="w-3 h-3" />
+                                  <span>Assign Lead</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -684,29 +797,29 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
       {/* SECTION 2: MINISTRIES, FELLOWSHIPS, HOME CELL GROUPS & LEADERSHIP ACCOUNTABILITY */}
       {(activeLens === 'all' || activeLens === 'ministries') && (
         <div
-          className={`space-y-4 ${
-            activeLens === 'all' ? 'pt-6 border-t border-[#E9EBF5] dark:border-[#2D2D55]' : ''
+          className={`space-y-4 min-w-0 ${
+            activeLens === 'all' ? 'pt-5 sm:pt-6 border-t border-[#E9EBF5] dark:border-[#2D2D55]' : ''
           }`}
         >
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <HeartHandshake className="w-4 h-4 text-[#6D5CF2] shrink-0" />
-              <div>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <HeartHandshake className="w-4 h-4 text-[#6D5CF2] shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                   Ministries, Fellowships &amp; Leadership Accountability
                 </h3>
-                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] leading-relaxed">
                   Active ministries ({analytics.groupCounts.ministries}), fellowships ({analytics.groupCounts.fellowships}), cells ({analytics.groupCounts.cellGroups}){customCategoriesCount > 0 ? `, and custom groups (${customCategoriesCount})` : ''} connected to pastoral leadership.
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
+            <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
+              <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] max-w-full overflow-x-auto scrollbar-none">
                 <button
                   type="button"
                   onClick={() => setMinistryViewMode('groups')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`min-h-[32px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     ministryViewMode === 'groups'
                       ? 'bg-white dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-white shadow-xs'
                       : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -717,7 +830,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 <button
                   type="button"
                   onClick={() => setMinistryViewMode('leaders')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
+                  className={`min-h-[32px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer inline-flex items-center gap-1 ${
                     ministryViewMode === 'leaders'
                       ? 'bg-white dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-white shadow-xs'
                       : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -741,7 +854,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       key={cat.id}
                       type="button"
                       onClick={() => setGroupCategoryFilter(cat.id)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                      className={`min-h-[32px] sm:min-h-[28px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
                         groupCategoryFilter === cat.id
                           ? 'bg-white dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-white shadow-xs'
                           : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -756,7 +869,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <button
                 type="button"
                 onClick={() => onOpenSettings()}
-                className="px-3 py-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Settings className="w-3.5 h-3.5 text-[#6D5CF2]" />
                 <span>Manage Groups</span>
@@ -766,8 +879,8 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
 
           {/* Inline Callout for Roster Groups Missing Leadership Config */}
           {unconfiguredRosterGroups.length > 0 && (
-            <div className="p-3.5 rounded-2xl bg-[#F8F9FD] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col md:flex-row md:items-center justify-between gap-3">
-              <div className="text-xs">
+            <div className="p-3.5 rounded-2xl bg-[#F8F9FD] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col md:flex-row md:items-center justify-between gap-3 min-w-0">
+              <div className="text-xs min-w-0">
                 <span className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA] block">
                   {unconfiguredRosterGroups.length} roster group{unconfiguredRosterGroups.length === 1 ? '' : 's'} discovered without assigned leadership
                 </span>
@@ -775,7 +888,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                   Assign a leader and schedule so pastoral follow-ups, analytics rollups, and broadcasts route automatically.
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0 max-w-full">
                 {unconfiguredRosterGroups.slice(0, 3).map((grp) => (
                   <button
                     key={grp.id}
@@ -787,7 +900,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                         prefillCategory: grp.category,
                       })
                     }
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-[11px] font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-[11px] font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Configure {grp.name} ({grp.totalMembers})</span>
@@ -809,40 +922,26 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 <button
                   type="button"
                   onClick={() => onOpenSettings({ mode: 'create', prefillCategory: 'ministry' })}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Assign Ministry Leader</span>
                 </button>
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
-                    <tr>
-                      <th className="py-2.5 px-3.5 font-semibold">Leader</th>
-                      <th className="py-2.5 px-3 font-semibold">Supervised Ministries &amp; Cells</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Headcount</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Present</th>
-                      <th className="py-2.5 px-3 font-semibold min-w-[115px]">Turnout</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">At-Risk</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Open Care</th>
-                      <th className="py-2.5 px-3.5 font-semibold text-right">Manage</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                    {filteredLeaders.map((leader) => {
-                      const primaryGroup = leader.groups[0];
-                      return (
-                        <tr
-                          key={leader.id}
-                          className="hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03] transition-colors"
-                        >
-                          <td className="py-2.5 px-3.5">
-                            <div className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+              <div className="min-w-0 w-full">
+                {/* Mobile Cards for Leadership Accountability */}
+                <div className="md:hidden divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] tabular-nums">
+                  {filteredLeaders.map((leader) => {
+                    const primaryGroup = leader.groups[0];
+                    return (
+                      <div key={leader.id} className="p-3.5 space-y-2.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold text-xs text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
                               {leader.leaderName}
                             </div>
-                            <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] flex items-center gap-2 mt-0.5">
+                            <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] flex flex-wrap items-center gap-x-2 gap-y-0.5 mt-0.5">
                               <span>
                                 {leader.leadCount > 0 ? `${leader.leadCount} Lead` : ''}
                                 {leader.leadCount > 0 && leader.coLeadCount > 0 ? ' · ' : ''}
@@ -858,86 +957,219 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                                 </a>
                               )}
                             </div>
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                              {leader.groups.map((grp, idx) => (
-                                <button
-                                  key={`${grp.id}-${grp.role}`}
-                                  type="button"
-                                  onClick={() => onInspectGroup(grp.name)}
-                                  className="text-[11px] font-medium text-[#1D1B3A] dark:text-[#F2F2FA] hover:text-[#6D5CF2] dark:hover:text-[#9D90FF] hover:underline cursor-pointer"
-                                  title={`Inspect ${grp.name} members in Directory`}
-                                >
-                                  {grp.name}
-                                  <span className="text-[#666A86] dark:text-[#A9ACC8]">
-                                    {' '}({grp.role === 'Co-Lead' ? 'Co' : getGroupCategoryMeta(grp.category, customGroupCategories).label})
-                                  </span>
-                                  {idx < leader.groups.length - 1 ? ',' : ''}
-                                </button>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                            {leader.totalMembersSupervised}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                            {leader.presentCount}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <div className="flex items-center gap-2">
-                              <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
-                                <div
-                                  className="h-full rounded-full bg-[#4FBF98]"
-                                  style={{ width: `${leader.turnoutPct}%` }}
-                                />
-                              </div>
-                              <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
+                          </div>
+                          {primaryGroup && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenSettings({ mode: 'edit', groupId: primaryGroup.id })
+                              }
+                              className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
+                              <span>Edit Group</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                          {leader.groups.map((grp, idx) => (
+                            <button
+                              key={`${grp.id}-${grp.role}`}
+                              type="button"
+                              onClick={() => onInspectGroup(grp.name)}
+                              className="text-[11px] font-medium text-[#1D1B3A] dark:text-[#F2F2FA] hover:text-[#6D5CF2] dark:hover:text-[#9D90FF] hover:underline cursor-pointer text-left"
+                            >
+                              {grp.name}
+                              <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                                {' '}({grp.role === 'Co-Lead' ? 'Co' : getGroupCategoryMeta(grp.category, customGroupCategories).label})
+                              </span>
+                              {idx < leader.groups.length - 1 ? ',' : ''}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center gap-3 text-[11px] pt-1">
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between mb-1">
+                              <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                                <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                                  {leader.presentCount}
+                                </strong>
+                                /{leader.totalMembersSupervised} supervised
+                              </span>
+                              <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                                 {leader.turnoutPct}%
                               </span>
                             </div>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono">
-                            <span
-                              className={
-                                leader.atRiskCount > 0
-                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
-                                  : 'text-[#666A86] dark:text-[#A9ACC8]'
-                              }
-                            >
-                              {leader.atRiskCount}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono">
-                            <span
-                              className={
-                                leader.openFollowupCount > 0
-                                  ? 'font-semibold text-amber-600 dark:text-amber-400'
-                                  : 'text-[#666A86] dark:text-[#A9ACC8]'
-                              }
-                            >
-                              {leader.openFollowupCount}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
-                            {primaryGroup && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  onOpenSettings({ mode: 'edit', groupId: primaryGroup.id })
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
+                            <div className="h-1.5 w-full rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                              <div
+                                className="h-full rounded-full bg-[#4FBF98]"
+                                style={{ width: `${leader.turnoutPct}%` }}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 flex items-center gap-2.5 pl-2 border-l border-[#E9EBF5] dark:border-[#2D2D55] text-right">
+                            <div>
+                              <span className="block text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                                Risk
+                              </span>
+                              <span
+                                className={`font-mono font-bold ${
+                                  leader.atRiskCount > 0
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-[#666A86] dark:text-[#A9ACC8]'
+                                }`}
                               >
-                                <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
-                                <span>Edit Group</span>
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                                {leader.atRiskCount}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="block text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                                Care
+                              </span>
+                              <span
+                                className={`font-mono font-bold ${
+                                  leader.openFollowupCount > 0
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-[#666A86] dark:text-[#A9ACC8]'
+                                }`}
+                              >
+                                {leader.openFollowupCount}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Tablet & Desktop Table for Leadership Accountability */}
+                <div className="hidden md:block overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
+                      <tr>
+                        <th className="py-2.5 px-3.5 font-semibold">Leader</th>
+                        <th className="py-2.5 px-3 font-semibold">Supervised Ministries &amp; Cells</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Headcount</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Present</th>
+                        <th className="py-2.5 px-3 font-semibold min-w-[115px]">Turnout</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">At-Risk</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Open Care</th>
+                        <th className="py-2.5 px-3.5 font-semibold text-right">Manage</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
+                      {filteredLeaders.map((leader) => {
+                        const primaryGroup = leader.groups[0];
+                        return (
+                          <tr
+                            key={leader.id}
+                            className="hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03] transition-colors"
+                          >
+                            <td className="py-2.5 px-3.5">
+                              <div className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                                {leader.leaderName}
+                              </div>
+                              <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] flex items-center gap-2 mt-0.5">
+                                <span>
+                                  {leader.leadCount > 0 ? `${leader.leadCount} Lead` : ''}
+                                  {leader.leadCount > 0 && leader.coLeadCount > 0 ? ' · ' : ''}
+                                  {leader.coLeadCount > 0 ? `${leader.coLeadCount} Co-Lead` : ''}
+                                </span>
+                                {leader.phone && (
+                                  <a
+                                    href={`tel:${leader.phone.replace(/\s+/g, '')}`}
+                                    className="inline-flex items-center gap-1 font-mono text-[#6D5CF2] dark:text-[#9D90FF] hover:underline"
+                                  >
+                                    <Phone className="w-2.5 h-2.5" />
+                                    <span>{leader.phone}</span>
+                                  </a>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                                {leader.groups.map((grp, idx) => (
+                                  <button
+                                    key={`${grp.id}-${grp.role}`}
+                                    type="button"
+                                    onClick={() => onInspectGroup(grp.name)}
+                                    className="text-[11px] font-medium text-[#1D1B3A] dark:text-[#F2F2FA] hover:text-[#6D5CF2] dark:hover:text-[#9D90FF] hover:underline cursor-pointer"
+                                    title={`Inspect ${grp.name} members in Directory`}
+                                  >
+                                    {grp.name}
+                                    <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                                      {' '}({grp.role === 'Co-Lead' ? 'Co' : getGroupCategoryMeta(grp.category, customGroupCategories).label})
+                                    </span>
+                                    {idx < leader.groups.length - 1 ? ',' : ''}
+                                  </button>
+                                ))}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                              {leader.totalMembersSupervised}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                              {leader.presentCount}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-2">
+                                <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-[#4FBF98]"
+                                    style={{ width: `${leader.turnoutPct}%` }}
+                                  />
+                                </div>
+                                <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
+                                  {leader.turnoutPct}%
+                                </span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              <span
+                                className={
+                                  leader.atRiskCount > 0
+                                    ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                    : 'text-[#666A86] dark:text-[#A9ACC8]'
+                                }
+                              >
+                                {leader.atRiskCount}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono">
+                              <span
+                                className={
+                                  leader.openFollowupCount > 0
+                                    ? 'font-semibold text-amber-600 dark:text-amber-400'
+                                    : 'text-[#666A86] dark:text-[#A9ACC8]'
+                                }
+                              >
+                                {leader.openFollowupCount}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                              {primaryGroup && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onOpenSettings({ mode: 'edit', groupId: primaryGroup.id })
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
+                                >
+                                  <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
+                                  <span>Edit Group</span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             )
           ) : filteredGroups.length === 0 ? (
@@ -951,21 +1183,21 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <button
                 type="button"
                 onClick={() => onOpenSettings({ mode: 'create', prefillCategory: 'ministry' })}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Configure Ministries</span>
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 sm:gap-6 items-start min-w-0">
               {/* Recharts Ministry / Fellowship / Cell Turnout Comparison */}
-              <div className="xl:col-span-5 bg-[#F8F9FD] dark:bg-[#14142E] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
-                <div className="flex items-center justify-between mb-3">
+              <div className="xl:col-span-5 min-w-0 w-full bg-[#F8F9FD] dark:bg-[#14142E] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5 sm:p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <span className="text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
                     Group Attendance — Present vs Unarrived
                   </span>
-                  <div className="flex items-center gap-3 text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                  <div className="flex items-center gap-3 text-[11px] text-[#666A86] dark:text-[#A9ACC8] shrink-0">
                     <span className="inline-flex items-center gap-1">
                       <span className="w-2 h-2 rounded-xs bg-[#6D5CF2]" />
                       Present
@@ -976,12 +1208,12 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                     </span>
                   </div>
                 </div>
-                <div className="h-[260px] w-full">
+                <div className="h-[225px] sm:h-[260px] w-full min-w-0">
                   <ResponsiveContainer width="100%" height="100%">
                     <BarChart
                       data={topGroupsChartData}
                       layout="vertical"
-                      margin={{ top: 4, right: 16, left: 4, bottom: 4 }}
+                      margin={{ top: 4, right: 12, left: 0, bottom: 4 }}
                     >
                       <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke={gridStrokeColor} />
                       <XAxis
@@ -994,7 +1226,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       <YAxis
                         type="category"
                         dataKey="name"
-                        width={118}
+                        width={102}
                         tick={{ fontSize: 11, fill: axisTickColor }}
                         axisLine={false}
                         tickLine={false}
@@ -1034,37 +1266,26 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 </div>
               </div>
 
-              {/* Ministries & Groups Matrix Table */}
-              <div className="xl:col-span-7 overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
-                    <tr>
-                      <th className="py-2.5 px-3.5 font-semibold">Ministry / Group</th>
-                      <th className="py-2.5 px-3 font-semibold">Leadership</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Members</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">Present</th>
-                      <th className="py-2.5 px-3 font-semibold min-w-[110px]">Turnout</th>
-                      <th className="py-2.5 px-3 font-semibold text-right">At-Risk</th>
-                      <th className="py-2.5 px-3.5 font-semibold text-right">Structure</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                    {filteredGroups.map((group) => (
-                      <tr
-                        key={group.id}
-                        onClick={() => onInspectGroup(group.name)}
-                        className="hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03] transition-colors cursor-pointer group"
-                        title={`View members in ${group.name}`}
-                      >
-                        <td className="py-2.5 px-3.5">
-                          <div className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] inline-flex items-center gap-1 group-hover:text-[#6D5CF2] dark:group-hover:text-[#9D90FF]">
-                            <span className="truncate max-w-[165px]">{group.name}</span>
-                            <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+              {/* Ministries & Groups: Mobile Cards (<768px) + Desktop Table (768px+) */}
+              <div className="xl:col-span-7 min-w-0 w-full">
+                {/* Mobile Cards */}
+                <div className="md:hidden divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] tabular-nums">
+                  {filteredGroups.map((group) => (
+                    <div key={group.id} className="p-3.5 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onInspectGroup(group.name)}
+                          className="min-w-0 flex-1 text-left group cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1 font-bold text-xs text-[#1D1B3A] dark:text-[#F2F2FA] group-hover:text-[#6D5CF2] dark:group-hover:text-[#9D90FF]">
+                            <span className="truncate">{group.name}</span>
+                            <ArrowUpRight className="w-3.5 h-3.5 shrink-0 text-[#666A86]" />
                           </div>
-                          <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate max-w-[200px]">
+                          <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate">
                             {getGroupCategoryMeta(group.category, customGroupCategories).label}
                             {' · '}
-                            <span className={group.active ? 'text-emerald-600 dark:text-emerald-400' : ''}>
+                            <span className={group.active ? 'text-emerald-600 dark:text-emerald-400 font-medium' : ''}>
                               {group.active ? 'Active' : 'Paused'}
                             </span>
                             {(group.meetingDay || group.meetingTime) && (
@@ -1074,51 +1295,78 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                               </span>
                             )}
                           </div>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {group.isConfiguredInDb ? (
-                            <div className="min-w-0">
-                              <span className="font-medium text-[#1D1B3A] dark:text-[#F2F2FA] truncate block max-w-[140px]">
-                                {group.leaderName}
+                          <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate">
+                            {group.isConfiguredInDb ? (
+                              <span>
+                                Lead: {group.leaderName}
+                                {group.assistantLeader ? ` · Co: ${group.assistantLeader}` : ''}
                               </span>
-                              {group.assistantLeader && (
-                                <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate block max-w-[140px]">
-                                  Co: {group.assistantLeader}
-                                </span>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
-                              Unconfigured
+                            ) : (
+                              <span className="text-amber-600 dark:text-amber-400 font-medium">
+                                Unconfigured leadership
+                              </span>
+                            )}
+                          </div>
+                        </button>
+
+                        {group.isConfiguredInDb ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenSettings({ mode: 'edit', groupId: group.id })}
+                            className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
+                            <span>Edit</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenSettings({
+                                mode: 'create',
+                                prefillName: group.name,
+                                prefillCategory: group.category,
+                              })
+                            }
+                            className="inline-flex items-center gap-1 min-h-[32px] px-2.5 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <Plus className="w-3 h-3" />
+                            <span>Assign Lead</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3 text-[11px]">
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                              <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                                {group.presentCount}
+                              </strong>
+                              /{group.totalMembers} present
                             </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                          {group.totalMembers}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
-                          {group.presentCount}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
-                              <div
-                                className="h-full rounded-full bg-[#6D5CF2]"
-                                style={{ width: `${group.turnoutPct}%` }}
-                              />
-                            </div>
-                            <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
+                            <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                               {group.turnoutPct}%
                             </span>
                           </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono">
+                          <div className="h-1.5 w-full rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#6D5CF2]"
+                              style={{ width: `${group.turnoutPct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right pl-2 border-l border-[#E9EBF5] dark:border-[#2D2D55]">
+                          <span className="block text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                            At-Risk
+                          </span>
                           <span
-                            className={
+                            className={`font-mono font-bold ${
                               group.atRiskCount > 0
-                                ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                ? 'text-rose-600 dark:text-rose-400'
                                 : 'text-[#666A86] dark:text-[#A9ACC8]'
-                            }
+                            }`}
                           >
                             {group.atRiskCount}
                           </span>
@@ -1127,41 +1375,141 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                               {group.openFollowupCount} care
                             </span>
                           )}
-                        </td>
-                        <td
-                          className="py-2.5 px-3.5 text-right whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {group.isConfiguredInDb ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenSettings({ mode: 'edit', groupId: group.id })}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
-                            >
-                              <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
-                              <span>Edit</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onOpenSettings({
-                                  mode: 'create',
-                                  prefillName: group.name,
-                                  prefillCategory: group.category,
-                                })
-                              }
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
-                            >
-                              <Plus className="w-3 h-3" />
-                              <span>Assign Lead</span>
-                            </button>
-                          )}
-                        </td>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Tablet & Desktop Matrix Table */}
+                <div className="hidden md:block overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
+                      <tr>
+                        <th className="py-2.5 px-3.5 font-semibold">Ministry / Group</th>
+                        <th className="py-2.5 px-3 font-semibold">Leadership</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Members</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">Present</th>
+                        <th className="py-2.5 px-3 font-semibold min-w-[110px]">Turnout</th>
+                        <th className="py-2.5 px-3 font-semibold text-right">At-Risk</th>
+                        <th className="py-2.5 px-3.5 font-semibold text-right">Structure</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
+                      {filteredGroups.map((group) => (
+                        <tr
+                          key={group.id}
+                          onClick={() => onInspectGroup(group.name)}
+                          className="hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03] transition-colors cursor-pointer group"
+                          title={`View members in ${group.name}`}
+                        >
+                          <td className="py-2.5 px-3.5">
+                            <div className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] inline-flex items-center gap-1 group-hover:text-[#6D5CF2] dark:group-hover:text-[#9D90FF]">
+                              <span className="truncate max-w-[165px]">{group.name}</span>
+                              <ArrowUpRight className="w-3 h-3 opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                            </div>
+                            <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate max-w-[200px]">
+                              {getGroupCategoryMeta(group.category, customGroupCategories).label}
+                              {' · '}
+                              <span className={group.active ? 'text-emerald-600 dark:text-emerald-400' : ''}>
+                                {group.active ? 'Active' : 'Paused'}
+                              </span>
+                              {(group.meetingDay || group.meetingTime) && (
+                                <span>
+                                  {' · '}
+                                  {[group.meetingDay, group.meetingTime].filter(Boolean).join(' ')}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {group.isConfiguredInDb ? (
+                              <div className="min-w-0">
+                                <span className="font-medium text-[#1D1B3A] dark:text-[#F2F2FA] truncate block max-w-[140px]">
+                                  {group.leaderName}
+                                </span>
+                                {group.assistantLeader && (
+                                  <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate block max-w-[140px]">
+                                    Co: {group.assistantLeader}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                                Unconfigured
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            {group.totalMembers}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                            {group.presentCount}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2">
+                              <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#6D5CF2]"
+                                  style={{ width: `${group.turnoutPct}%` }}
+                                />
+                              </div>
+                              <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
+                                {group.turnoutPct}%
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono">
+                            <span
+                              className={
+                                group.atRiskCount > 0
+                                  ? 'font-semibold text-rose-600 dark:text-rose-400'
+                                  : 'text-[#666A86] dark:text-[#A9ACC8]'
+                              }
+                            >
+                              {group.atRiskCount}
+                            </span>
+                            {group.openFollowupCount > 0 && (
+                              <span className="block text-[10px] text-amber-600 dark:text-amber-400">
+                                {group.openFollowupCount} care
+                              </span>
+                            )}
+                          </td>
+                          <td
+                            className="py-2.5 px-3.5 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {group.isConfiguredInDb ? (
+                              <button
+                                type="button"
+                                onClick={() => onOpenSettings({ mode: 'edit', groupId: group.id })}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <Edit3 className="w-3 h-3 text-[#6D5CF2]" />
+                                <span>Edit</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenSettings({
+                                    mode: 'create',
+                                    prefillName: group.name,
+                                    prefillCategory: group.category,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:opacity-90 cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                <Plus className="w-3 h-3" />
+                                <span>Assign Lead</span>
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
@@ -1171,30 +1519,30 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
       {/* SECTION 3: DEMOGRAPHICS, CHECK-IN TELEMETRY & RECORD HEALTH */}
       {(activeLens === 'all' || activeLens === 'demographics') && (
         <div
-          className={`space-y-4 ${
-            activeLens === 'all' ? 'pt-6 border-t border-[#E9EBF5] dark:border-[#2D2D55]' : ''
+          className={`space-y-4 min-w-0 ${
+            activeLens === 'all' ? 'pt-5 sm:pt-6 border-t border-[#E9EBF5] dark:border-[#2D2D55]' : ''
           }`}
         >
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#6D5CF2] shrink-0" />
-            <div>
+          <div className="flex items-start sm:items-center gap-2 min-w-0">
+            <Users className="w-4 h-4 text-[#6D5CF2] shrink-0 mt-0.5 sm:mt-0" />
+            <div className="min-w-0">
               <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                 Demographics, Check-In Channels &amp; Directory Completeness
               </h3>
-              <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+              <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] leading-relaxed">
                 Congregation makeup, active service arrival channels, and data quality coverage across Supabase records.
               </p>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E]">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-px bg-[#E9EBF5] dark:bg-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
             {/* Column 1: Active Service Check-in Channels */}
-            <div className="p-4 sm:p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+            <div className="bg-[#F8F9FD] dark:bg-[#14142E] p-4 sm:p-5 space-y-3 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
                   Arrival Channels ({analytics.activeService.name})
                 </span>
-                <span className="font-mono text-xs text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
+                <span className="font-mono text-xs text-[#666A86] dark:text-[#A9ACC8] tabular-nums shrink-0">
                   {analytics.activeService.attendanceCount} check-ins
                 </span>
               </div>
@@ -1204,16 +1552,16 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                   No check-ins recorded yet for this service. Auto proximity, QR scans, and usher check-ins will appear here.
                 </p>
               ) : (
-                <div className="flex items-center gap-4">
-                  <div className="w-28 h-28 shrink-0">
+                <div className="flex flex-col min-[420px]:flex-row lg:flex-col xl:flex-row items-center gap-3.5 sm:gap-4 min-w-0">
+                  <div className="w-24 h-24 sm:w-28 sm:h-28 shrink-0">
                     <ResponsiveContainer width="100%" height="100%">
                       <RechartsPieChart>
                         <Pie
                           data={analytics.activeService.channels}
                           dataKey="count"
                           nameKey="label"
-                          innerRadius={28}
-                          outerRadius={48}
+                          innerRadius={26}
+                          outerRadius={44}
                           paddingAngle={2}
                           stroke="none"
                         >
@@ -1238,10 +1586,10 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                     </ResponsiveContainer>
                   </div>
 
-                  <div className="flex-1 space-y-2 min-w-0 tabular-nums">
+                  <div className="w-full flex-1 space-y-2 min-w-0 tabular-nums">
                     {analytics.activeService.channels.map((ch) => (
-                      <div key={ch.method} className="flex items-center justify-between gap-2 text-xs">
-                        <span className="inline-flex items-center gap-1.5 text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                      <div key={ch.method} className="flex items-center justify-between gap-2 text-xs min-w-0">
+                        <span className="inline-flex items-center gap-1.5 text-[#1D1B3A] dark:text-[#F2F2FA] truncate min-w-0">
                           <span
                             className="w-2 h-2 rounded-full shrink-0"
                             style={{ backgroundColor: ch.color }}
@@ -1259,8 +1607,8 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
             </div>
 
             {/* Column 2: Congregation Demographics & Giving */}
-            <div className="p-4 sm:p-5 space-y-4 tabular-nums">
-              <div className="flex items-center justify-between">
+            <div className="bg-[#F8F9FD] dark:bg-[#14142E] p-4 sm:p-5 space-y-4 tabular-nums min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
                 <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                   Membership Composition
                 </span>
@@ -1269,7 +1617,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+              <div className="grid grid-cols-2 min-[460px]:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3 gap-2 text-xs">
                 {[
                   {
                     status: 'member' as const,
@@ -1313,7 +1661,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       type="button"
                       onClick={() => onInspectStatus(tile.status)}
                       title={`View ${tile.label} in Member Directory`}
-                      className={`bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55] ${tile.hoverClass} text-left transition-colors cursor-pointer`}
+                      className={`bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55] ${tile.hoverClass} text-left transition-colors cursor-pointer min-w-0`}
                     >
                       <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] block truncate">
                         {tile.label}
@@ -1325,7 +1673,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                   ) : (
                     <div
                       key={tile.status}
-                      className="bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55]"
+                      className="bg-white dark:bg-[#1D1D3D] rounded-xl p-2.5 border border-[#E9EBF5] dark:border-[#2D2D55] min-w-0"
                     >
                       <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] block truncate">
                         {tile.label}
@@ -1343,10 +1691,10 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 </p>
               )}
 
-              <div className="space-y-2 text-xs">
-                <div className="flex items-center justify-between text-[#666A86] dark:text-[#A9ACC8]">
-                  <span>Gender Split</span>
-                  <span className="text-[#1D1B3A] dark:text-[#F2F2FA] font-medium">
+              <div className="space-y-2 text-xs min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[#666A86] dark:text-[#A9ACC8]">
+                  <span className="shrink-0">Gender Split</span>
+                  <span className="text-[#1D1B3A] dark:text-[#F2F2FA] font-medium text-right break-words">
                     {analytics.membership.genderBreakdown.length > 0
                       ? analytics.membership.genderBreakdown
                           .map((g) => `${g.label} ${g.pct}% (${g.count})`)
@@ -1354,9 +1702,9 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       : 'No records'}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-[#666A86] dark:text-[#A9ACC8]">
-                  <span>Marital Status</span>
-                  <span className="text-[#1D1B3A] dark:text-[#F2F2FA] font-medium truncate max-w-[230px]">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[#666A86] dark:text-[#A9ACC8]">
+                  <span className="shrink-0">Marital Status</span>
+                  <span className="text-[#1D1B3A] dark:text-[#F2F2FA] font-medium truncate max-w-full sm:max-w-[230px]">
                     {analytics.membership.maritalBreakdown.length > 0
                       ? analytics.membership.maritalBreakdown
                           .slice(0, 2)
@@ -1366,8 +1714,8 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                   </span>
                 </div>
                 {analytics.giving.donationsCount > 0 && (
-                  <div className="flex items-center justify-between text-[#666A86] dark:text-[#A9ACC8]">
-                    <span>Recorded Giving</span>
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[#666A86] dark:text-[#A9ACC8]">
+                    <span className="shrink-0">Recorded Giving</span>
                     <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
                       GHS {analytics.giving.totalPaidGhs.toLocaleString()} ({analytics.giving.donationsCount})
                     </span>
@@ -1377,12 +1725,12 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
             </div>
 
             {/* Column 3: Data Completeness & Auto Check-In Coverage */}
-            <div className="p-4 sm:p-5 space-y-2.5 tabular-nums">
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+            <div className="bg-[#F8F9FD] dark:bg-[#14142E] p-4 sm:p-5 space-y-2.5 tabular-nums min-w-0">
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
                   Directory Health &amp; Coverage
                 </span>
-                <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] shrink-0">
                   % of {analytics.membership.totalMembers}
                 </span>
               </div>
@@ -1419,10 +1767,10 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                   color: '#F59E0B',
                 },
               ].map((metric) => (
-                <div key={metric.label} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="text-[#666A86] dark:text-[#A9ACC8]">{metric.label}</span>
-                    <span className="font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                <div key={metric.label} className="space-y-1 min-w-0">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="text-[#666A86] dark:text-[#A9ACC8] truncate">{metric.label}</span>
+                    <span className="font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] shrink-0">
                       {metric.pct}% ({metric.count})
                     </span>
                   </div>
@@ -1439,9 +1787,9 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
 
           {/* Automatic Demographic Ministries (Women's, Men's & Youth < 35) */}
           {analytics.demographicMinistries && analytics.demographicMinistries.length > 0 && (
-            <div className="rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] p-4 sm:p-5 space-y-3">
+            <div className="rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] p-3.5 sm:p-5 space-y-3 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <h4 className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                     Automatic Demographic Ministries (Gender &amp; Age &lt; 35)
                   </h4>
@@ -1452,13 +1800,13 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 <button
                   type="button"
                   onClick={() => onOpenSettings()}
-                  className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                  className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer whitespace-nowrap shrink-0"
                 >
                   Assign Leaders →
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 tabular-nums">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 tabular-nums">
                 {analytics.demographicMinistries.map((dm) => {
                   const accentClass =
                     dm.kind === 'women'
@@ -1478,7 +1826,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       type="button"
                       disabled={dm.totalMembers === 0}
                       onClick={() => onInspectDepartment(dm.groupName)}
-                      className={`p-3 rounded-xl border bg-white dark:bg-[#1D1D3D] text-left transition-colors ${accentClass} ${
+                      className={`p-3 rounded-xl border bg-white dark:bg-[#1D1D3D] text-left transition-colors min-w-0 ${accentClass} ${
                         dm.totalMembers > 0
                           ? 'hover:border-[#6D5CF2] cursor-pointer'
                           : 'opacity-70 cursor-default'
@@ -1492,7 +1840,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                           {dm.ruleLabel}
                         </span>
                       </div>
-                      <div className="mt-2 flex items-baseline justify-between gap-2">
+                      <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
                         <span className="font-mono text-lg font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA]">
                           {dm.totalMembers}
                           <span className="ml-1 text-[11px] font-normal text-[#666A86] dark:text-[#A9ACC8]">
@@ -1515,9 +1863,9 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
 
           {/* Automatic Birth Month Fellowship Groups Breakdown */}
           {analytics.birthMonthGroups && analytics.birthMonthGroups.length > 0 && (
-            <div className="rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] p-4 sm:p-5 space-y-3">
+            <div className="rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] p-3.5 sm:p-5 space-y-3 min-w-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <h4 className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                     Automatic Birth Month Groups
                   </h4>
@@ -1530,7 +1878,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2 tabular-nums">
+              <div className="grid grid-cols-2 min-[420px]:grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2 tabular-nums">
                 {analytics.birthMonthGroups.map((bg) => {
                   const isCurrentMonth = bg.monthIndex === new Date().getMonth();
                   return (
@@ -1539,7 +1887,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       type="button"
                       disabled={bg.totalMembers === 0 || !onInspectBirthMonthGroup}
                       onClick={() => onInspectBirthMonthGroup?.(bg.groupName)}
-                      className={`p-2.5 rounded-xl border text-left transition-colors ${
+                      className={`min-h-[54px] p-2.5 rounded-xl border text-left transition-colors min-w-0 ${
                         isCurrentMonth
                           ? 'bg-[#EFEDFF] dark:bg-[#23204E] border-[#6D5CF2]/50'
                           : 'bg-white dark:bg-[#1D1D3D] border-[#E9EBF5] dark:border-[#2D2D55]'
@@ -1553,7 +1901,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                         <span className="text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
                           {bg.monthName}
                         </span>
-                        <span className="text-xs font-extrabold text-[#6D5CF2] dark:text-[#9D90FF]">
+                        <span className="text-xs font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] shrink-0">
                           {bg.totalMembers}
                         </span>
                       </div>
@@ -1572,29 +1920,29 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
       {/* SECTION 4: MULTI-SERVICE & EVENT COMPARISON */}
       {(activeLens === 'all' || activeLens === 'services') && (
         <div
-          className={`space-y-4 ${
-            activeLens === 'all' ? 'pt-6 border-t border-[#E9EBF5] dark:border-[#2D2D55]' : ''
+          className={`space-y-4 min-w-0 ${
+            activeLens === 'all' ? 'pt-5 sm:pt-6 border-t border-[#E9EBF5] dark:border-[#2D2D55]' : ''
           }`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Calendar className="w-4 h-4 text-[#6D5CF2] shrink-0" />
-              <div>
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0">
+            <div className="flex items-start sm:items-center gap-2 min-w-0">
+              <Calendar className="w-4 h-4 text-[#6D5CF2] shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0">
                 <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                   Scheduled Services &amp; Events Comparison
                 </h3>
-                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] leading-relaxed">
                   Click any service or event below to set it as the active focus across the entire dashboard.
                 </p>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 max-w-full">
               {onOpenServiceHistory && (
                 <button
                   type="button"
                   onClick={onOpenServiceHistory}
-                  className="px-3 py-1.5 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] text-xs font-semibold hover:border-[#6D5CF2]/50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  className="min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] text-xs font-semibold hover:border-[#6D5CF2]/50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <History className="w-3.5 h-3.5 text-[#6D5CF2]" />
                   <span>Full Service History</span>
@@ -1603,7 +1951,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <button
                 type="button"
                 onClick={onAddService}
-                className="px-3 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-xs font-semibold hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[36px] sm:min-h-[32px] px-3 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-xs font-semibold hover:opacity-90 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>Schedule Service / Event</span>
@@ -1618,175 +1966,344 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
-                  <tr>
-                    <th className="py-2.5 px-3.5 font-semibold">Service / Event</th>
-                    <th className="py-2.5 px-3 font-semibold">Window &amp; Allowance</th>
-                    <th className="py-2.5 px-3 font-semibold">Status</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Checked In</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">Expected</th>
-                    <th className="py-2.5 px-3 font-semibold min-w-[110px]">Target Fill</th>
-                    <th className="py-2.5 px-3 font-semibold text-right">On-Time</th>
-                    <th className="py-2.5 px-3.5 font-semibold text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                  {filteredServices.map((svc) => {
-                    const binaryKey = svc.binaryStatus === 'live' ? 'live' : 'closed';
-                    const statusInfo = BINARY_STATUS_LABELS[binaryKey];
-                    const isConfirmingDelete = confirmDeleteSvcId === svc.id;
-                    return (
-                      <tr
-                        key={svc.id}
-                        onClick={() => onSelectService(svc.id)}
-                        className={`transition-colors cursor-pointer ${
-                          svc.isActive
-                            ? 'bg-[#EFEDFF]/60 dark:bg-[#2A2A55]/50'
-                            : 'hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03]'
-                        }`}
-                      >
-                        <td className="py-2.5 px-3.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                          <span>{svc.name}</span>
-                          {svc.isActive && (
-                            <span className="ml-2 text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF]">
-                              · Active
+            <div className="min-w-0 w-full">
+              {/* Mobile & Tablet Cards (<1024px) */}
+              <div className="lg:hidden grid grid-cols-1 md:grid-cols-2 gap-3 tabular-nums">
+                {filteredServices.map((svc) => {
+                  const binaryKey = svc.binaryStatus === 'live' ? 'live' : 'closed';
+                  const statusInfo = BINARY_STATUS_LABELS[binaryKey];
+                  const isConfirmingDelete = confirmDeleteSvcId === svc.id;
+                  return (
+                    <div
+                      key={svc.id}
+                      onClick={() => onSelectService(svc.id)}
+                      className={`p-3.5 rounded-2xl border transition-colors cursor-pointer space-y-3 min-w-0 ${
+                        svc.isActive
+                          ? 'bg-[#EFEDFF]/55 dark:bg-[#2A2A55]/45 border-[#6D5CF2]/50'
+                          : 'bg-[#F8F9FD] dark:bg-[#14142E] border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2]/40'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="font-bold text-xs text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                              {svc.name}
                             </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 text-[#666A86] dark:text-[#A9ACC8] whitespace-nowrap">
-                          {svc.date ? `${svc.date} · ` : ''}
-                          {svc.startsAt}–{svc.endsAt}{' '}
-                          <span className="font-mono text-[11px]">(+{svc.dwellMinutes}m)</span>
-                        </td>
-                        <td className={`py-2.5 px-3 font-semibold whitespace-nowrap ${statusInfo.colorClass}`}>
-                          <span className="inline-flex items-center gap-1.5">
-                            <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.dotClass}`} />
-                            <span>{statusInfo.label}</span>
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                          {svc.checkedInCount}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-[#666A86] dark:text-[#A9ACC8]">
-                          {svc.expectedAttendance}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="flex items-center gap-2">
-                            <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
-                              <div
-                                className="h-full rounded-full bg-[#4FBF98]"
-                                style={{ width: `${svc.fillRatePct}%` }}
-                              />
-                            </div>
-                            <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
-                              {svc.fillRatePct}%
+                            {svc.isActive && (
+                              <span className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] shrink-0">
+                                · Active
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate">
+                            {svc.date ? `${svc.date} · ` : ''}
+                            {svc.startsAt}–{svc.endsAt}{' '}
+                            <span className="font-mono">(+{svc.dwellMinutes}m)</span>
+                          </p>
+                        </div>
+
+                        <span className={`inline-flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap shrink-0 ${statusInfo.colorClass}`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.dotClass}`} />
+                          <span>{statusInfo.label}</span>
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-3 text-[11px]">
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                              <strong className="font-mono text-[#1D1B3A] dark:text-[#F2F2FA]">
+                                {svc.checkedInCount}
+                              </strong>
+                              /{svc.expectedAttendance} expected
+                            </span>
+                            <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                              {svc.fillRatePct}% fill
                             </span>
                           </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-[#666A86] dark:text-[#A9ACC8]">
-                          {svc.onTimePct}%
-                        </td>
-                        <td
-                          className="py-2.5 px-3.5 text-right whitespace-nowrap"
-                          onClick={(e) => e.stopPropagation()}
+                          <div className="h-1.5 w-full rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#4FBF98]"
+                              style={{ width: `${svc.fillRatePct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right pl-2.5 border-l border-[#E9EBF5] dark:border-[#2D2D55]">
+                          <span className="block text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                            On-Time
+                          </span>
+                          <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            {svc.onTimePct}%
+                          </span>
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#E9EBF5] dark:border-[#2D2D55]"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenServiceRegister
+                              ? onOpenServiceRegister(svc.id)
+                              : onSelectService(svc.id)
+                          }
+                          aria-label={`Open register for ${svc.name}`}
+                          className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          <div className="inline-flex items-center justify-end gap-1">
+                          <ClipboardList className="w-3 h-3 text-[#6D5CF2]" />
+                          <span>Register</span>
+                        </button>
+
+                        {onOpenServiceQr && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenServiceQr(svc.id)}
+                            aria-label={`Show check-in QR for ${svc.name}`}
+                            className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <QrCode className="w-3 h-3 text-[#6D5CF2]" />
+                            <span>QR</span>
+                          </button>
+                        )}
+
+                        {onToggleServiceStatus && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onToggleServiceStatus(
+                                svc.id,
+                                binaryKey === 'live' ? 'closed' : 'live'
+                              )
+                            }
+                            aria-label={
+                              binaryKey === 'live' ? `Close ${svc.name}` : `Reopen ${svc.name}`
+                            }
+                            className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                              binaryKey === 'live'
+                                ? 'border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                                : 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                            }`}
+                          >
+                            <Power className="w-3 h-3" />
+                            <span>{binaryKey === 'live' ? 'Close' : 'Reopen'}</span>
+                          </button>
+                        )}
+
+                        {onEditService && (
+                          <button
+                            type="button"
+                            onClick={() => onEditService(svc.id)}
+                            title="Edit time window and allowance"
+                            aria-label={`Edit ${svc.name}`}
+                            className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#666A86] dark:text-[#A9ACC8] hover:text-[#6D5CF2] cursor-pointer shrink-0"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        {onDeleteService &&
+                          (isConfirmingDelete ? (
                             <button
                               type="button"
-                              onClick={() =>
-                                onOpenServiceRegister
-                                  ? onOpenServiceRegister(svc.id)
-                                  : onSelectService(svc.id)
-                              }
-                              title="Open Service Register"
-                              aria-label={`Open register for ${svc.name}`}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 text-[11px] font-semibold cursor-pointer"
+                              onClick={() => {
+                                setConfirmDeleteSvcId(null);
+                                onDeleteService(svc.id);
+                              }}
+                              className="min-h-[34px] px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
                             >
-                              <ClipboardList className="w-3 h-3 text-[#6D5CF2]" />
-                              <span>Register</span>
+                              Confirm
                             </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteSvcId(svc.id)}
+                              title="Delete service"
+                              aria-label={`Delete ${svc.name}`}
+                              className="min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#666A86] dark:text-[#A9ACC8] hover:text-rose-600 cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
 
-                            {onOpenServiceQr && (
-                              <button
-                                type="button"
-                                onClick={() => onOpenServiceQr(svc.id)}
-                                title="Open Service Check-In QR Code"
-                                aria-label={`Show check-in QR for ${svc.name}`}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 text-[11px] font-semibold cursor-pointer"
-                              >
-                                <QrCode className="w-3 h-3 text-[#6D5CF2]" />
-                                <span>QR</span>
-                              </button>
+              {/* Desktop Matrix Table (1024px+) */}
+              <div className="hidden lg:block overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
+                    <tr>
+                      <th className="py-2.5 px-3.5 font-semibold">Service / Event</th>
+                      <th className="py-2.5 px-3 font-semibold">Window &amp; Allowance</th>
+                      <th className="py-2.5 px-3 font-semibold">Status</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Checked In</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">Expected</th>
+                      <th className="py-2.5 px-3 font-semibold min-w-[110px]">Target Fill</th>
+                      <th className="py-2.5 px-3 font-semibold text-right">On-Time</th>
+                      <th className="py-2.5 px-3.5 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
+                    {filteredServices.map((svc) => {
+                      const binaryKey = svc.binaryStatus === 'live' ? 'live' : 'closed';
+                      const statusInfo = BINARY_STATUS_LABELS[binaryKey];
+                      const isConfirmingDelete = confirmDeleteSvcId === svc.id;
+                      return (
+                        <tr
+                          key={svc.id}
+                          onClick={() => onSelectService(svc.id)}
+                          className={`transition-colors cursor-pointer ${
+                            svc.isActive
+                              ? 'bg-[#EFEDFF]/60 dark:bg-[#2A2A55]/50'
+                              : 'hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03]'
+                          }`}
+                        >
+                          <td className="py-2.5 px-3.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            <span>{svc.name}</span>
+                            {svc.isActive && (
+                              <span className="ml-2 text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF]">
+                                · Active
+                              </span>
                             )}
-
-                            {onToggleServiceStatus && (
+                          </td>
+                          <td className="py-2.5 px-3 text-[#666A86] dark:text-[#A9ACC8] whitespace-nowrap">
+                            {svc.date ? `${svc.date} · ` : ''}
+                            {svc.startsAt}–{svc.endsAt}{' '}
+                            <span className="font-mono text-[11px]">(+{svc.dwellMinutes}m)</span>
+                          </td>
+                          <td className={`py-2.5 px-3 font-semibold whitespace-nowrap ${statusInfo.colorClass}`}>
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className={`w-1.5 h-1.5 rounded-full ${statusInfo.dotClass}`} />
+                              <span>{statusInfo.label}</span>
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            {svc.checkedInCount}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono text-[#666A86] dark:text-[#A9ACC8]">
+                            {svc.expectedAttendance}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="flex items-center gap-2">
+                              <div className="flex-1 h-1.5 rounded-full bg-[#EFEDFF] dark:bg-[#2A2A55] overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-[#4FBF98]"
+                                  style={{ width: `${svc.fillRatePct}%` }}
+                                />
+                              </div>
+                              <span className="font-mono text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] w-8 text-right">
+                                {svc.fillRatePct}%
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono text-[#666A86] dark:text-[#A9ACC8]">
+                            {svc.onTimePct}%
+                          </td>
+                          <td
+                            className="py-2.5 px-3.5 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="inline-flex items-center justify-end gap-1">
                               <button
                                 type="button"
                                 onClick={() =>
-                                  onToggleServiceStatus(
-                                    svc.id,
-                                    binaryKey === 'live' ? 'closed' : 'live'
-                                  )
+                                  onOpenServiceRegister
+                                    ? onOpenServiceRegister(svc.id)
+                                    : onSelectService(svc.id)
                                 }
-                                title={binaryKey === 'live' ? 'Close service' : 'Reopen service'}
-                                aria-label={
-                                  binaryKey === 'live' ? `Close ${svc.name}` : `Reopen ${svc.name}`
-                                }
-                                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                                  binaryKey === 'live'
-                                    ? 'border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
-                                    : 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                                }`}
+                                title="Open Service Register"
+                                aria-label={`Open register for ${svc.name}`}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 text-[11px] font-semibold cursor-pointer"
                               >
-                                <Power className="w-3 h-3" />
-                                <span>{binaryKey === 'live' ? 'Close' : 'Reopen'}</span>
+                                <ClipboardList className="w-3 h-3 text-[#6D5CF2]" />
+                                <span>Register</span>
                               </button>
-                            )}
 
-                            {onEditService && (
-                              <button
-                                type="button"
-                                onClick={() => onEditService(svc.id)}
-                                title="Edit time window and allowance"
-                                aria-label={`Edit ${svc.name}`}
-                                className="p-1.5 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#666A86] dark:text-[#A9ACC8] hover:text-[#6D5CF2] cursor-pointer"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                              </button>
-                            )}
-
-                            {onDeleteService &&
-                              (isConfirmingDelete ? (
+                              {onOpenServiceQr && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    setConfirmDeleteSvcId(null);
-                                    onDeleteService(svc.id);
-                                  }}
-                                  className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                                  onClick={() => onOpenServiceQr(svc.id)}
+                                  title="Open Service Check-In QR Code"
+                                  aria-label={`Show check-in QR for ${svc.name}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 text-[11px] font-semibold cursor-pointer"
                                 >
-                                  Confirm
+                                  <QrCode className="w-3 h-3 text-[#6D5CF2]" />
+                                  <span>QR</span>
                                 </button>
-                              ) : (
+                              )}
+
+                              {onToggleServiceStatus && (
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteSvcId(svc.id)}
-                                  title="Delete service"
-                                  aria-label={`Delete ${svc.name}`}
-                                  className="p-1.5 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#666A86] dark:text-[#A9ACC8] hover:text-rose-600 cursor-pointer"
+                                  onClick={() =>
+                                    onToggleServiceStatus(
+                                      svc.id,
+                                      binaryKey === 'live' ? 'closed' : 'live'
+                                    )
+                                  }
+                                  title={binaryKey === 'live' ? 'Close service' : 'Reopen service'}
+                                  aria-label={
+                                    binaryKey === 'live' ? `Close ${svc.name}` : `Reopen ${svc.name}`
+                                  }
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                                    binaryKey === 'live'
+                                      ? 'border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                                      : 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                                  }`}
                                 >
-                                  <Trash2 className="w-3 h-3" />
+                                  <Power className="w-3 h-3" />
+                                  <span>{binaryKey === 'live' ? 'Close' : 'Reopen'}</span>
                                 </button>
-                              ))}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                              )}
+
+                              {onEditService && (
+                                <button
+                                  type="button"
+                                  onClick={() => onEditService(svc.id)}
+                                  title="Edit time window and allowance"
+                                  aria-label={`Edit ${svc.name}`}
+                                  className="p-1.5 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#666A86] dark:text-[#A9ACC8] hover:text-[#6D5CF2] cursor-pointer"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                </button>
+                              )}
+
+                              {onDeleteService &&
+                                (isConfirmingDelete ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setConfirmDeleteSvcId(null);
+                                      onDeleteService(svc.id);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Confirm
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteSvcId(svc.id)}
+                                    title="Delete service"
+                                    aria-label={`Delete ${svc.name}`}
+                                    className="p-1.5 rounded-lg border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#666A86] dark:text-[#A9ACC8] hover:text-rose-600 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                  </button>
+                                ))}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>

@@ -53,6 +53,7 @@ import {
   normalizeArkeselPhone,
   sendArkeselSms,
   sendResendEmail,
+  testResendConnection,
 } from './src/server/communicationsService.ts';
 import {
   initializePaystackTransaction,
@@ -1814,6 +1815,16 @@ app.post(
 const TenantGatewayKeysPatchSchema = z.object({
   arkeselApiKey: z.string().trim().max(300).optional(),
   clearArkeselApiKey: z.boolean().optional(),
+  resendApiKey: z
+    .string()
+    .trim()
+    .max(300)
+    .refine(
+      (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val) || val.length >= 10,
+      'Resend API Key should start with re_.'
+    )
+    .optional(),
+  clearResendApiKey: z.boolean().optional(),
   paystackPublicKey: z
     .string()
     .trim()
@@ -2041,6 +2052,64 @@ app.post(
 );
 
 app.post(
+  '/api/system-settings/test-resend',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  requireActiveLicense,
+  async (req: Request, res: Response) => {
+    try {
+      const resolved = await platformStore.getResolvedResendApiKey(req.organizationId!);
+      const result = await testResendConnection({
+        apiKey: resolved.apiKey,
+      });
+
+      await platformStore.appendAuditLog({
+        organizationId: req.organizationId!,
+        actorId: req.user?.id || null,
+        actorEmail: req.user?.email || 'admin@ekklesphere.church',
+        actorRole: req.user?.role || 'admin',
+        action: result.ok ? 'resend.connection_verified' : 'resend.connection_failed',
+        targetType: 'email_gateway',
+        targetId: req.organizationId!,
+        metadata: {
+          source: resolved.source,
+          ok: result.ok,
+          domainsCount: result.domainsCount,
+          verifiedDomains: result.verifiedDomains,
+        },
+        ipAddress: getClientIpKey(req),
+      });
+
+      if (!result.ok) {
+        return res.status(result.configured ? 502 : 400).json({
+          success: false,
+          configured: result.configured,
+          source: resolved.source,
+          domainsCount: result.domainsCount,
+          verifiedDomains: result.verifiedDomains,
+          error: result.error || 'resend_test_failed',
+          message: result.message,
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        configured: true,
+        source: resolved.source,
+        domainsCount: result.domainsCount,
+        verifiedDomains: result.verifiedDomains,
+        message: result.message,
+      });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: err?.code || 'resend_test_error',
+        message: err?.message || 'Could not verify Resend API connection.',
+      });
+    }
+  }
+);
+
+app.post(
   '/api/system-settings/test-email',
   requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
   requireActiveLicense,
@@ -2053,7 +2122,10 @@ app.post(
       });
     }
 
-    const settingsRes = await platformStore.getSystemSettings(req.organizationId!).catch(() => null);
+    const [settingsRes, resolvedResend] = await Promise.all([
+      platformStore.getSystemSettings(req.organizationId!).catch(() => null),
+      platformStore.getResolvedResendApiKey(req.organizationId!),
+    ]);
     const churchName = settingsRes?.settings?.churchName || 'Ekklesphere Church';
     const fromEmail = parsed.data.fromEmail || settingsRes?.settings?.emailFromAddress || undefined;
     const fromName = parsed.data.fromName || settingsRes?.settings?.emailSenderName || churchName;
@@ -2063,6 +2135,7 @@ app.post(
       `Hello,\n\nThis is a live test message from ${churchName} verifying that the Resend Email API gateway is active and ready for congregational communications.\n\nBlessings,\n${churchName}`;
 
     const result = await sendResendEmail({
+      apiKey: resolvedResend.apiKey,
       fromEmail,
       fromName,
       organizationName: churchName,
@@ -2075,6 +2148,7 @@ app.post(
       return res.status(result.configured ? 502 : 400).json({
         success: false,
         configured: result.configured,
+        source: resolvedResend.source,
         error: result.error || 'email_dispatch_failed',
         provider: result.provider,
         message: result.message,
@@ -2091,6 +2165,7 @@ app.post(
       targetId: req.organizationId!,
       metadata: {
         provider: 'Resend Email',
+        keySource: resolvedResend.source,
         from: result.from,
         recipient: parsed.data.recipientEmail,
         emailIds: result.emailIds,
@@ -2101,6 +2176,7 @@ app.post(
     return res.status(200).json({
       success: true,
       configured: true,
+      source: resolvedResend.source,
       provider: 'Resend Email',
       from: result.from,
       emailIds: result.emailIds,
@@ -2124,6 +2200,9 @@ app.get(
       arkeselConfigured: tenantSummary.arkeselConfigured,
       arkeselSource: tenantSummary.arkeselSource,
       arkeselKeyMasked: isAdminOrFinance ? tenantSummary.arkeselKeyMasked : null,
+      resendConfigured: tenantSummary.resendConfigured,
+      resendSource: tenantSummary.resendSource,
+      resendKeyMasked: isAdminOrFinance ? tenantSummary.resendKeyMasked : null,
       paystackConfigured: tenantSummary.paystackConfigured,
       paystackSource: tenantSummary.paystackSource,
       paystackPublicKey: tenantSummary.paystackPublicKey,
@@ -2148,10 +2227,11 @@ app.post(
 
     try {
       const orgId = req.organizationId!;
-      const [orgMembers, settingsRes, resolvedArkesel] = await Promise.all([
+      const [orgMembers, settingsRes, resolvedArkesel, resolvedResend] = await Promise.all([
         platformStore.getMembers(orgId),
         platformStore.getSystemSettings(orgId),
         platformStore.getResolvedArkeselApiKey(orgId),
+        platformStore.getResolvedResendApiKey(orgId),
       ]);
       const settings = settingsRes.settings;
       const threshold = Math.max(1, Number(settings.absenteeThresholdServices) || 2);
@@ -2240,6 +2320,7 @@ app.post(
           .map((m) => String(m.email || '').trim().toLowerCase())
           .filter(Boolean);
         const emailResult = await sendResendEmail({
+          apiKey: resolvedResend.apiKey,
           fromEmail: settings.emailFromAddress || undefined,
           fromName: settings.emailSenderName || settings.churchName || undefined,
           organizationName: settings.churchName || 'Ekklesphere Church',
@@ -2269,6 +2350,7 @@ app.post(
           targetId: orgId,
           metadata: {
             provider: 'Resend Email',
+            keySource: resolvedResend.source,
             from: emailResult.from,
             audience,
             sentCount: emailResult.sentCount,
