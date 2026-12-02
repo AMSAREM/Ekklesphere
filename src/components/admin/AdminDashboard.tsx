@@ -35,6 +35,7 @@ import {
   QrCode,
   Scan,
   Zap,
+  BarChart3,
 } from 'lucide-react';
 import { UserManagement } from '../UserManagement';
 import { AddMemberModal } from './AddMemberModal';
@@ -71,6 +72,7 @@ type AdminNavTab =
   | 'dashboard'
   | 'history'
   | 'insights'
+  | 'analytics'
   | 'workflows'
   | 'users'
   | 'members'
@@ -371,15 +373,14 @@ export const AdminDashboard: React.FC = () => {
 
   useEffect(() => {
     if (!requestedAnalyticsTarget) return;
-    setActiveTab('dashboard');
-    setSectionFilter((prev) => (prev === 'operations' ? 'all' : prev));
+    setActiveTab('analytics');
     setAnalyticsLens(requestedAnalyticsTarget.lens);
     setExternalAnalyticsQuery(requestedAnalyticsTarget.searchQuery ?? '');
     setExternalAnalyticsCategory(requestedAnalyticsTarget.categoryFilter ?? 'all');
     setExternalAnalyticsNonce(requestedAnalyticsTarget.nonce);
     if (typeof window !== 'undefined') {
       window.requestAnimationFrame(() => {
-        analyticsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       });
     }
   }, [requestedAnalyticsTarget]);
@@ -390,6 +391,7 @@ export const AdminDashboard: React.FC = () => {
         | 'dashboard'
         | 'history'
         | 'insights'
+        | 'analytics'
         | 'workflows'
         | 'users'
         | 'pastoral'
@@ -611,15 +613,18 @@ export const AdminDashboard: React.FC = () => {
     [dashboardAnalytics.activeService, members.length]
   );
 
-  const jumpToAnalyticsLens = useCallback((lens: AnalyticsLens) => {
-    setSectionFilter((prev) => (prev === 'operations' ? 'all' : prev));
-    setAnalyticsLens(lens);
-    if (typeof window !== 'undefined') {
-      window.requestAnimationFrame(() => {
-        analyticsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
-    }
-  }, []);
+  const jumpToAnalyticsLens = useCallback(
+    (lens: AnalyticsLens) => {
+      setAnalyticsLens(lens);
+      navigateTab('analytics');
+      if (typeof window !== 'undefined') {
+        window.requestAnimationFrame(() => {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        });
+      }
+    },
+    [navigateTab]
+  );
 
   const openFilteredDirectory = useCallback(
     (opts: {
@@ -712,10 +717,10 @@ export const AdminDashboard: React.FC = () => {
 
   return (
     <main className="relative max-w-[1440px] w-[calc(100%-10px)] sm:w-[calc(100%-20px)] lg:w-[calc(100%-24px)] mx-auto my-1.5 sm:my-2.5 lg:my-3 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl pt-3 sm:pt-4 pb-24 sm:pb-24 lg:pb-6 px-3 sm:px-5 lg:pl-[80px] lg:pr-5 shadow-xs border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-colors duration-200">
-      {/* Left Navigation Rail (Desktop) & 5-Item Bottom Dock (Small Screens) */}
+      {/* Left Navigation Rail (Desktop) & 6-Item Bottom Dock (Small Screens) */}
       <aside
         aria-label="Admin Module Navigation"
-        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-3 px-1.5 py-1.5 sm:px-3 sm:py-2 lg:py-6 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-6 shadow-md border border-white/15 lg:border-none select-none touch-manipulation"
+        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-lg lg:w-[64px] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-6 lg:flex lg:flex-col items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-3 px-1.5 py-1.5 sm:px-3 sm:py-2 lg:py-6 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-6 shadow-md border border-white/15 lg:border-none select-none touch-manipulation"
       >
         {/* 1. Dashboard Overview (Mobile #1, Desktop #1) */}
         <div className="relative group w-full min-w-0 flex justify-center">
@@ -724,14 +729,14 @@ export const AdminDashboard: React.FC = () => {
             onClick={() => navigateTab('dashboard')}
             aria-label="Dashboard Overview"
             aria-current={activeTab === 'dashboard' && !isQuickActionsOpen ? 'page' : undefined}
-            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+            className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               activeTab === 'dashboard' && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <Grid className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+            <span className="lg:hidden text-[9.5px] sm:text-[10px] leading-tight font-semibold whitespace-nowrap truncate max-w-full">
               Dash
             </span>
           </button>
@@ -747,14 +752,14 @@ export const AdminDashboard: React.FC = () => {
             onClick={() => navigateTab('insights')}
             aria-label="Live Attendance Insights"
             aria-current={activeTab === 'insights' && !isQuickActionsOpen ? 'page' : undefined}
-            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+            className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               activeTab === 'insights' && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <PieChart className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+            <span className="lg:hidden text-[9.5px] sm:text-[10px] leading-tight font-semibold whitespace-nowrap truncate max-w-full">
               Insights
             </span>
           </button>
@@ -770,7 +775,7 @@ export const AdminDashboard: React.FC = () => {
             onClick={() => setIsQuickActionsOpen((prev) => !prev)}
             aria-label="Quick Actions"
             aria-expanded={isQuickActionsOpen}
-            className={`w-full max-w-[60px] min-w-0 min-h-[44px] px-1 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+            className={`w-full max-w-[58px] min-w-0 min-h-[44px] px-0.5 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               isQuickActionsOpen ||
               activeTab === 'pastoral' ||
               activeTab === 'history' ||
@@ -780,13 +785,36 @@ export const AdminDashboard: React.FC = () => {
             }`}
           >
             <Zap className="w-4.5 h-4.5 shrink-0" />
-            <span className="text-[10px] leading-tight font-semibold whitespace-nowrap">
+            <span className="text-[9.5px] sm:text-[10px] leading-tight font-semibold whitespace-nowrap truncate max-w-full">
               Actions
             </span>
           </button>
         </div>
 
-        {/* 3. Members Directory & Uploaded Photos (Mobile #4, Desktop #3) */}
+        {/* 3. Congregation & Ministry Analytics (Mobile #4, Desktop #3) */}
+        <div className="relative group w-full min-w-0 flex justify-center">
+          <button
+            type="button"
+            onClick={() => navigateTab('analytics')}
+            aria-label="Congregation and Ministry Analytics"
+            aria-current={activeTab === 'analytics' && !isQuickActionsOpen ? 'page' : undefined}
+            className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+              activeTab === 'analytics' && !isQuickActionsOpen
+                ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
+                : 'text-white/85 hover:text-white hover:bg-white/15'
+            }`}
+          >
+            <BarChart3 className="w-4.5 h-4.5 shrink-0" />
+            <span className="lg:hidden text-[9.5px] sm:text-[10px] leading-tight font-semibold whitespace-nowrap truncate max-w-full">
+              Analytics
+            </span>
+          </button>
+          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
+            Congregation &amp; Ministry Analytics
+          </span>
+        </div>
+
+        {/* 4. Members Directory & Uploaded Photos (Mobile #5, Desktop #4) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
@@ -799,14 +827,14 @@ export const AdminDashboard: React.FC = () => {
                 ? 'page'
                 : undefined
             }
-            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+            className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               (activeTab === 'workflows' || activeTab === 'members') && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <Users className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+            <span className="lg:hidden text-[9.5px] sm:text-[10px] leading-tight font-semibold whitespace-nowrap truncate max-w-full">
               Members
             </span>
           </button>
@@ -855,21 +883,21 @@ export const AdminDashboard: React.FC = () => {
           </span>
         </div>
 
-        {/* 5. System Settings (Mobile #5, Desktop #6) */}
+        {/* 5. System Settings (Mobile #6, Desktop #6) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
             onClick={() => navigateTab('settings')}
             aria-label="System Settings"
             aria-current={activeTab === 'settings' && !isQuickActionsOpen ? 'page' : undefined}
-            className={`w-full max-w-[60px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
+            className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               activeTab === 'settings' && !isQuickActionsOpen
                 ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
                 : 'text-white/85 hover:text-white hover:bg-white/15'
             }`}
           >
             <Settings className="w-4.5 h-4.5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold whitespace-nowrap">
+            <span className="lg:hidden text-[9.5px] sm:text-[10px] leading-tight font-semibold whitespace-nowrap truncate max-w-full">
               Settings
             </span>
           </button>
@@ -1800,147 +1828,6 @@ export const AdminDashboard: React.FC = () => {
                     />
                   </div>
                 </div>
-
-                <div ref={analyticsSectionRef}>
-                  <DashboardDeepAnalytics
-                    analytics={dashboardAnalytics}
-                    theme={theme}
-                    activeLens={analyticsLens}
-                    onChangeLens={setAnalyticsLens}
-                    onInspectDepartment={(dept) =>
-                      openFilteredDirectory({ department: dept, group: 'all', displayMode: 'table' })
-                    }
-                    onInspectGroup={(grp) =>
-                      openFilteredDirectory({ group: grp, department: 'all', displayMode: 'table' })
-                    }
-                    onInspectBirthMonthGroup={(birthMonthGroup) =>
-                      openFilteredDirectory({
-                        birthMonthGroup,
-                        department: 'all',
-                        group: 'all',
-                        displayMode: 'table',
-                      })
-                    }
-                    onInspectStatus={(status) =>
-                      openFilteredDirectory({
-                        department: 'all',
-                        group: 'all',
-                        status,
-                        displayMode: 'table',
-                      })
-                    }
-                    onSelectService={handleSelectServiceFromChild}
-                    onOpenSettings={(groupIntent) => requestOpenSettings('groups', groupIntent)}
-                    externalFilterQuery={externalAnalyticsQuery}
-                    externalCategoryFilter={externalAnalyticsCategory}
-                    externalFilterNonce={externalAnalyticsNonce}
-                    customGroupCategories={systemSettings.customGroupCategories}
-                    onAddMember={() => {
-                      setEditingMember(null);
-                      setIsAddMemberOpen(true);
-                    }}
-                    onAddService={() => setIsAddServiceOpen(true)}
-                    onOpenServiceHistory={() => navigateTab('history')}
-                    onOpenServiceRegister={(svcId) => {
-                      handleSelectServiceFromChild(svcId);
-                      navigateTab('history');
-                    }}
-                    onToggleServiceStatus={async (svcId, nextStatus) => {
-                      const target = services.find((s) => s.id === svcId);
-                      try {
-                        await updateService(svcId, { status: nextStatus });
-                        if (nextStatus === 'live' && target) {
-                          const allowance =
-                            target.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
-                          const wouldBeLive =
-                            computeServiceBinaryStatus({
-                              date: target.date,
-                              startsAt: target.startsAt,
-                              endsAt: target.endsAt,
-                              startTimeIso: target.startTimeIso,
-                              endTimeIso: target.endTimeIso,
-                              allowanceMinutes: allowance,
-                              rawStatus: 'active',
-                              nowMs: Date.now(),
-                            }) === 'live';
-                          if (!wouldBeLive) {
-                            setEditingServiceTarget({
-                              id: target.id,
-                              name: target.name,
-                              date: target.date,
-                              startsAt: target.startsAt,
-                              endsAt: target.endsAt,
-                              expectedAttendance: target.expectedAttendance,
-                              dwellMinutes: allowance,
-                              status: 'closed',
-                            });
-                            showToast(
-                              'Service reopened in Supabase — update the time window or allowance duration below to make it Live right now.'
-                            );
-                          }
-                        }
-                      } catch (err: any) {
-                        showToast(err?.message || 'Could not update service status.');
-                      }
-                    }}
-                    onEditService={(svcId) => {
-                      const target = services.find((s) => s.id === svcId);
-                      if (!target) return;
-                      const allowance = target.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
-                      const binaryStatus = computeServiceBinaryStatus({
-                        date: target.date,
-                        startsAt: target.startsAt,
-                        endsAt: target.endsAt,
-                        startTimeIso: target.startTimeIso,
-                        endTimeIso: target.endTimeIso,
-                        allowanceMinutes: allowance,
-                        rawStatus: target.status,
-                        nowMs: tickNowMs,
-                      });
-                      setEditingServiceTarget({
-                        id: target.id,
-                        name: target.name,
-                        date: target.date,
-                        startsAt: target.startsAt,
-                        endsAt: target.endsAt,
-                        expectedAttendance: target.expectedAttendance,
-                        dwellMinutes: allowance,
-                        status: binaryStatus,
-                      });
-                    }}
-                    onOpenServiceQr={(svcId) => {
-                      const target = services.find((s) => s.id === svcId);
-                      if (!target) return;
-                      const allowance = target.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
-                      const binaryStatus = computeServiceBinaryStatus({
-                        date: target.date,
-                        startsAt: target.startsAt,
-                        endsAt: target.endsAt,
-                        startTimeIso: target.startTimeIso,
-                        endTimeIso: target.endTimeIso,
-                        allowanceMinutes: allowance,
-                        rawStatus: target.status,
-                        nowMs: tickNowMs,
-                      });
-                      setQrServiceTarget({
-                        id: target.id,
-                        name: target.name,
-                        date: target.date,
-                        startsAt: target.startsAt,
-                        endsAt: target.endsAt,
-                        dwellMinutes: allowance,
-                        status: binaryStatus,
-                      });
-                    }}
-                    onDeleteService={async (svcId) => {
-                      try {
-                        await deleteService(svcId);
-                      } catch (err: any) {
-                        showToast(err?.message || 'Could not delete scheduled service.');
-                      }
-                    }}
-                  />
-                </div>
               </div>
             )}
 
@@ -2603,6 +2490,150 @@ export const AdminDashboard: React.FC = () => {
                 setIsAddMemberOpen(true);
               }}
               onOpenImportModal={() => setIsImportModalOpen(true)}
+            />
+          </div>
+        )}
+
+        {/* Congregation & Ministry Analytics Workspace */}
+        {activeTab === 'analytics' && (
+          <div ref={analyticsSectionRef} className="mt-4">
+            <DashboardDeepAnalytics
+              analytics={dashboardAnalytics}
+              theme={theme}
+              activeLens={analyticsLens}
+              onChangeLens={setAnalyticsLens}
+              onInspectDepartment={(dept) =>
+                openFilteredDirectory({ department: dept, group: 'all', displayMode: 'table' })
+              }
+              onInspectGroup={(grp) =>
+                openFilteredDirectory({ group: grp, department: 'all', displayMode: 'table' })
+              }
+              onInspectBirthMonthGroup={(birthMonthGroup) =>
+                openFilteredDirectory({
+                  birthMonthGroup,
+                  department: 'all',
+                  group: 'all',
+                  displayMode: 'table',
+                })
+              }
+              onInspectStatus={(status) =>
+                openFilteredDirectory({
+                  department: 'all',
+                  group: 'all',
+                  status,
+                  displayMode: 'table',
+                })
+              }
+              onSelectService={handleSelectServiceFromChild}
+              onOpenSettings={(groupIntent) => requestOpenSettings('groups', groupIntent)}
+              externalFilterQuery={externalAnalyticsQuery}
+              externalCategoryFilter={externalAnalyticsCategory}
+              externalFilterNonce={externalAnalyticsNonce}
+              customGroupCategories={systemSettings.customGroupCategories}
+              onAddMember={() => {
+                setEditingMember(null);
+                setIsAddMemberOpen(true);
+              }}
+              onAddService={() => setIsAddServiceOpen(true)}
+              onOpenServiceHistory={() => navigateTab('history')}
+              onOpenServiceRegister={(svcId) => {
+                handleSelectServiceFromChild(svcId);
+                navigateTab('history');
+              }}
+              onToggleServiceStatus={async (svcId, nextStatus) => {
+                const target = services.find((s) => s.id === svcId);
+                try {
+                  await updateService(svcId, { status: nextStatus });
+                  if (nextStatus === 'live' && target) {
+                    const allowance =
+                      target.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
+                    const wouldBeLive =
+                      computeServiceBinaryStatus({
+                        date: target.date,
+                        startsAt: target.startsAt,
+                        endsAt: target.endsAt,
+                        startTimeIso: target.startTimeIso,
+                        endTimeIso: target.endTimeIso,
+                        allowanceMinutes: allowance,
+                        rawStatus: 'active',
+                        nowMs: Date.now(),
+                      }) === 'live';
+                    if (!wouldBeLive) {
+                      setEditingServiceTarget({
+                        id: target.id,
+                        name: target.name,
+                        date: target.date,
+                        startsAt: target.startsAt,
+                        endsAt: target.endsAt,
+                        expectedAttendance: target.expectedAttendance,
+                        dwellMinutes: allowance,
+                        status: 'closed',
+                      });
+                      showToast(
+                        'Service reopened in Supabase — update the time window or allowance duration below to make it Live right now.'
+                      );
+                    }
+                  }
+                } catch (err: any) {
+                  showToast(err?.message || 'Could not update service status.');
+                }
+              }}
+              onEditService={(svcId) => {
+                const target = services.find((s) => s.id === svcId);
+                if (!target) return;
+                const allowance = target.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
+                const binaryStatus = computeServiceBinaryStatus({
+                  date: target.date,
+                  startsAt: target.startsAt,
+                  endsAt: target.endsAt,
+                  startTimeIso: target.startTimeIso,
+                  endTimeIso: target.endTimeIso,
+                  allowanceMinutes: allowance,
+                  rawStatus: target.status,
+                  nowMs: tickNowMs,
+                });
+                setEditingServiceTarget({
+                  id: target.id,
+                  name: target.name,
+                  date: target.date,
+                  startsAt: target.startsAt,
+                  endsAt: target.endsAt,
+                  expectedAttendance: target.expectedAttendance,
+                  dwellMinutes: allowance,
+                  status: binaryStatus,
+                });
+              }}
+              onOpenServiceQr={(svcId) => {
+                const target = services.find((s) => s.id === svcId);
+                if (!target) return;
+                const allowance = target.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
+                const binaryStatus = computeServiceBinaryStatus({
+                  date: target.date,
+                  startsAt: target.startsAt,
+                  endsAt: target.endsAt,
+                  startTimeIso: target.startTimeIso,
+                  endTimeIso: target.endTimeIso,
+                  allowanceMinutes: allowance,
+                  rawStatus: target.status,
+                  nowMs: tickNowMs,
+                });
+                setQrServiceTarget({
+                  id: target.id,
+                  name: target.name,
+                  date: target.date,
+                  startsAt: target.startsAt,
+                  endsAt: target.endsAt,
+                  dwellMinutes: allowance,
+                  status: binaryStatus,
+                });
+              }}
+              onDeleteService={async (svcId) => {
+                try {
+                  await deleteService(svcId);
+                } catch (err: any) {
+                  showToast(err?.message || 'Could not delete scheduled service.');
+                }
+              }}
             />
           </div>
         )}
