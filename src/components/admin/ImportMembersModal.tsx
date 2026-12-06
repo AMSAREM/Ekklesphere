@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import Papa from 'papaparse';
 import {
   X,
@@ -13,16 +13,26 @@ import {
   Filter,
   Check,
   RefreshCw,
-  Info,
   ShieldCheck,
+  Copy,
+  Search,
+  Table2,
+  ClipboardPaste,
 } from 'lucide-react';
-import { Person, MEMBERSHIP_TABLE_HEADERS } from '../../types/ekklesphere';
+import { Person, type ChurchGroup } from '../../types/ekklesphere';
 import {
   validateMemberImportBatch,
   type ImportDuplicateMode,
   type MemberImportValidationSummary,
   type ValidatedImportRow,
 } from '../../shared/memberImportValidation';
+import {
+  generateMemberImportTemplate,
+  getTemplateColumns,
+  type MemberImportTemplateFormat,
+  type MemberImportTemplateVariant,
+} from '../../shared/memberImportTemplate';
+import { downloadMemberImportTemplate } from '../../utils/memberImportTemplateDownload';
 
 export interface RemoteImportValidationResult {
   summary: MemberImportValidationSummary;
@@ -51,6 +61,7 @@ interface ImportMembersModalProps {
     duplicateMode: ImportDuplicateMode
   ) => Promise<RemoteImportValidationResult>;
   existingMembers: Person[];
+  churchGroups?: ChurchGroup[];
 }
 
 const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -61,8 +72,9 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
   onImportComplete,
   onValidateRemote,
   existingMembers,
+  churchGroups,
 }) => {
-  const [activeTab, setActiveTab] = useState<'upload' | 'paste' | 'preview'>('upload');
+  const [activeTab, setActiveTab] = useState<'upload' | 'paste' | 'template' | 'preview'>('upload');
   const [pastedText, setPastedText] = useState('');
   const [isParsing, setIsParsing] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -79,7 +91,56 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
   const [validationSource, setValidationSource] = useState<'server' | 'local'>('local');
   const [licenseStatus, setLicenseStatus] = useState<RemoteImportValidationResult['license'] | null>(null);
 
+  // Template configurator state
+  const [templateVariant, setTemplateVariant] = useState<MemberImportTemplateVariant>('full');
+  const [templateIncludeSamples, setTemplateIncludeSamples] = useState<boolean>(true);
+  const [templateFormat, setTemplateFormat] = useState<MemberImportTemplateFormat>('csv');
+  const [columnSearch, setColumnSearch] = useState('');
+  const [columnFilter, setColumnFilter] = useState<'all' | 'required' | 'essential'>('all');
+  const [templateNotice, setTemplateNotice] = useState<string | null>(null);
+
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const generatedTemplate = useMemo(
+    () =>
+      generateMemberImportTemplate({
+        variant: templateVariant,
+        includeSamples: templateIncludeSamples,
+        format: templateFormat,
+        includeBom: templateFormat === 'csv',
+        churchGroups,
+      }),
+    [templateVariant, templateIncludeSamples, templateFormat, churchGroups]
+  );
+
+  const allSchemaColumns = useMemo(() => getTemplateColumns('full'), []);
+  const essentialColumnsCount = useMemo(() => getTemplateColumns('essential').length, []);
+  const requiredColumnsCount = useMemo(
+    () => allSchemaColumns.filter((c) => c.required).length,
+    [allSchemaColumns]
+  );
+
+  const filteredSchemaColumns = useMemo(() => {
+    const query = columnSearch.trim().toLowerCase();
+    return allSchemaColumns.filter((col) => {
+      if (columnFilter === 'required' && !col.required) return false;
+      if (columnFilter === 'essential' && !col.essential) return false;
+      if (!query) return true;
+      return (
+        col.header.toLowerCase().includes(query) ||
+        col.label.toLowerCase().includes(query) ||
+        col.formatHint.toLowerCase().includes(query) ||
+        col.category.toLowerCase().includes(query)
+      );
+    });
+  }, [allSchemaColumns, columnFilter, columnSearch]);
+
+  const showTempNotice = (msg: string) => {
+    setTemplateNotice(msg);
+    window.setTimeout(() => {
+      setTemplateNotice((curr) => (curr === msg ? null : curr));
+    }, 2600);
+  };
 
   const runValidation = async (
     rowsToValidate: Record<string, string>[],
@@ -124,6 +185,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
       setParseError(null);
       setSubmitError(null);
       setIsDragging(false);
+      setTemplateNotice(null);
     }
   }, [isOpen]);
 
@@ -154,7 +216,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
           setRawInputRows(results.data);
           void runValidation(results.data, duplicateMode, true);
         } else {
-          setParseError('The uploaded file was empty or had no readable headers.');
+          setParseError('The uploaded file was empty or contained header rows only. Fill in at least one member row and re-upload.');
         }
       },
       error: (error) => {
@@ -209,7 +271,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
           setRawInputRows(results.data);
           void runValidation(results.data, duplicateMode, true);
         } else {
-          setParseError('Could not find valid tabular data in the pasted text.');
+          setParseError('Could not find valid tabular rows below the header line in the pasted text.');
         }
       },
       error: (error: Error) => {
@@ -226,15 +288,51 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
     }
   };
 
-  const handleDownloadTemplate = () => {
-    const headers = [...MEMBERSHIP_TABLE_HEADERS.map((h) => h.header), 'EMAIL'].join(',');
-    const csvData = `data:text/csv;charset=utf-8,${encodeURIComponent(`${headers}\n`)}`;
-    const downloadAnchor = document.createElement('a');
-    downloadAnchor.setAttribute('href', csvData);
-    downloadAnchor.setAttribute('download', 'church_membership_template.csv');
-    document.body.appendChild(downloadAnchor);
-    downloadAnchor.click();
-    downloadAnchor.remove();
+  const handleDownloadConfiguredTemplate = (override?: {
+    variant?: MemberImportTemplateVariant;
+    includeSamples?: boolean;
+    format?: MemberImportTemplateFormat;
+  }) => {
+    const downloaded = downloadMemberImportTemplate({
+      variant: override?.variant ?? templateVariant,
+      includeSamples: override?.includeSamples ?? templateIncludeSamples,
+      format: override?.format ?? templateFormat,
+      churchGroups,
+    });
+    showTempNotice(`Downloaded ${downloaded.filename}`);
+  };
+
+  const handleCopyTemplate = async () => {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(generatedTemplate.rawText);
+        showTempNotice('Template copied to clipboard');
+      } else {
+        setPastedText(generatedTemplate.rawText);
+        setActiveTab('paste');
+        showTempNotice('Template loaded into Paste Text editor');
+      }
+    } catch {
+      setPastedText(generatedTemplate.rawText);
+      setActiveTab('paste');
+      showTempNotice('Template loaded into Paste Text editor');
+    }
+  };
+
+  const handleLoadIntoPasteEditor = (options?: {
+    variant?: MemberImportTemplateVariant;
+    includeSamples?: boolean;
+  }) => {
+    const nextTemplate = generateMemberImportTemplate({
+      variant: options?.variant ?? templateVariant,
+      includeSamples: options?.includeSamples ?? templateIncludeSamples,
+      format: 'csv',
+      includeBom: false,
+      churchGroups,
+    });
+    setPastedText(nextTemplate.rawText);
+    setParseError(null);
+    setActiveTab('paste');
   };
 
   const handleDownloadErrorReport = () => {
@@ -249,7 +347,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
       ...row.raw,
     }));
 
-    const csv = Papa.unparse(exportData);
+    const csv = `\uFEFF${Papa.unparse(exportData)}`;
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
@@ -258,7 +356,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const actionableRows = parsedRows.filter((r) => r.action === 'insert' || r.action === 'update');
@@ -313,6 +411,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
         homeCellGroup: d.homeCellGroup || d.groupName || 'General Congregation',
         groupName: d.homeCellGroup || d.groupName || 'General Congregation',
         monthOfBirth: d.monthOfBirth || undefined,
+        birthMonthGroup: d.birthMonthGroup || undefined,
         maritalStatus: d.maritalStatus || 'Single',
         spouseName: d.spouseName || undefined,
         numberOfChildren: d.numberOfChildren || 0,
@@ -323,7 +422,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
         dateOfMarriage: d.dateOfMarriage || undefined,
         dateOfSalvation: d.dateOfSalvation || undefined,
         dateOfMembership: d.dateOfMembership || new Date().toISOString().split('T')[0],
-        status: 'member',
+        status: d.status || 'member',
         autoCheckinOptedIn: true,
         avatarInitials: initials,
         joinedOn: d.dateOfMembership || new Date().toISOString().split('T')[0],
@@ -342,42 +441,40 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-200">
       <div className="bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] rounded-3xl w-full max-w-5xl max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E9EBF5] dark:border-[#2D2D55] flex items-center justify-between shrink-0 bg-slate-50/50 dark:bg-white/[0.02]">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-2xl bg-[#6D5CF2]/10 dark:bg-[#6D5CF2]/20 flex items-center justify-center text-[#6D5CF2]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E9EBF5] dark:border-[#2D2D55] flex items-center justify-between gap-3 shrink-0 bg-slate-50/60 dark:bg-white/[0.02]">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-[#6D5CF2]/10 dark:bg-[#6D5CF2]/20 flex items-center justify-center text-[#6D5CF2] shrink-0">
               <Database className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-lg font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-2">
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
                 Import Church Members
-                <span className="text-[10px] uppercase tracking-wider font-extrabold px-2 py-0.5 rounded-md bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF]">
-                  Schema Validated
-                </span>
               </h2>
-              <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
-                Upload CSV or TSV data with live field, calendar date, duplicate, and seat-quota verification
+              <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] truncate">
+                Upload CSV/TSV rosters or configure a validated import template
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={handleDownloadTemplate}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] border border-[#E9EBF5] dark:border-[#2D2D55] hover:bg-[#EFEDFF]/50 transition-all cursor-pointer"
-              title="Download standard CSV template"
+              onClick={() => handleDownloadConfiguredTemplate({ variant: 'full', includeSamples: true, format: 'csv' })}
+              className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] dark:text-[#9D90FF] border border-[#E9EBF5] dark:border-[#2D2D55] hover:bg-[#EFEDFF]/60 dark:hover:bg-[#2A2A55] transition-colors cursor-pointer whitespace-nowrap"
+              title="Download CSV template with sample rows"
             >
-              <Download className="w-3.5 h-3.5" />
-              Download Template
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span className="sm:hidden">Template</span>
+              <span className="hidden sm:inline">Download Template</span>
             </button>
             <button
               type="button"
               onClick={onClose}
               aria-label="Close import modal"
-              className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
+              className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -385,51 +482,64 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
         </div>
 
         {/* Tab Navigation */}
-        <div className="flex items-center gap-2 px-5 pt-3 pb-2 border-b border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#14142E] shrink-0">
+        <div className="flex items-center gap-1.5 px-4 sm:px-5 py-2.5 border-b border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#14142E] shrink-0 overflow-x-auto scrollbar-none">
           <button
             type="button"
             onClick={() => setActiveTab('upload')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'upload'
                 ? 'bg-[#6D5CF2] text-white shadow-xs'
                 : 'text-[#666A86] dark:text-[#A9ACC8] hover:bg-slate-100 dark:hover:bg-white/5'
             }`}
           >
-            <UploadCloud className="w-3.5 h-3.5" />
-            Upload File
+            <UploadCloud className="w-3.5 h-3.5 shrink-0" />
+            <span>Upload File</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('paste')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               activeTab === 'paste'
                 ? 'bg-[#6D5CF2] text-white shadow-xs'
                 : 'text-[#666A86] dark:text-[#A9ACC8] hover:bg-slate-100 dark:hover:bg-white/5'
             }`}
           >
-            <FileText className="w-3.5 h-3.5" />
-            Paste Text
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Paste Text</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('template')}
+            className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              activeTab === 'template'
+                ? 'bg-[#6D5CF2] text-white shadow-xs'
+                : 'text-[#666A86] dark:text-[#A9ACC8] hover:bg-slate-100 dark:hover:bg-white/5'
+            }`}
+          >
+            <Table2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Import Template</span>
           </button>
 
           {parsedRows.length > 0 && (
             <button
               type="button"
               onClick={() => setActiveTab('preview')}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${
+              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                 activeTab === 'preview'
                   ? 'bg-[#6D5CF2] text-white shadow-xs'
                   : 'text-[#666A86] dark:text-[#A9ACC8] hover:bg-slate-100 dark:hover:bg-white/5'
               }`}
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              Preview & Validate ({parsedRows.length})
+              <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+              <span>Preview &amp; Validate ({parsedRows.length})</span>
             </button>
           )}
         </div>
 
         {/* Modal Body */}
-        <div className="flex-1 overflow-y-auto p-5">
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5">
           {(parseError || submitError) && (
             <div className="mb-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -437,14 +547,21 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
             </div>
           )}
 
+          {templateNotice && (
+            <div className="mb-4 px-3 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{templateNotice}</span>
+            </div>
+          )}
+
           {activeTab === 'upload' && (
-            <div className="flex flex-col items-center justify-center py-8">
+            <div className="flex flex-col items-center justify-center py-4 sm:py-6 space-y-5">
               <div
                 onClick={() => fileInputRef.current?.click()}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
-                className={`w-full max-w-xl border-2 border-dashed rounded-3xl p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
+                className={`w-full max-w-2xl border-2 border-dashed rounded-3xl p-6 sm:p-8 flex flex-col items-center justify-center text-center cursor-pointer transition-colors ${
                   isDragging
                     ? 'border-[#6D5CF2] bg-[#EFEDFF]/40 dark:bg-[#2A2A55]/40'
                     : 'border-[#CBC6F7] dark:border-[#3B3B72] hover:border-[#6D5CF2] bg-slate-50/50 dark:bg-white/[0.01] hover:bg-[#EFEDFF]/20'
@@ -463,7 +580,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 <button
                   type="button"
                   disabled={isParsing}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] text-white shadow-xs hover:bg-[#5b4be0] transition-all cursor-pointer"
+                  className="min-h-[40px] px-5 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] text-white shadow-xs hover:bg-[#5b4be0] transition-colors cursor-pointer"
                 >
                   {isParsing ? 'Parsing File...' : 'Browse Files'}
                 </button>
@@ -477,24 +594,72 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 />
               </div>
 
-              {/* Supported headers quick reference */}
-              <div className="w-full max-w-xl mt-6 p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55]">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-2">
-                  <Info className="w-3.5 h-3.5 text-[#6D5CF2]" />
-                  <span>Recognized Membership Columns (28 Schema Fields + Email):</span>
+              {/* Template Quick-Start Strip */}
+              <div className="w-full max-w-2xl p-4 sm:p-5 rounded-2xl bg-[#F6F7FC] dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Standard Church Import Templates
+                    </h4>
+                    <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 tabular-nums">
+                      Required: FIRST NAME, LASTNAME, PHONE NUMBER · {allSchemaColumns.length} supported columns
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('template')}
+                    className="text-xs font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline inline-flex items-center gap-1 self-start sm:self-auto cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Open Field Guide</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <div className="flex flex-wrap gap-1 text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
-                  {MEMBERSHIP_TABLE_HEADERS.map((h) => (
-                    <span
-                      key={h.header}
-                      className="px-2 py-0.5 rounded-md bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] font-mono"
-                    >
-                      {h.header}
-                    </span>
-                  ))}
-                  <span className="px-2 py-0.5 rounded-md bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] font-mono">
-                    EMAIL
-                  </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadConfiguredTemplate({
+                        variant: 'full',
+                        includeSamples: true,
+                        format: 'csv',
+                      })
+                    }
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Full Template + Sample Rows (.csv)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadConfiguredTemplate({
+                        variant: 'full',
+                        includeSamples: false,
+                        format: 'csv',
+                      })
+                    }
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Blank Headers Only (.csv)</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadConfiguredTemplate({
+                        variant: 'essential',
+                        includeSamples: true,
+                        format: 'csv',
+                      })
+                    }
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Quick Start (10 Columns)</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -502,29 +667,312 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
 
           {activeTab === 'paste' && (
             <div className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
-                  Paste Comma-Separated or Tab-Separated Data:
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <label
+                  htmlFor="member-import-paste-textarea"
+                  className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]"
+                >
+                  Paste Comma-Separated or Tab-Separated Data
                 </label>
-                <textarea
-                  rows={10}
-                  value={pastedText}
-                  onChange={(e) => setPastedText(e.target.value)}
-                  placeholder="FIRST NAME,MIDDLE NAME,LASTNAME,PHONE NUMBER,EMAIL,SPECIFIC LOCATION,HOME CELL GROUP..."
-                  className="w-full p-3 font-mono text-xs rounded-2xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] placeholder-slate-400"
-                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleLoadIntoPasteEditor({ variant: 'essential', includeSamples: true })
+                    }
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:bg-[#EFEDFF] dark:hover:bg-[#2A2A55] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <ClipboardPaste className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Insert Essential Sample</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleLoadIntoPasteEditor({ variant: 'full', includeSamples: false })
+                    }
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] hover:bg-[#EFEDFF] dark:hover:bg-[#2A2A55] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Table2 className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Insert Full Headers</span>
+                  </button>
+                  {pastedText && (
+                    <button
+                      type="button"
+                      onClick={() => setPastedText('')}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8] hover:text-rose-600 transition-colors cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
               </div>
 
-              <div className="flex justify-end gap-2">
+              <textarea
+                id="member-import-paste-textarea"
+                rows={11}
+                value={pastedText}
+                onChange={(e) => setPastedText(e.target.value)}
+                placeholder="FIRST NAME,MIDDLE NAME,LASTNAME,PHONE NUMBER,EMAIL,SPECIFIC LOCATION,HOME CELL GROUP..."
+                className="w-full p-3.5 font-mono text-xs rounded-2xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] placeholder-slate-400"
+              />
+
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                  Supports direct copy-paste from Excel, Google Sheets, or CSV files.
+                </span>
                 <button
                   type="button"
                   onClick={handlePasteParse}
                   disabled={!pastedText.trim() || isParsing}
-                  className="px-4 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] text-white hover:bg-[#5b4be0] disabled:opacity-50 transition-all flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] text-white hover:bg-[#5b4be0] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <span>Parse & Validate</span>
+                  <span>Parse &amp; Validate</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'template' && (
+            <div className="space-y-5">
+              {/* Template Configurator Toolbar */}
+              <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-4">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Configure Member Import Template
+                    </h3>
+                    <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mt-0.5 tabular-nums">
+                      {generatedTemplate.headers.length} columns ·{' '}
+                      {generatedTemplate.includeSamples
+                        ? `${generatedTemplate.rowCount} validated sample rows included`
+                        : 'Header row only'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadConfiguredTemplate()}
+                      className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] text-white hover:bg-[#5b4be0] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shadow-xs"
+                    >
+                      <Download className="w-3.5 h-3.5 shrink-0" />
+                      <span>Download {templateFormat.toUpperCase()}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyTemplate()}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <Copy className="w-3.5 h-3.5 text-[#6D5CF2] shrink-0" />
+                      <span>Copy Template</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleLoadIntoPasteEditor()}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#14142E] text-[#6D5CF2] dark:text-[#9D90FF] border border-[#E9EBF5] dark:border-[#2D2D55] hover:bg-[#EFEDFF]/60 dark:hover:bg-[#2A2A55] transition-colors inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <ClipboardPaste className="w-3.5 h-3.5 shrink-0" />
+                      <span>Open in Paste Editor</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Segmented Options */}
+                <div className="flex flex-wrap items-center gap-3 pt-3 border-t border-[#E9EBF5] dark:border-[#2D2D55]">
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateVariant('full')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                        templateVariant === 'full'
+                          ? 'bg-[#6D5CF2] text-white'
+                          : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                      }`}
+                    >
+                      Full Schema ({allSchemaColumns.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTemplateVariant('essential')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                        templateVariant === 'essential'
+                          ? 'bg-[#6D5CF2] text-white'
+                          : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                      }`}
+                    >
+                      Quick Start ({essentialColumnsCount})
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateIncludeSamples(true)}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        templateIncludeSamples
+                          ? 'bg-[#6D5CF2] text-white'
+                          : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                      }`}
+                    >
+                      With Sample Rows
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTemplateIncludeSamples(false)}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        !templateIncludeSamples
+                          ? 'bg-[#6D5CF2] text-white'
+                          : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                      }`}
+                    >
+                      Blank Headers Only
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <button
+                      type="button"
+                      onClick={() => setTemplateFormat('csv')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        templateFormat === 'csv'
+                          ? 'bg-[#6D5CF2] text-white'
+                          : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                      }`}
+                    >
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTemplateFormat('tsv')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                        templateFormat === 'tsv'
+                          ? 'bg-[#6D5CF2] text-white'
+                          : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                      }`}
+                    >
+                      TSV
+                    </button>
+                  </div>
+                </div>
+
+                {/* Output File Preview */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                    <span className="font-semibold">Template Preview</span>
+                    <span className="font-mono truncate max-w-xs">{generatedTemplate.filename}</span>
+                  </div>
+                  <pre className="p-3 rounded-xl bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-mono text-[#1D1B3A] dark:text-[#E2E4F3] overflow-x-auto max-h-36 whitespace-pre">
+                    {generatedTemplate.rawText}
+                  </pre>
+                </div>
+              </div>
+
+              {/* Column Reference & Format Rules */}
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-[#1D1D3D] self-start">
+                    <button
+                      type="button"
+                      onClick={() => setColumnFilter('all')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                        columnFilter === 'all'
+                          ? 'bg-white dark:bg-[#14142E] text-[#6D5CF2] shadow-xs'
+                          : 'text-[#666A86] dark:text-[#A9ACC8]'
+                      }`}
+                    >
+                      All Columns ({allSchemaColumns.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColumnFilter('required')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                        columnFilter === 'required'
+                          ? 'bg-white dark:bg-[#14142E] text-[#6D5CF2] shadow-xs'
+                          : 'text-[#666A86] dark:text-[#A9ACC8]'
+                      }`}
+                    >
+                      Required ({requiredColumnsCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setColumnFilter('essential')}
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                        columnFilter === 'essential'
+                          ? 'bg-white dark:bg-[#14142E] text-[#6D5CF2] shadow-xs'
+                          : 'text-[#666A86] dark:text-[#A9ACC8]'
+                      }`}
+                    >
+                      Quick Start ({essentialColumnsCount})
+                    </button>
+                  </div>
+
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#666A86] dark:text-[#A9ACC8] pointer-events-none" />
+                    <input
+                      type="text"
+                      value={columnSearch}
+                      onChange={(e) => setColumnSearch(e.target.value)}
+                      placeholder="Filter column names or formats..."
+                      className="w-full min-h-[36px] pl-8 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] placeholder-[#666A86] dark:placeholder-[#A9ACC8] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                    />
+                  </div>
+                </div>
+
+                <div className="border border-[#E9EBF5] dark:border-[#2D2D55] rounded-2xl overflow-hidden">
+                  <div className="overflow-x-auto max-h-72">
+                    <table className="w-full text-left text-xs">
+                      <thead className="sticky top-0 bg-slate-100 dark:bg-[#1D1D3D] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8] font-bold">
+                        <tr>
+                          <th className="py-2.5 px-3 whitespace-nowrap">CSV Column Header</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Requirement</th>
+                          <th className="py-2.5 px-3">Accepted Format &amp; Values</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Example</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                        {filteredSchemaColumns.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="py-6 px-3 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                              No columns match &ldquo;{columnSearch}&rdquo;.
+                            </td>
+                          </tr>
+                        ) : (
+                          filteredSchemaColumns.map((col) => (
+                            <tr
+                              key={col.header}
+                              className="hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition-colors"
+                            >
+                              <td className="py-2 px-3 font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] whitespace-nowrap">
+                                {col.header}
+                              </td>
+                              <td className="py-2 px-3 whitespace-nowrap">
+                                {col.required ? (
+                                  <span className="font-bold text-rose-600 dark:text-rose-400">
+                                    Required
+                                  </span>
+                                ) : (
+                                  <span className="text-[#666A86] dark:text-[#A9ACC8]">
+                                    Optional
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-[#666A86] dark:text-[#A9ACC8]">
+                                {col.formatHint}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-[11px] text-[#6D5CF2] dark:text-[#9D90FF] whitespace-nowrap">
+                                {col.example || '—'}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               </div>
             </div>
           )}
@@ -532,9 +980,9 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
           {activeTab === 'preview' && (
             <div className="space-y-4">
               {/* Validation Summary Bar */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 tabular-nums">
                 <div className="bg-slate-50 dark:bg-[#1D1D3D] p-3 rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
-                  <span className="text-[10px] font-bold text-[#666A86] dark:text-[#A9ACC8] uppercase tracking-wider">
+                  <span className="text-[11px] font-bold text-[#666A86] dark:text-[#A9ACC8]">
                     Total Rows
                   </span>
                   <div className="text-xl font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA]">
@@ -543,7 +991,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 </div>
 
                 <div className="bg-emerald-50/70 dark:bg-emerald-950/30 p-3 rounded-2xl border border-emerald-200 dark:border-emerald-800">
-                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1">
+                  <span className="text-[11px] font-bold text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3" />
                     New Inserts
                   </span>
@@ -553,7 +1001,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 </div>
 
                 <div className="bg-indigo-50/70 dark:bg-indigo-950/30 p-3 rounded-2xl border border-indigo-200 dark:border-indigo-800">
-                  <span className="text-[10px] font-bold text-indigo-700 dark:text-indigo-400 uppercase tracking-wider flex items-center gap-1">
+                  <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-400 flex items-center gap-1">
                     <RefreshCw className="w-3 h-3" />
                     Updates
                   </span>
@@ -563,7 +1011,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 </div>
 
                 <div className="bg-amber-50/70 dark:bg-amber-950/30 p-3 rounded-2xl border border-amber-200 dark:border-amber-800">
-                  <span className="text-[10px] font-bold text-amber-700 dark:text-amber-400 uppercase tracking-wider flex items-center gap-1">
+                  <span className="text-[11px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-1">
                     <RefreshCw className="w-3 h-3" />
                     Skipped Dups
                   </span>
@@ -573,7 +1021,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 </div>
 
                 <div className="bg-rose-50/70 dark:bg-rose-950/30 p-3 rounded-2xl border border-rose-200 dark:border-rose-800">
-                  <span className="text-[10px] font-bold text-rose-700 dark:text-rose-400 uppercase tracking-wider flex items-center gap-1">
+                  <span className="text-[11px] font-bold text-rose-700 dark:text-rose-400 flex items-center gap-1">
                     <AlertTriangle className="w-3 h-3" />
                     Errors
                   </span>
@@ -600,7 +1048,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                       key={opt.id}
                       type="button"
                       onClick={() => handleDuplicateModeChange(opt.id)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                      className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                         duplicateMode === opt.id
                           ? 'bg-[#6D5CF2] text-white shadow-xs'
                           : 'bg-white dark:bg-[#14142E] text-[#666A86] dark:text-[#A9ACC8] border border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2]'
@@ -632,7 +1080,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                       type="button"
                       disabled={isVerifyingServer || rawInputRows.length === 0}
                       onClick={() => void runValidation(rawInputRows, duplicateMode, false)}
-                      className="px-2.5 py-1 rounded-lg text-xs font-bold bg-white dark:bg-[#14142E] text-[#6D5CF2] border border-[#E9EBF5] dark:border-[#2D2D55] hover:bg-[#EFEDFF]/50 transition-all cursor-pointer disabled:opacity-50"
+                      className="min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-bold bg-white dark:bg-[#14142E] text-[#6D5CF2] border border-[#E9EBF5] dark:border-[#2D2D55] hover:bg-[#EFEDFF]/50 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
                     >
                       Re-Verify DB
                     </button>
@@ -642,10 +1090,10 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                     <button
                       type="button"
                       onClick={handleDownloadErrorReport}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 transition-all cursor-pointer"
+                      className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 transition-colors cursor-pointer whitespace-nowrap tabular-nums"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      Export Errors CSV ({errorRows.length})
+                      <span>Export Errors CSV ({errorRows.length})</span>
                     </button>
                   )}
                 </div>
@@ -654,7 +1102,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
               {/* License Seat Limit Warning */}
               {licenseStatus && licenseStatus.seatsLimit > 0 && (
                 <div
-                  className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                  className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 tabular-nums ${
                     seatLimitBlocked
                       ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
                       : 'bg-slate-50 dark:bg-white/[0.02] border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]'
@@ -674,14 +1122,14 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
 
               {/* Filter Row */}
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 flex-wrap">
+                <div className="flex items-center gap-1.5 flex-wrap tabular-nums">
                   <Filter className="w-3.5 h-3.5 text-[#666A86] dark:text-[#A9ACC8]" />
                   <span className="text-xs font-bold text-[#666A86] dark:text-[#A9ACC8]">Filter:</span>
 
                   <button
                     type="button"
                     onClick={() => setFilterMode('all')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                       filterMode === 'all'
                         ? 'bg-[#6D5CF2] text-white'
                         : 'bg-slate-100 dark:bg-[#1D1D3D] text-[#666A86] dark:text-[#A9ACC8]'
@@ -692,7 +1140,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setFilterMode('actionable')}
-                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                       filterMode === 'actionable'
                         ? 'bg-emerald-600 text-white'
                         : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-400'
@@ -704,7 +1152,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFilterMode('updates')}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         filterMode === 'updates'
                           ? 'bg-indigo-600 text-white'
                           : 'bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-400'
@@ -717,7 +1165,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFilterMode('skipped')}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         filterMode === 'skipped'
                           ? 'bg-amber-600 text-white'
                           : 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-400'
@@ -730,7 +1178,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                     <button
                       type="button"
                       onClick={() => setFilterMode('errors')}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap ${
                         filterMode === 'errors'
                           ? 'bg-rose-600 text-white'
                           : 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-400'
@@ -761,6 +1209,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                         <th className="p-2.5">LASTNAME</th>
                         <th className="p-2.5">PHONE NUMBER</th>
                         <th className="p-2.5">EMAIL</th>
+                        <th className="p-2.5">STATUS</th>
                         <th className="p-2.5">ID</th>
                         <th className="p-2.5">DEPARTMENT</th>
                         <th className="p-2.5">HOME CELL GROUP</th>
@@ -783,7 +1232,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                               : 'hover:bg-slate-50 dark:hover:bg-white/5'
                           } transition-colors`}
                         >
-                          <td className="p-2.5 text-center font-mono text-[#666A86] dark:text-[#A9ACC8]">
+                          <td className="p-2.5 text-center font-mono text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
                             {row.rowIndex}
                           </td>
                           <td className="p-2.5">
@@ -820,11 +1269,14 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                           <td className="p-2.5 font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                             {row.data.lastName || <span className="text-rose-500 italic">Missing</span>}
                           </td>
-                          <td className="p-2.5 font-mono text-[#1D1B3A] dark:text-[#F2F2FA]">
+                          <td className="p-2.5 font-mono text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
                             {row.data.phoneE164 || <span className="text-rose-500 italic">Missing</span>}
                           </td>
                           <td className="p-2.5 text-[#666A86] dark:text-[#A9ACC8]">
                             {row.data.email || '-'}
+                          </td>
+                          <td className="p-2.5 text-[#666A86] dark:text-[#A9ACC8]">
+                            {row.data.status || 'member'}
                           </td>
                           <td className="p-2.5 font-mono text-[#6D5CF2]">
                             {row.data.memberId || '-'}
@@ -835,7 +1287,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                           <td className="p-2.5 text-[#666A86] dark:text-[#A9ACC8]">
                             {row.data.homeCellGroup || '-'}
                           </td>
-                          <td className="p-2.5 font-mono text-[#666A86] dark:text-[#A9ACC8]">
+                          <td className="p-2.5 font-mono text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
                             {row.data.dateOfBirth || '-'}
                           </td>
                           <td className="p-2.5 text-[#666A86] dark:text-[#A9ACC8]">
@@ -867,8 +1319,8 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-5 py-3 border-t border-[#E9EBF5] dark:border-[#2D2D55] bg-slate-50/50 dark:bg-white/[0.02] flex items-center justify-between gap-2 shrink-0 flex-wrap">
-          <div className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+        <div className="px-4 sm:px-5 py-3 border-t border-[#E9EBF5] dark:border-[#2D2D55] bg-slate-50/50 dark:bg-white/[0.02] flex items-center justify-between gap-2 shrink-0 flex-wrap">
+          <div className="text-xs text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
             {parsedRows.length > 0 ? (
               <span>
                 Ready to process <b className="text-emerald-600 dark:text-emerald-400">{insertRows.length}</b> new
@@ -894,7 +1346,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 </span>
               </span>
             ) : (
-              <span>Upload or paste members data to preview validation.</span>
+              <span>Upload, paste, or customize an import template to get started.</span>
             )}
           </div>
 
@@ -902,7 +1354,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-bold text-[#666A86] dark:text-[#A9ACC8] hover:bg-slate-200/50 dark:hover:bg-white/5 transition-all cursor-pointer"
+              className="min-h-[38px] px-4 py-2 rounded-xl text-xs font-bold text-[#666A86] dark:text-[#A9ACC8] hover:bg-slate-200/50 dark:hover:bg-white/5 transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -912,7 +1364,7 @@ export const ImportMembersModal: React.FC<ImportMembersModalProps> = ({
                 type="button"
                 onClick={handleFinalImport}
                 disabled={actionableRows.length === 0 || isSubmitting || seatLimitBlocked}
-                className="px-5 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] text-white hover:bg-[#5b4be0] disabled:opacity-50 shadow-sm transition-all flex items-center gap-1.5 cursor-pointer active:scale-95"
+                className="min-h-[38px] px-5 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] text-white hover:bg-[#5b4be0] disabled:opacity-50 shadow-sm transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 {isSubmitting ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />

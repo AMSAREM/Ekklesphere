@@ -34,6 +34,8 @@ import {
   PastoralCareMonitorSummary,
   ServiceAbsenceSweepResult,
   ArkeselOverviewSummary,
+  ResendDomainInfo,
+  ResendOverviewSummary,
 } from '../types/ekklesphere';
 import { canMonitorPastoralCare } from '../constants/portfolios';
 import {
@@ -439,6 +441,9 @@ interface EkklesphereContextType {
   arkeselOverview: ArkeselOverviewSummary | null;
   isLoadingArkeselOverview: boolean;
   refreshArkeselOverview: () => Promise<void>;
+  resendOverview: ResendOverviewSummary | null;
+  isLoadingResendOverview: boolean;
+  refreshResendOverview: () => Promise<void>;
   recordArkeselPurchase: (input: {
     purchasedAt?: string;
     packageName: string;
@@ -462,8 +467,10 @@ interface EkklesphereContextType {
   testPaystackGateway: () => Promise<{ success: boolean; mode?: 'live' | 'test' | 'unconfigured'; message: string }>;
   testResendGateway: () => Promise<{
     success: boolean;
+    permissionScope?: 'full_access' | 'sending_only' | 'unknown';
     domainsCount?: number;
     verifiedDomains?: string[];
+    domains?: ResendDomainInfo[];
     message: string;
   }>;
   sendTestSmsGateway: (
@@ -2522,6 +2529,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
   });
   const [arkeselOverview, setArkeselOverview] = useState<ArkeselOverviewSummary | null>(null);
   const [isLoadingArkeselOverview, setIsLoadingArkeselOverview] = useState(false);
+  const [resendOverview, setResendOverview] = useState<ResendOverviewSummary | null>(null);
+  const [isLoadingResendOverview, setIsLoadingResendOverview] = useState(false);
   const autoAssignSyncedRef = useRef<string>('');
   const [isUsherOnline, setIsUsherOnline] = useState<boolean>(true);
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
@@ -4813,8 +4822,10 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       )
     ) {
       refreshArkeselOverview();
+      refreshResendOverview();
     } else {
       setArkeselOverview(null);
+      setResendOverview(null);
     }
     refreshChurchGroups();
     refreshLeadershipHistory();
@@ -5107,6 +5118,28 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
+  const refreshResendOverview = async (): Promise<void> => {
+    const role = String(currentUser?.role || '').toLowerCase();
+    if (!['admin', 'pastor', 'finance', 'super_admin', 'creator'].includes(role)) {
+      return;
+    }
+    setIsLoadingResendOverview(true);
+    try {
+      const res = await fetch('/api/communications/resend/overview', {
+        headers: getAuthHeaders(),
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (data?.success && data?.overview) {
+        setResendOverview(data.overview);
+      }
+    } catch {
+      // keep previous overview snapshot
+    } finally {
+      setIsLoadingResendOverview(false);
+    }
+  };
+
   const recordArkeselPurchase = async (input: {
     purchasedAt?: string;
     packageName: string;
@@ -5226,6 +5259,9 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       if (patch.arkeselApiKey !== undefined || patch.clearArkeselApiKey) {
         refreshArkeselOverview().catch(() => {});
       }
+      if (patch.resendApiKey !== undefined || patch.clearResendApiKey) {
+        refreshResendOverview().catch(() => {});
+      }
       refreshAuditLogs().catch(() => {});
       const msg = data?.message || 'Encrypted tenant gateway credentials saved.';
       showToast(msg);
@@ -5266,8 +5302,10 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const testResendGateway = async (): Promise<{
     success: boolean;
+    permissionScope?: 'full_access' | 'sending_only' | 'unknown';
     domainsCount?: number;
     verifiedDomains?: string[];
+    domains?: ResendDomainInfo[];
     message: string;
   }> => {
     try {
@@ -5281,18 +5319,23 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         showToast(msg);
         return {
           success: false,
+          permissionScope: data?.permissionScope,
           domainsCount: data?.domainsCount,
           verifiedDomains: data?.verifiedDomains,
+          domains: data?.domains,
           message: msg,
         };
       }
       const msg = data?.message || 'Resend API connection verified.';
       showToast(msg);
+      refreshResendOverview().catch(() => {});
       refreshAuditLogs().catch(() => {});
       return {
         success: true,
+        permissionScope: data?.permissionScope,
         domainsCount: data?.domainsCount,
         verifiedDomains: data?.verifiedDomains,
+        domains: data?.domains,
         message: msg,
       };
     } catch {
@@ -5361,6 +5404,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
       const msg = data.message || `Test email sent via Resend to ${params.recipientEmail}`;
       showToast(msg);
+      refreshResendOverview().catch(() => {});
       refreshAuditLogs().catch(() => {});
       return { success: true, message: msg };
     } catch {
@@ -5392,6 +5436,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       showToast(msg);
       if (params.channel === 'sms') {
         refreshArkeselOverview().catch(() => {});
+      } else if (params.channel === 'email') {
+        refreshResendOverview().catch(() => {});
       }
       refreshAuditLogs().catch(() => {});
       return { success: true, sentCount: data.sentCount, message: msg };
@@ -6508,6 +6554,9 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       arkeselOverview,
       isLoadingArkeselOverview,
       refreshArkeselOverview,
+      resendOverview,
+      isLoadingResendOverview,
+      refreshResendOverview,
       recordArkeselPurchase,
       deleteArkeselPurchase,
       saveTenantGatewayKeys,

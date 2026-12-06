@@ -65,6 +65,7 @@ import {
   getMemberStatusMeta,
   normalizeMemberStatus,
 } from '../../shared/memberStatus';
+import { downloadMemberImportTemplate } from '../../utils/memberImportTemplateDownload';
 import type { MemberStatus } from '../../types/ekklesphere';
 
 interface MemberDirectoryTableProps {
@@ -493,7 +494,24 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              const generated = downloadMemberImportTemplate({
+                variant: 'full',
+                includeSamples: true,
+                churchGroups,
+              });
+              showToast(`Downloaded ${generated.filename}`);
+            }}
+            className="bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF]/60 dark:hover:bg-[#2A2A55] rounded-xl px-3 py-2 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+            title="Download CSV member import template with sample rows"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Import Template</span>
+          </button>
+
           <button
             onClick={onOpenImportModal}
             className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap active:scale-95"

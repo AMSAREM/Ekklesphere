@@ -45,6 +45,11 @@ import { requireActiveLicense } from './src/server/licenseMiddleware.ts';
 import { consoleRouter } from './src/server/consoleRouter.ts';
 import { churchWallStore } from './src/server/churchWallStore.ts';
 import type { ImportDuplicateMode } from './src/shared/memberImportValidation.ts';
+import {
+  generateMemberImportTemplate,
+  type MemberImportTemplateFormat,
+  type MemberImportTemplateVariant,
+} from './src/shared/memberImportTemplate.ts';
 import { MediaProxyError, proxyExternalImage } from './src/server/mediaProxy.ts';
 import {
   buildHtmlFromPlainText,
@@ -54,6 +59,7 @@ import {
   sendArkeselSms,
   sendResendEmail,
   testResendConnection,
+  verifyResendWebhookSignature,
 } from './src/server/communicationsService.ts';
 import {
   initializePaystackTransaction,
@@ -1143,6 +1149,7 @@ app.post(
           subject,
           text: body,
           html: buildHtmlFromPlainText(subject, body, 'Ekklesphere Platform'),
+          replyTo: lead.email,
         }).catch(() => {});
       }
 
@@ -1820,8 +1827,8 @@ const TenantGatewayKeysPatchSchema = z.object({
     .trim()
     .max(300)
     .refine(
-      (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val) || val.length >= 10,
-      'Resend API Key should start with re_.'
+      (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val),
+      'Resend API Key must start with re_ followed by your Resend key characters.'
     )
     .optional(),
   clearResendApiKey: z.boolean().optional(),
@@ -2073,6 +2080,7 @@ app.post(
         metadata: {
           source: resolved.source,
           ok: result.ok,
+          permissionScope: result.permissionScope || 'unknown',
           domainsCount: result.domainsCount,
           verifiedDomains: result.verifiedDomains,
         },
@@ -2084,8 +2092,10 @@ app.post(
           success: false,
           configured: result.configured,
           source: resolved.source,
+          permissionScope: result.permissionScope || 'unknown',
           domainsCount: result.domainsCount,
           verifiedDomains: result.verifiedDomains,
+          domains: result.domains || [],
           error: result.error || 'resend_test_failed',
           message: result.message,
         });
@@ -2095,8 +2105,10 @@ app.post(
         success: true,
         configured: true,
         source: resolved.source,
+        permissionScope: result.permissionScope || 'full_access',
         domainsCount: result.domainsCount,
         verifiedDomains: result.verifiedDomains,
+        domains: result.domains || [],
         message: result.message,
       });
     } catch (err: any) {
@@ -2129,6 +2141,7 @@ app.post(
     const churchName = settingsRes?.settings?.churchName || 'Ekklesphere Church';
     const fromEmail = parsed.data.fromEmail || settingsRes?.settings?.emailFromAddress || undefined;
     const fromName = parsed.data.fromName || settingsRes?.settings?.emailSenderName || churchName;
+    const replyTo = settingsRes?.settings?.contactEmail || req.user?.email || undefined;
     const subject = parsed.data.subject || `${churchName} — Resend Email Gateway Verification`;
     const text =
       parsed.data.message ||
@@ -2142,6 +2155,11 @@ app.post(
       to: [parsed.data.recipientEmail],
       subject,
       text,
+      replyTo,
+      tags: [
+        { name: 'type', value: 'test_email' },
+        { name: 'org', value: req.organizationId! },
+      ],
     });
 
     if (!result.ok) {
@@ -2168,6 +2186,7 @@ app.post(
         keySource: resolvedResend.source,
         from: result.from,
         recipient: parsed.data.recipientEmail,
+        subject,
         emailIds: result.emailIds,
       },
       ipAddress: getClientIpKey(req),
@@ -2327,6 +2346,11 @@ app.post(
           to: emails,
           subject,
           text: body,
+          replyTo: settings.contactEmail || undefined,
+          tags: [
+            { name: 'type', value: 'broadcast' },
+            { name: 'org', value: orgId },
+          ],
         });
 
         if (!emailResult.ok) {
@@ -2353,6 +2377,8 @@ app.post(
             keySource: resolvedResend.source,
             from: emailResult.from,
             audience,
+            subject,
+            emailIds: emailResult.emailIds.slice(0, 20),
             sentCount: emailResult.sentCount,
             failedCount: emailResult.failedCount,
           },
@@ -2365,6 +2391,7 @@ app.post(
           provider: 'Resend Email',
           sentCount: emailResult.sentCount,
           matchedMembersCount: targetMembers.length,
+          emailIds: emailResult.emailIds,
           message: emailResult.message,
         });
       }
@@ -2439,6 +2466,118 @@ app.get(
       return res.status(500).json({
         error: 'arkesel_overview_failed',
         message: err?.message || 'Unable to load Arkesel SMS credits and usage overview.',
+      });
+    }
+  }
+);
+
+app.get(
+  '/api/communications/resend/overview',
+  requireAuthRole('admin', 'pastor', 'finance', 'super_admin', 'creator'),
+  requireActiveLicense,
+  async (req: Request, res: Response) => {
+    try {
+      const overview = await platformStore.getResendOverview(req.organizationId!);
+      return res.status(200).json({
+        success: true,
+        overview,
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: 'resend_overview_failed',
+        message: err?.message || 'Unable to load Resend email domain & delivery overview.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/communications/webhooks/resend/:organizationId?',
+  async (req: Request, res: Response) => {
+    try {
+      const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
+      if (!webhookSecret) {
+        return res.status(503).json({
+          error: 'resend_webhook_unconfigured',
+          message: 'RESEND_WEBHOOK_SECRET is not configured on the server.',
+        });
+      }
+
+      const rawBody: Buffer | string = (req as any).rawBody || JSON.stringify(req.body || {});
+      const svixId = Array.isArray(req.headers['svix-id'])
+        ? req.headers['svix-id'][0]
+        : req.headers['svix-id'];
+      const svixTimestamp = Array.isArray(req.headers['svix-timestamp'])
+        ? req.headers['svix-timestamp'][0]
+        : req.headers['svix-timestamp'];
+      const svixSignature = Array.isArray(req.headers['svix-signature'])
+        ? req.headers['svix-signature'][0]
+        : req.headers['svix-signature'];
+
+      const valid = verifyResendWebhookSignature({
+        webhookSecret,
+        rawBody,
+        svixId,
+        svixTimestamp,
+        svixSignature,
+      });
+      if (!valid) {
+        return res.status(401).json({
+          error: 'invalid_webhook_signature',
+          message: 'Invalid Resend webhook signature.',
+        });
+      }
+
+      const eventType = String(req.body?.type || '').trim().toLowerCase();
+      const data = (req.body?.data || {}) as Record<string, any>;
+      const paramOrg = req.params.organizationId?.trim().toLowerCase() || '';
+      const tagOrg =
+        Array.isArray(data?.tags)
+          ? String(data.tags.find((t: any) => String(t?.name || '') === 'org')?.value || '')
+              .trim()
+              .toLowerCase()
+          : data?.tags && typeof data.tags === 'object' && typeof data.tags.org === 'string'
+          ? data.tags.org.trim().toLowerCase()
+          : '';
+      const orgId = paramOrg || tagOrg;
+
+      const statusMap: Record<string, string> = {
+        'email.sent': 'sent',
+        'email.delivered': 'delivered',
+        'email.delivery_delayed': 'delivery_delayed',
+        'email.bounced': 'bounced',
+        'email.complained': 'complained',
+      };
+      const deliveryStatus = statusMap[eventType] || 'sent';
+      const emailId = String(data?.email_id || '').trim();
+      const toList = Array.isArray(data?.to)
+        ? data.to.map((v: unknown) => String(v || '').trim()).filter(Boolean)
+        : [];
+
+      if (orgId && /^[0-9a-f-]{8,64}$/i.test(orgId)) {
+        await platformStore.appendAuditLog({
+          organizationId: orgId,
+          actorEmail: 'resend-webhook@ekklesphere.church',
+          actorRole: 'system',
+          action: 'resend.webhook_event',
+          targetType: 'email_gateway',
+          targetId: emailId || orgId,
+          metadata: {
+            eventType,
+            deliveryStatus,
+            emailId: emailId || null,
+            recipientCount: toList.length,
+            subject: data?.subject ? String(data.subject).slice(0, 140) : null,
+          },
+          ipAddress: getClientIpKey(req),
+        });
+      }
+
+      return res.status(200).json({ received: true, eventType, deliveryStatus });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: 'resend_webhook_error',
+        message: err?.message || 'Error processing Resend webhook.',
       });
     }
   }
@@ -4460,6 +4599,65 @@ const normalizeImportDuplicateMode = (raw: unknown): ImportDuplicateMode | null 
   }
   return null;
 };
+
+app.get(
+  '/api/members/import/template',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const rawVariant =
+      typeof req.query.variant === 'string' ? req.query.variant.trim().toLowerCase() : 'full';
+    if (rawVariant !== 'full' && rawVariant !== 'essential') {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: 'variant must be one of: full, essential',
+      });
+    }
+
+    const rawFormat =
+      typeof req.query.format === 'string' ? req.query.format.trim().toLowerCase() : 'csv';
+    if (rawFormat !== 'csv' && rawFormat !== 'tsv') {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: 'format must be one of: csv, tsv',
+      });
+    }
+
+    const rawSamples =
+      typeof req.query.samples === 'string' ? req.query.samples.trim().toLowerCase() : 'false';
+    if (!['true', 'false', '1', '0', ''].includes(rawSamples)) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: 'samples must be true or false',
+      });
+    }
+
+    const variant: MemberImportTemplateVariant = rawVariant === 'essential' ? 'essential' : 'full';
+    const format: MemberImportTemplateFormat = rawFormat === 'tsv' ? 'tsv' : 'csv';
+    const includeSamples = rawSamples === 'true' || rawSamples === '1';
+
+    let churchGroups: Awaited<ReturnType<typeof platformStore.listChurchGroups>> = [];
+    if (includeSamples && req.organizationId) {
+      try {
+        churchGroups = await platformStore.listChurchGroups(req.organizationId);
+      } catch {
+        churchGroups = [];
+      }
+    }
+
+    const template = generateMemberImportTemplate({
+      variant,
+      format,
+      includeSamples,
+      includeBom: format === 'csv',
+      churchGroups,
+    });
+
+    res.setHeader('Content-Type', template.mimeType);
+    res.setHeader('Content-Disposition', `attachment; filename="${template.filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(200).send(template.content);
+  }
+);
 
 app.post(
   '/api/members/import/validate',

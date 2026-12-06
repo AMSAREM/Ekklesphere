@@ -1036,3 +1036,52 @@ export interface ArkeselOverviewSummary {
   purchases: ArkeselCreditPurchase[];
 }
 
+export interface ResendDomainInfo {
+  id: string;
+  name: string;
+  status: string;
+  region?: string;
+  createdAt?: string;
+}
+
+export interface ResendSentEmailLog {
+  id: string;
+  source: 'broadcast' | 'pastoral' | 'test' | 'resend_api' | 'webhook';
+  from: string;
+  recipientLabel: string;
+  recipientCount: number;
+  subject: string;
+  status: 'sent' | 'delivered' | 'bounced' | 'complained' | 'delivery_delayed' | 'failed' | 'scheduled';
+  sentAt: string;
+  provider: string;
+  providerMessageId?: string;
+  errorMessage?: string;
+}
+
+export interface ResendOverviewSummary {
+  configured: boolean;
+  source: 'tenant' | 'platform_env' | 'none';
+  keyMasked: string | null;
+  permissionScope: 'full_access' | 'sending_only' | 'unknown';
+  fromEmail: string;
+  fromName: string;
+  defaultFromEmail: string;
+  webhookConfigured: boolean;
+  domainsCount: number;
+  verifiedDomains: string[];
+  domains: ResendDomainInfo[];
+  domainsError?: string | null;
+  usage: {
+    totalEmailsSent: number;
+    totalRecipientsReached: number;
+    broadcastCount: number;
+    pastoralEmailCount: number;
+    testEmailCount: number;
+    deliveredCount: number;
+    bouncedCount: number;
+    resendApiLogsCount: number;
+    lastSentAt: string | null;
+  };
+  recentEmails: ResendSentEmailLog[];
+}
+

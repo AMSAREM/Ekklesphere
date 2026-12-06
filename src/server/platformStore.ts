@@ -29,8 +29,10 @@ import {
   estimateSmsCredits,
   fetchArkeselBalanceDetails,
   fetchArkeselSmsHistory,
+  fetchResendRecentEmails,
   sendArkeselSms,
   sendResendEmail,
+  testResendConnection,
   normalizeArkeselPhone,
 } from './communicationsService.ts';
 import { churchWallStore } from './churchWallStore.ts';
@@ -96,6 +98,8 @@ import type {
   PlatformFeatureFlag,
   PublicEnrolledChurch,
   PublicLandingOverview,
+  ResendOverviewSummary,
+  ResendSentEmailLog,
   ServiceAbsenceSweepResult,
   SupportGrantSession,
   SystemLicense,
@@ -5656,6 +5660,231 @@ class PlatformStore {
       },
       recentMessages: mergedMessages.slice(0, 50),
       purchases,
+    };
+  }
+
+  public async getResendOverview(organizationId: string): Promise<ResendOverviewSummary> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+
+    const [gatewaySummary, resolvedResend, settingsRes, auditLogs, pastoralDispatches] =
+      await Promise.all([
+        this.getTenantGatewayConfigSummary(orgId),
+        this.getResolvedResendApiKey(orgId),
+        this.getSystemSettings(orgId).catch(() => null),
+        this.listAuditLogs({ organizationId: orgId, limit: 250 }).catch(() => [] as ConsoleAuditLogRecord[]),
+        this.listPastoralCareDispatches(orgId, 250).catch(() => [] as PastoralCareDispatch[]),
+      ]);
+
+    const defaultFromEmail =
+      (process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev').trim() || 'onboarding@resend.dev';
+    const fromEmail =
+      (settingsRes?.settings?.emailFromAddress || '').trim() || defaultFromEmail;
+    const fromName =
+      (settingsRes?.settings?.emailSenderName || settingsRes?.settings?.churchName || '').trim() ||
+      (process.env.RESEND_FROM_NAME || 'Ekklesphere Church').trim() ||
+      'Ekklesphere Church';
+
+    const [connRes, apiEmailsRes] = resolvedResend.apiKey
+      ? await Promise.all([
+          testResendConnection({ apiKey: resolvedResend.apiKey }),
+          resolvedResend.source === 'tenant'
+            ? fetchResendRecentEmails({ apiKey: resolvedResend.apiKey, limit: 30 })
+            : Promise.resolve({
+                ok: false,
+                emails: [] as ResendSentEmailLog[],
+                error: null,
+              }),
+        ])
+      : [
+          {
+            ok: false,
+            configured: false,
+            permissionScope: 'unknown' as const,
+            domainsCount: 0,
+            verifiedDomains: [] as string[],
+            domains: [],
+            message: '',
+            error: undefined,
+          },
+          { ok: false, emails: [] as ResendSentEmailLog[], error: null },
+        ];
+
+    const webhookStatusByEmailId = new Map<string, ResendSentEmailLog['status']>();
+    let deliveredWebhookCount = 0;
+    let bouncedWebhookCount = 0;
+
+    for (const row of auditLogs) {
+      if (row.action !== 'resend.webhook_event') continue;
+      const meta = (row.metadata || {}) as Record<string, any>;
+      const eventStatus = String(meta.deliveryStatus || '').toLowerCase();
+      const emailId = String(meta.emailId || '').trim();
+      if (eventStatus === 'delivered') deliveredWebhookCount += 1;
+      if (eventStatus === 'bounced' || eventStatus === 'complained') bouncedWebhookCount += 1;
+      if (
+        emailId &&
+        (eventStatus === 'delivered' ||
+          eventStatus === 'bounced' ||
+          eventStatus === 'complained' ||
+          eventStatus === 'delivery_delayed' ||
+          eventStatus === 'sent')
+      ) {
+        if (!webhookStatusByEmailId.has(emailId)) {
+          webhookStatusByEmailId.set(emailId, eventStatus);
+        }
+      }
+    }
+
+    const orgEmails: ResendSentEmailLog[] = [];
+    let broadcastCount = 0;
+    let testEmailCount = 0;
+    let pastoralEmailCount = 0;
+    let totalRecipientsReached = 0;
+
+    for (const row of auditLogs) {
+      const meta = (row.metadata || {}) as Record<string, any>;
+      if (row.action === 'communication.broadcast_email') {
+        const sentCount = Math.max(0, Number(meta.sentCount || 0));
+        const failedCount = Math.max(0, Number(meta.failedCount || 0));
+        const emailIds = Array.isArray(meta.emailIds) ? meta.emailIds.map(String) : [];
+        const firstId = emailIds[0];
+        const statusOverride = firstId ? webhookStatusByEmailId.get(firstId) : undefined;
+        broadcastCount += 1;
+        totalRecipientsReached += sentCount;
+        orgEmails.push({
+          id: `audit-${row.id}`,
+          source: 'broadcast',
+          from: String(meta.from || fromEmail),
+          recipientLabel: meta.audience
+            ? `Audience: ${String(meta.audience)} (${sentCount})`
+            : `${sentCount} recipient(s)`,
+          recipientCount: sentCount,
+          subject: String(meta.subject || 'Congregational Email Broadcast'),
+          status: statusOverride || (sentCount === 0 && failedCount > 0 ? 'failed' : 'sent'),
+          sentAt: row.createdAt,
+          provider: String(meta.provider || 'Resend Email'),
+          providerMessageId: firstId,
+        });
+      } else if (row.action === 'email.test_sent_live') {
+        const emailIds = Array.isArray(meta.emailIds) ? meta.emailIds.map(String) : [];
+        const firstId = emailIds[0];
+        const statusOverride = firstId ? webhookStatusByEmailId.get(firstId) : undefined;
+        testEmailCount += 1;
+        totalRecipientsReached += 1;
+        orgEmails.push({
+          id: `audit-${row.id}`,
+          source: 'test',
+          from: String(meta.from || fromEmail),
+          recipientLabel: String(meta.recipient || 'Test recipient'),
+          recipientCount: 1,
+          subject: String(meta.subject || 'Resend Email Gateway Verification'),
+          status: statusOverride || 'sent',
+          sentAt: row.createdAt,
+          provider: String(meta.provider || 'Resend Email'),
+          providerMessageId: firstId,
+        });
+      }
+    }
+
+    for (const d of pastoralDispatches) {
+      if (d.channel !== 'email') continue;
+      const isSent = d.status === 'sent';
+      if (isSent) {
+        pastoralEmailCount += 1;
+        totalRecipientsReached += 1;
+      }
+      orgEmails.push({
+        id: `disp-${d.id}`,
+        source: 'pastoral',
+        from: fromEmail,
+        recipientLabel: d.recipientName
+          ? `${d.recipientName}${d.recipientEmail ? ` · ${d.recipientEmail}` : ''}`
+          : d.recipientEmail || 'Member',
+        recipientCount: 1,
+        subject:
+          d.dispatchType === 'leader_reminder'
+            ? 'Leader Care Reminder'
+            : d.dispatchType === 'absent_member_alert'
+            ? 'Absentee Care Alert'
+            : 'Pastoral Care Email',
+        status: isSent ? 'sent' : 'failed',
+        sentAt: d.createdAt,
+        provider: d.provider || 'Resend Email',
+        errorMessage: d.errorMessage,
+      });
+    }
+
+    const includeProviderLogs = resolvedResend.source === 'tenant' && apiEmailsRes.ok;
+    const resendApiLogs = includeProviderLogs ? apiEmailsRes.emails : [];
+    const mergedEmails: ResendSentEmailLog[] = [...orgEmails];
+
+    if (includeProviderLogs) {
+      for (const apiLog of resendApiLogs) {
+        const apiTime = new Date(apiLog.sentAt).getTime();
+        const isDuplicate = orgEmails.some((localLog) => {
+          if (
+            apiLog.providerMessageId &&
+            localLog.providerMessageId &&
+            apiLog.providerMessageId === localLog.providerMessageId
+          ) {
+            return true;
+          }
+          const localTime = new Date(localLog.sentAt).getTime();
+          const closeInTime =
+            Number.isFinite(apiTime) &&
+            Number.isFinite(localTime) &&
+            Math.abs(apiTime - localTime) <= 120_000;
+          return (
+            closeInTime &&
+            apiLog.subject &&
+            localLog.subject &&
+            apiLog.subject.toLowerCase() === localLog.subject.toLowerCase()
+          );
+        });
+        if (!isDuplicate) {
+          mergedEmails.push(apiLog);
+        }
+      }
+    }
+
+    mergedEmails.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+
+    const orgSentDispatches = broadcastCount + testEmailCount + pastoralEmailCount;
+    const totalEmailsSent =
+      resolvedResend.source === 'tenant'
+        ? Math.max(orgSentDispatches, resendApiLogs.length)
+        : orgSentDispatches;
+    const deliveredApiCount = mergedEmails.filter((e) => e.status === 'delivered').length;
+    const bouncedApiCount = mergedEmails.filter(
+      (e) => e.status === 'bounced' || e.status === 'complained' || e.status === 'failed'
+    ).length;
+
+    return {
+      configured: gatewaySummary.resendConfigured,
+      source: gatewaySummary.resendSource,
+      keyMasked: gatewaySummary.resendKeyMasked,
+      permissionScope: connRes.permissionScope || 'unknown',
+      fromEmail,
+      fromName,
+      defaultFromEmail,
+      webhookConfigured: Boolean((process.env.RESEND_WEBHOOK_SECRET || '').trim()),
+      domainsCount: connRes.domainsCount || 0,
+      verifiedDomains: connRes.verifiedDomains || [],
+      domains: connRes.domains || [],
+      domainsError:
+        resolvedResend.apiKey && !connRes.ok ? connRes.message || 'Unable to inspect domains' : null,
+      usage: {
+        totalEmailsSent,
+        totalRecipientsReached,
+        broadcastCount,
+        pastoralEmailCount,
+        testEmailCount,
+        deliveredCount: Math.max(deliveredWebhookCount, deliveredApiCount),
+        bouncedCount: Math.max(bouncedWebhookCount, bouncedApiCount),
+        resendApiLogsCount: resendApiLogs.length,
+        lastSentAt: mergedEmails[0]?.sentAt || null,
+      },
+      recentEmails: mergedEmails.slice(0, 50),
     };
   }
 

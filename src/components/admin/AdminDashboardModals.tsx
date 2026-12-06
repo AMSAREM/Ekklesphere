@@ -20,6 +20,7 @@ import {
   ChurchGroup,
   FollowupTask,
   Person,
+  ResendOverviewSummary,
   ServiceInstance,
   SystemSettings,
 } from '../../types/ekklesphere';
@@ -746,6 +747,8 @@ export interface BroadcastModalProps {
   communicationStatus?: CommunicationStatusSnapshot;
   arkeselOverview?: ArkeselOverviewSummary | null;
   onRefreshArkeselOverview?: () => void;
+  resendOverview?: ResendOverviewSummary | null;
+  onRefreshResendOverview?: () => void;
   onSendBroadcast?: (params: {
     channel: 'push' | 'sms' | 'email';
     audience: string;
@@ -774,6 +777,8 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     communicationStatus,
     arkeselOverview,
     onRefreshArkeselOverview,
+    resendOverview,
+    onRefreshResendOverview,
     onSendBroadcast,
     onOpenGatewaySettings,
     onOpenPilotCredentialSms,
@@ -810,24 +815,32 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     const visitorsCount = members.filter((m) => m.status === 'visitor').length;
     const officersCount = members.filter((m) => isPastoralOfficerOrLeader(m)).length;
 
-    const getRecipientCount = (): number => {
-      if (audience === 'all') return members.length;
-      if (audience === 'active') return activeMembersCount;
-      if (audience === 'inactive') return inactiveMembersCount;
-      if (audience === 'backsliders') return backslidersCount;
-      if (audience === 'stopped') return stoppedChurchCount;
-      if (audience === 'absent') return absentMembersCount;
-      if (audience === 'visitors') return visitorsCount;
-      if (audience === 'officers') return officersCount;
-      return members.filter((m) => memberMatchesChurchGroup(m, audience)).length;
+    const getAudienceMembers = (): Person[] => {
+      if (audience === 'all') return members;
+      if (audience === 'active') return members.filter((m) => (m.status || 'member') === 'member');
+      if (audience === 'inactive') return members.filter((m) => m.status === 'inactive');
+      if (audience === 'backsliders') return members.filter((m) => m.status === 'backslider');
+      if (audience === 'stopped') return members.filter((m) => m.status === 'stopped');
+      if (audience === 'absent')
+        return members.filter((m) => (m.consecutiveAbsences || 0) >= safeThreshold);
+      if (audience === 'visitors') return members.filter((m) => m.status === 'visitor');
+      if (audience === 'officers') return members.filter((m) => isPastoralOfficerOrLeader(m));
+      return members.filter((m) => memberMatchesChurchGroup(m, audience));
     };
 
-    const recipientCount = getRecipientCount();
+    const audienceMembers = getAudienceMembers();
+    const recipientCount = audienceMembers.length;
+    const validEmailCount = audienceMembers.filter((m) =>
+      /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(String(m.email || '').trim())
+    ).length;
 
     const effectiveSenderId =
       smsSenderId || communicationStatus?.defaultSmsSenderId || 'EKKLESPHERE';
     const effectiveFromEmail =
-      emailFromAddress || communicationStatus?.defaultFromEmail || 'Env default sender';
+      emailFromAddress ||
+      resendOverview?.fromEmail ||
+      communicationStatus?.defaultFromEmail ||
+      'onboarding@resend.dev';
     const effectiveFromName =
       emailSenderName || churchName || communicationStatus?.defaultFromName || 'Church Office';
     const smsFullText =
@@ -1075,6 +1088,56 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                       >
                         Open Pilot Credential SMS →
                       </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {channel === 'email' && (
+                <div className="mt-2 p-2.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-1.5 tabular-nums">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
+                    <span className="font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Resend Email Snapshot
+                    </span>
+                    {onRefreshResendOverview && (
+                      <button
+                        type="button"
+                        onClick={onRefreshResendOverview}
+                        className="inline-flex items-center gap-1 text-[#6D5CF2] dark:text-[#9D90FF] font-semibold hover:underline cursor-pointer"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>Sync</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div>
+                      <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Emails Valid</div>
+                      <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        {validEmailCount} / {recipientCount}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Domains</div>
+                      <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                        {resendOverview?.permissionScope === 'sending_only'
+                          ? 'Sending Key'
+                          : resendOverview?.verifiedDomains && resendOverview.verifiedDomains.length > 0
+                          ? `${resendOverview.verifiedDomains.length} verified`
+                          : 'onboarding'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Sent Total</div>
+                      <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        {(resendOverview?.usage?.totalEmailsSent ?? 0).toLocaleString()} sent
+                      </div>
+                    </div>
+                  </div>
+                  {validEmailCount === 0 && recipientCount > 0 && (
+                    <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                      <AlertCircle className="w-3 h-3 shrink-0" />
+                      <span>None of the {recipientCount} matched members have a valid email address on file.</span>
                     </div>
                   )}
                 </div>

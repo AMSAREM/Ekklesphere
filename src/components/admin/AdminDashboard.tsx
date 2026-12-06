@@ -265,6 +265,8 @@ export const AdminDashboard: React.FC = () => {
     communicationStatus,
     arkeselOverview,
     refreshArkeselOverview,
+    resendOverview,
+    refreshResendOverview,
     sendCommunicationBroadcast,
     currentService,
     hasScheduledService,
@@ -2998,6 +3000,8 @@ export const AdminDashboard: React.FC = () => {
         communicationStatus={communicationStatus}
         arkeselOverview={arkeselOverview}
         onRefreshArkeselOverview={refreshArkeselOverview}
+        resendOverview={resendOverview}
+        onRefreshResendOverview={refreshResendOverview}
         onSendBroadcast={sendCommunicationBroadcast}
         onOpenGatewaySettings={() => requestOpenSettings('gateways')}
         onOpenPilotCredentialSms={
@@ -3062,6 +3066,7 @@ export const AdminDashboard: React.FC = () => {
         onValidateRemote={validateMemberImportRemote}
         onImportComplete={(imported, options) => batchImportMembers(imported, options)}
         existingMembers={members}
+        churchGroups={churchGroups}
       />
 
       {/* Mobile Quick Actions Sheet (Small Screens & Viewports) */}

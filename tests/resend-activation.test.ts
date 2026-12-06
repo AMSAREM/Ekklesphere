@@ -271,4 +271,184 @@ describe('Resend Email Gateway Activation, Encrypted Per-Tenant Key & Verificati
     expect(resolved.source).toBe('tenant');
     expect(resolved.apiKey).toBe('re_premigration_fallback_1234');
   });
+
+  it('handles restricted sending-only Resend keys, sanitizes headers, retries 429 rate limits, and rejects non-Resend key prefixes', async () => {
+    const { sendResendEmail, testResendConnection } = await import(
+      '../src/server/communicationsService'
+    );
+
+    // Rejects mistyped Paystack secret pasted into Resend API key field
+    const invalidPrefixRes = await request(app)
+      .put('/api/system-settings/gateways')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resendApiKey: 'sk_live_not_a_resend_key_1234' });
+    expect(invalidPrefixRes.status).toBe(400);
+    expect(invalidPrefixRes.body.error).toBe('validation_error');
+
+    // Accepts a sending-only restricted Resend API key gracefully
+    const restrictedFetch = vi.fn(async () => ({
+      ok: false,
+      status: 401,
+      json: async () => ({
+        name: 'restricted_api_key',
+        message: 'This API key is restricted to only send emails',
+      }),
+    }));
+    const conn = await testResendConnection({
+      apiKey: 're_sending_only_123456',
+      fetchImpl: restrictedFetch as unknown as typeof fetch,
+    });
+    expect(conn.ok).toBe(true);
+    expect(conn.permissionScope).toBe('sending_only');
+    expect(conn.verifiedDomains).toEqual([]);
+
+    // Sanitizes header display name against CRLF/angle-bracket injection & retries 429 once
+    let callCount = 0;
+    const sendFetch = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      callCount++;
+      if (callCount === 1) {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({ message: 'Too many requests' }),
+        } as Response;
+      }
+      const parsedBody = JSON.parse(String(init?.body || '{}'));
+      expect(parsedBody.from).toBe('Grace Church Bcc: attacker@evil.com <care@gracechurch.org>');
+      expect(parsedBody.from).not.toContain('\n');
+      expect(parsedBody.from).not.toContain('\r');
+      expect(parsedBody.subject).toBe('Sunday Notice');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 're_retry_ok_99' }),
+      } as Response;
+    });
+
+    const sendRes = await sendResendEmail({
+      apiKey: 're_sending_only_123456',
+      fromEmail: 'care@gracechurch.org',
+      fromName: 'Grace Church\r\nBcc: attacker@evil.com',
+      to: ['member@gracechurch.org'],
+      subject: 'Sunday\r\nNotice',
+      text: 'Worship starts at 8:30 AM.',
+      fetchImpl: sendFetch as unknown as typeof fetch,
+    });
+    expect(sendRes.ok).toBe(true);
+    expect(sendRes.emailIds).toEqual(['re_retry_ok_99']);
+    expect(sendFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('loads /api/communications/resend/overview and verifies Resend Svix webhook delivery events', async () => {
+    const { createHmac } = await import('crypto');
+
+    await request(app)
+      .put('/api/system-settings/gateways')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ resendApiKey: 're_tenant_overview_8899' });
+
+    globalThis.fetch = vi.fn(async (url: RequestInfo | URL) => {
+      const target = String(url);
+      if (target === 'https://api.resend.com/domains') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [{ id: 'dom_live', name: 'mail.calvary.org', status: 'verified', region: 'eu-west-1' }],
+          }),
+        } as Response;
+      }
+      if (target.startsWith('https://api.resend.com/emails?limit=')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [
+              {
+                id: 're_live_101',
+                from: 'Calvary Chapel <noreply@mail.calvary.org>',
+                to: ['elder@calvary.org'],
+                subject: 'Weekly Elder Prayer',
+                last_event: 'delivered',
+                created_at: new Date().toISOString(),
+              },
+            ],
+          }),
+        } as Response;
+      }
+      if (target === 'https://api.resend.com/emails') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ id: 're_test_webhook_202' }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch URL: ${target}`);
+    }) as unknown as typeof fetch;
+
+    // Dispatch a test email first so an audit record exists
+    const testSend = await request(app)
+      .post('/api/system-settings/test-email')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ recipientEmail: 'pastor@calvary.org' });
+    expect(testSend.status).toBe(200);
+
+    // Webhook fails closed (503) when RESEND_WEBHOOK_SECRET is unset
+    const unconfiguredWebhook = await request(app)
+      .post(`/api/communications/webhooks/resend/${TEST_ANCHOR_ORGANIZATION_ID}`)
+      .send({ type: 'email.delivered', data: { email_id: 're_test_webhook_202' } });
+    expect(unconfiguredWebhook.status).toBe(503);
+
+    // Configure Svix webhook secret and reject invalid signature with 401
+    const rawSecret = Buffer.from('super-secret-resend-webhook-key-32b').toString('base64');
+    process.env.RESEND_WEBHOOK_SECRET = `whsec_${rawSecret}`;
+
+    const badSig = await request(app)
+      .post(`/api/communications/webhooks/resend/${TEST_ANCHOR_ORGANIZATION_ID}`)
+      .set('svix-id', 'msg_bad_1')
+      .set('svix-timestamp', String(Math.floor(Date.now() / 1000)))
+      .set('svix-signature', 'v1,invalid_sig')
+      .send({ type: 'email.delivered', data: { email_id: 're_test_webhook_202' } });
+    expect(badSig.status).toBe(401);
+
+    // Valid Svix signature updates email delivery telemetry in overview
+    const payload = JSON.stringify({
+      type: 'email.delivered',
+      data: {
+        email_id: 're_test_webhook_202',
+        to: ['pastor@calvary.org'],
+        subject: 'Resend Verification',
+      },
+    });
+    const svixId = 'msg_ok_1001';
+    const svixTs = String(Math.floor(Date.now() / 1000));
+    const expectedSig = createHmac('sha256', Buffer.from(rawSecret, 'base64'))
+      .update(`${svixId}.${svixTs}.${payload}`)
+      .digest('base64');
+
+    const okWebhook = await request(app)
+      .post(`/api/communications/webhooks/resend/${TEST_ANCHOR_ORGANIZATION_ID}`)
+      .set('Content-Type', 'application/json')
+      .set('svix-id', svixId)
+      .set('svix-timestamp', svixTs)
+      .set('svix-signature', `v1,${expectedSig}`)
+      .send(payload);
+    expect(okWebhook.status).toBe(200);
+    expect(okWebhook.body.deliveryStatus).toBe('delivered');
+
+    const overviewRes = await request(app)
+      .get('/api/communications/resend/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(overviewRes.status).toBe(200);
+    expect(overviewRes.body.success).toBe(true);
+    expect(overviewRes.body.overview.verifiedDomains).toEqual(['mail.calvary.org']);
+    expect(overviewRes.body.overview.usage.deliveredCount).toBeGreaterThanOrEqual(1);
+    expect(
+      overviewRes.body.overview.recentEmails.some(
+        (e: any) => e.providerMessageId === 're_test_webhook_202' && e.status === 'delivered'
+      )
+    ).toBe(true);
+
+    delete process.env.RESEND_WEBHOOK_SECRET;
+  });
 });

@@ -1,4 +1,9 @@
-import type { ArkeselSentMessageLog } from '../types/ekklesphere';
+import { createHmac, timingSafeEqual } from 'crypto';
+import type {
+  ArkeselSentMessageLog,
+  ResendDomainInfo,
+  ResendSentEmailLog,
+} from '../types/ekklesphere';
 
 /**
  * Server-side Communication Gateways:
@@ -45,8 +50,10 @@ export interface ResendEmailResult {
 export interface ResendConnectionTestResult {
   ok: boolean;
   configured: boolean;
+  permissionScope?: 'full_access' | 'sending_only' | 'unknown';
   domainsCount: number;
   verifiedDomains: string[];
+  domains?: ResendDomainInfo[];
   message: string;
   error?: string;
 }
@@ -481,6 +488,57 @@ export async function fetchArkeselSmsHistory(params: {
   }
 }
 
+const EMAIL_ADDRESS_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+export function sanitizeEmailDisplayName(name?: string | null): string {
+  return String(name || '')
+    .replace(/[\r\n\0<>"]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+}
+
+export function sanitizeEmailHeaderText(text?: string | null, maxLen = 200): string {
+  return String(text || '')
+    .replace(/[\r\n\0]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function formatResendApiError(statusCode: number, data: any, fallbackEmail: string): string {
+  const rawMsg = String(data?.message || data?.error || '').trim();
+  const domainPart = fallbackEmail.includes('@') ? fallbackEmail.split('@')[1] : 'sender domain';
+  if (/domain.*not verified|verify.*domain|not verified/i.test(rawMsg)) {
+    return `${rawMsg} Verify "${domainPart}" in Resend Domains or use onboarding@resend.dev for test sends.`;
+  }
+  if (statusCode === 401 || statusCode === 403) {
+    return rawMsg || `Resend rejected the request (HTTP ${statusCode}). Check your Resend API key and sender domain verification.`;
+  }
+  if (statusCode === 429) {
+    return rawMsg || 'Resend API rate limit reached (HTTP 429). Please retry shortly.';
+  }
+  return rawMsg || `Resend Email failed with HTTP ${statusCode}.`;
+}
+
+async function fetchWithTimeout(
+  doFetch: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs = 15000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await doFetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function sendResendEmail(params: {
   fromEmail?: string;
   fromName?: string;
@@ -490,21 +548,57 @@ export async function sendResendEmail(params: {
   text: string;
   html?: string;
   replyTo?: string;
+  tags?: Array<{ name: string; value: string }>;
+  idempotencyKey?: string;
   apiKey?: string;
   fetchImpl?: typeof fetch;
 }): Promise<ResendEmailResult> {
   const status = getCommunicationGatewayStatus();
   const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? '').trim();
-  const cleanFromEmail = (params.fromEmail || status.defaultFromEmail || 'onboarding@resend.dev').trim();
-  const cleanFromName = (params.fromName || params.organizationName || status.defaultFromName).trim();
+  const cleanFromEmail = sanitizeEmailHeaderText(
+    params.fromEmail || status.defaultFromEmail || 'onboarding@resend.dev',
+    160
+  ).toLowerCase();
+  const cleanFromName = sanitizeEmailDisplayName(
+    params.fromName || params.organizationName || status.defaultFromName
+  );
   const fromHeader = cleanFromName ? `${cleanFromName} <${cleanFromEmail}>` : cleanFromEmail;
+  const cleanSubject = sanitizeEmailHeaderText(params.subject, 200);
+  const cleanReplyTo = sanitizeEmailHeaderText(params.replyTo || '', 160).toLowerCase();
 
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!EMAIL_ADDRESS_REGEX.test(cleanFromEmail)) {
+    return {
+      ok: false,
+      configured: Boolean(apiKey),
+      provider: 'Resend Email',
+      from: cleanFromEmail,
+      sentCount: 0,
+      failedCount: 0,
+      emailIds: [],
+      message: 'Valid From email address is required (e.g. onboarding@resend.dev or noreply@yourchurch.org).',
+      error: 'INVALID_FROM_EMAIL',
+    };
+  }
+
+  if (!cleanSubject) {
+    return {
+      ok: false,
+      configured: Boolean(apiKey),
+      provider: 'Resend Email',
+      from: fromHeader,
+      sentCount: 0,
+      failedCount: 0,
+      emailIds: [],
+      message: 'Email subject cannot be empty.',
+      error: 'NO_EMAIL_SUBJECT',
+    };
+  }
+
   const recipients = Array.from(
     new Set(
       params.to
-        .map((e) => String(e || '').trim().toLowerCase())
-        .filter((e) => emailRegex.test(e))
+        .map((e) => sanitizeEmailHeaderText(String(e || ''), 160).toLowerCase())
+        .filter((e) => EMAIL_ADDRESS_REGEX.test(e))
     )
   );
 
@@ -539,29 +633,71 @@ export async function sendResendEmail(params: {
 
   const doFetch = params.fetchImpl || fetch;
   const htmlBody =
-    params.html || buildHtmlFromPlainText(params.subject, params.text, params.organizationName);
+    params.html || buildHtmlFromPlainText(cleanSubject, params.text, params.organizationName);
+  const validReplyTo = EMAIL_ADDRESS_REGEX.test(cleanReplyTo) ? cleanReplyTo : undefined;
+  const cleanTags = Array.isArray(params.tags)
+    ? params.tags
+        .map((t) => ({
+          name: String(t?.name || '')
+            .replace(/[^A-Za-z0-9_-]/g, '_')
+            .slice(0, 64),
+          value: String(t?.value || '')
+            .replace(/[^A-Za-z0-9_-]/g, '_')
+            .slice(0, 128),
+        }))
+        .filter((t) => t.name && t.value)
+    : undefined;
+
+  const baseHeaders: Record<string, string> = {
+    Authorization: `Bearer ${apiKey}`,
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+  if (params.idempotencyKey) {
+    baseHeaders['Idempotency-Key'] = sanitizeEmailHeaderText(params.idempotencyKey, 128);
+  }
 
   const emailIds: string[] = [];
   let failedCount = 0;
   let lastError = '';
 
+  const postWithRateRetry = async (url: string, payload: unknown): Promise<Response> => {
+    let resp = await fetchWithTimeout(
+      doFetch,
+      url,
+      {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify(payload),
+      },
+      15000
+    );
+    if (resp.status === 429) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      resp = await fetchWithTimeout(
+        doFetch,
+        url,
+        {
+          method: 'POST',
+          headers: baseHeaders,
+          body: JSON.stringify(payload),
+        },
+        15000
+      );
+    }
+    return resp;
+  };
+
   try {
     if (recipients.length === 1) {
-      const resp = await doFetch('https://api.resend.com/emails', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify({
-          from: fromHeader,
-          to: [recipients[0]],
-          subject: params.subject,
-          text: params.text,
-          html: htmlBody,
-          ...(params.replyTo ? { reply_to: params.replyTo } : {}),
-        }),
+      const resp = await postWithRateRetry('https://api.resend.com/emails', {
+        from: fromHeader,
+        to: [recipients[0]],
+        subject: cleanSubject,
+        text: params.text,
+        html: htmlBody,
+        ...(validReplyTo ? { reply_to: validReplyTo } : {}),
+        ...(cleanTags && cleanTags.length > 0 ? { tags: cleanTags } : {}),
       });
       const data: any = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -573,7 +709,7 @@ export async function sendResendEmail(params: {
           sentCount: 0,
           failedCount: 1,
           emailIds: [],
-          message: data?.message || data?.error || `Resend Email failed with HTTP ${resp.status}.`,
+          message: formatResendApiError(resp.status, data, cleanFromEmail),
           error: 'RESEND_API_ERROR',
         };
       }
@@ -596,24 +732,17 @@ export async function sendResendEmail(params: {
       const batch = recipients.slice(i, i + chunkSize).map((addr) => ({
         from: fromHeader,
         to: [addr],
-        subject: params.subject,
+        subject: cleanSubject,
         text: params.text,
         html: htmlBody,
-        ...(params.replyTo ? { reply_to: params.replyTo } : {}),
+        ...(validReplyTo ? { reply_to: validReplyTo } : {}),
+        ...(cleanTags && cleanTags.length > 0 ? { tags: cleanTags } : {}),
       }));
-      const resp = await doFetch('https://api.resend.com/emails/batch', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-        },
-        body: JSON.stringify(batch),
-      });
+      const resp = await postWithRateRetry('https://api.resend.com/emails/batch', batch);
       const data: any = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         failedCount += batch.length;
-        lastError = data?.message || data?.error || `Resend batch HTTP ${resp.status}`;
+        lastError = formatResendApiError(resp.status, data, cleanFromEmail);
       } else if (Array.isArray(data?.data)) {
         for (const item of data.data) {
           if (item?.id) emailIds.push(String(item.id));
@@ -657,7 +786,10 @@ export async function sendResendEmail(params: {
       sentCount: 0,
       failedCount: recipients.length,
       emailIds: [],
-      message: err?.message || 'Network error reaching Resend Email API.',
+      message:
+        err?.name === 'AbortError'
+          ? 'Resend Email API request timed out.'
+          : err?.message || 'Network error reaching Resend Email API.',
       error: 'RESEND_NETWORK_ERROR',
     };
   }
@@ -672,50 +804,84 @@ export async function testResendConnection(params: {
     return {
       ok: false,
       configured: false,
+      permissionScope: 'unknown',
       domainsCount: 0,
       verifiedDomains: [],
+      domains: [],
       message: 'No Resend API key is configured for this church tenant yet.',
       error: 'RESEND_NOT_CONFIGURED',
     };
   }
 
   const doFetch = params.fetchImpl || fetch;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
   try {
-    const resp = await doFetch('https://api.resend.com/domains', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        Accept: 'application/json',
+    const resp = await fetchWithTimeout(
+      doFetch,
+      'https://api.resend.com/domains',
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json',
+        },
       },
-      signal: controller.signal,
-    });
+      12000
+    );
     const data: any = await resp.json().catch(() => ({}));
     if (!resp.ok) {
+      const msg = String(data?.message || data?.error || '');
+      const isRestrictedSendingKey =
+        (resp.status === 401 || resp.status === 403) &&
+        (data?.name === 'restricted_api_key' || /restricted.*only send/i.test(msg));
+
+      if (isRestrictedSendingKey) {
+        return {
+          ok: true,
+          configured: true,
+          permissionScope: 'sending_only',
+          domainsCount: 0,
+          verifiedDomains: [],
+          domains: [],
+          message:
+            'Resend Sending-Only API key verified and ready to send emails (domain listing requires a Full-Access Resend API key).',
+        };
+      }
+
       return {
         ok: false,
         configured: true,
+        permissionScope: 'unknown',
         domainsCount: 0,
         verifiedDomains: [],
+        domains: [],
         message:
-          data?.message ||
-          data?.error ||
+          msg ||
           `Resend rejected the API key (HTTP ${resp.status}). Verify your key in the Resend Dashboard.`,
         error: 'RESEND_AUTH_FAILED',
       };
     }
 
-    const domains = Array.isArray(data?.data) ? data.data : [];
+    const rawDomains = Array.isArray(data?.data) ? data.data : [];
+    const domains: ResendDomainInfo[] = rawDomains
+      .filter((d: any) => d?.name)
+      .map((d: any) => ({
+        id: String(d?.id || d?.name),
+        name: String(d.name),
+        status: String(d?.status || 'pending').toLowerCase(),
+        region: d?.region ? String(d.region) : undefined,
+        createdAt: d?.created_at ? String(d.created_at) : undefined,
+      }));
     const verifiedDomains = domains
-      .filter((d: any) => String(d?.status || '').toLowerCase() === 'verified' && d?.name)
-      .map((d: any) => String(d.name));
+      .filter((d) => d.status === 'verified')
+      .map((d) => d.name);
 
     return {
       ok: true,
       configured: true,
+      permissionScope: 'full_access',
       domainsCount: domains.length,
       verifiedDomains,
+      domains,
       message:
         verifiedDomains.length > 0
           ? `Resend API key verified (${verifiedDomains.length} verified domain${verifiedDomains.length === 1 ? '' : 's'}: ${verifiedDomains.join(', ')}).`
@@ -727,12 +893,162 @@ export async function testResendConnection(params: {
     return {
       ok: false,
       configured: true,
+      permissionScope: 'unknown',
       domainsCount: 0,
       verifiedDomains: [],
-      message: err?.message || 'Network error verifying Resend API connection.',
+      domains: [],
+      message:
+        err?.name === 'AbortError'
+          ? 'Resend API verification request timed out.'
+          : err?.message || 'Network error verifying Resend API connection.',
       error: 'RESEND_NETWORK_ERROR',
     };
-  } finally {
-    clearTimeout(timeout);
   }
+}
+
+export async function fetchResendRecentEmails(params: {
+  apiKey?: string | null;
+  limit?: number;
+  fetchImpl?: typeof fetch;
+}): Promise<{
+  ok: boolean;
+  restrictedSendingOnly?: boolean;
+  emails: ResendSentEmailLog[];
+  error: string | null;
+}> {
+  const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return { ok: false, emails: [], error: 'Resend API key not configured.' };
+  }
+
+  const limit = Math.min(50, Math.max(1, Math.round(Number(params.limit) || 20)));
+  const doFetch = params.fetchImpl || fetch;
+  try {
+    const resp = await fetchWithTimeout(
+      doFetch,
+      `https://api.resend.com/emails?limit=${limit}`,
+      {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: 'application/json',
+        },
+      },
+      10000
+    );
+    const data: any = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = String(data?.message || data?.error || '');
+      const isRestricted =
+        (resp.status === 401 || resp.status === 403) &&
+        (data?.name === 'restricted_api_key' || /restricted.*only send/i.test(msg));
+      if (isRestricted) {
+        return { ok: true, restrictedSendingOnly: true, emails: [], error: null };
+      }
+      return {
+        ok: false,
+        emails: [],
+        error: msg || `Resend email history returned HTTP ${resp.status}.`,
+      };
+    }
+
+    const rawList = Array.isArray(data?.data) ? data.data : [];
+    const emails: ResendSentEmailLog[] = rawList.map((item: any, idx: number) => {
+      const toList = Array.isArray(item?.to)
+        ? item.to.map((x: unknown) => String(x || '').trim()).filter(Boolean)
+        : item?.to
+        ? [String(item.to).trim()]
+        : [];
+      const recipientLabel =
+        toList.length === 0
+          ? 'Recipient'
+          : toList.length === 1
+          ? toList[0]
+          : `${toList[0]} +${toList.length - 1}`;
+      const rawStatus = String(item?.last_event || 'sent').toLowerCase();
+      const status: ResendSentEmailLog['status'] =
+        rawStatus === 'delivered' ||
+        rawStatus === 'bounced' ||
+        rawStatus === 'complained' ||
+        rawStatus === 'delivery_delayed' ||
+        rawStatus === 'failed' ||
+        rawStatus === 'scheduled'
+          ? rawStatus
+          : 'sent';
+      return {
+        id: `resend-api-${String(item?.id || idx)}`,
+        source: 'resend_api',
+        from: String(item?.from || 'onboarding@resend.dev'),
+        recipientLabel,
+        recipientCount: Math.max(1, toList.length || 1),
+        subject: String(item?.subject || 'Resend Email'),
+        status,
+        sentAt: String(item?.created_at || new Date().toISOString()),
+        provider: 'Resend Email',
+        providerMessageId: item?.id ? String(item.id) : undefined,
+      };
+    });
+
+    return { ok: true, emails, error: null };
+  } catch (err: any) {
+    return {
+      ok: false,
+      emails: [],
+      error:
+        err?.name === 'AbortError'
+          ? 'Resend email history request timed out.'
+          : err?.message || 'Unable to reach Resend email history API.',
+    };
+  }
+}
+
+export function verifyResendWebhookSignature(params: {
+  webhookSecret?: string | null;
+  rawBody: Buffer | string;
+  svixId?: string | null;
+  svixTimestamp?: string | null;
+  svixSignature?: string | null;
+  toleranceSeconds?: number;
+  nowMs?: number;
+}): boolean {
+  const secret = String(params.webhookSecret || '').trim();
+  const svixId = String(params.svixId || '').trim();
+  const svixTimestamp = String(params.svixTimestamp || '').trim();
+  const svixSignature = String(params.svixSignature || '').trim();
+  if (!secret || !svixId || !svixTimestamp || !svixSignature) {
+    return false;
+  }
+
+  const tsNum = Number(svixTimestamp);
+  const tolerance = params.toleranceSeconds ?? 300;
+  const nowSec = Math.floor((params.nowMs ?? Date.now()) / 1000);
+  if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > tolerance) {
+    return false;
+  }
+
+  const rawText = Buffer.isBuffer(params.rawBody)
+    ? params.rawBody.toString('utf8')
+    : String(params.rawBody || '');
+  const base64Secret = secret.startsWith('whsec_') ? secret.slice(6) : secret;
+  const keyBytes = Buffer.from(base64Secret, 'base64');
+  if (keyBytes.length === 0) return false;
+
+  const expectedSig = createHmac('sha256', keyBytes)
+    .update(`${svixId}.${svixTimestamp}.${rawText}`)
+    .digest('base64');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+
+  const candidates = svixSignature.split(' ').map((part) => part.trim()).filter(Boolean);
+  for (const part of candidates) {
+    const [version, sigVal] = part.split(',', 2);
+    if (version !== 'v1' || !sigVal) continue;
+    const candidateBuf = Buffer.from(sigVal, 'utf8');
+    if (
+      candidateBuf.length === expectedBuf.length &&
+      timingSafeEqual(candidateBuf, expectedBuf)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
