@@ -60,7 +60,7 @@ export function isPublicLandingLocation(
   const normalizedPath = pathname.toLowerCase();
   if (normalizedPath !== '/' && normalizedPath !== '') return false;
   const params = new URLSearchParams(search);
-  if (params.has('view') || params.has('church') || params.has('auth') || params.has('checkin')) return false;
+  if (params.has('view') || params.has('auth') || params.has('checkin')) return false;
   return true;
 }
 
@@ -79,7 +79,6 @@ export function isSafeAppRouteTarget(target: unknown): target is string {
     pathOnly === '/signin' ||
     pathOnly === '/signup' ||
     pathOnly === '/register' ||
-    pathOnly === '/home' ||
     pathOnly === '/creator' ||
     pathOnly === '/console' ||
     pathOnly === '/portal'

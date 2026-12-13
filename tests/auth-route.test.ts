@@ -32,7 +32,6 @@ describe('Landing to App Auth Route Resolution', () => {
     expect(isPublicLandingLocation('/', '')).toBe(true);
     expect(isPublicLandingLocation('/', '?view=app')).toBe(false);
     expect(isPublicLandingLocation('/', '?auth=login')).toBe(false);
-    expect(isPublicLandingLocation('/', '?church=grace')).toBe(false);
     expect(isPublicLandingLocation('/app', '?auth=signup')).toBe(false);
     expect(isPublicLandingLocation('/login', '')).toBe(false);
     expect(isPublicLandingLocation('/signup', '')).toBe(false);
@@ -46,6 +45,8 @@ describe('Landing to App Auth Route Resolution', () => {
     expect(isSafeAppRouteTarget('/signup')).toBe(true);
     expect(isSafeAppRouteTarget('/')).toBe(true);
 
+    expect(isSafeAppRouteTarget('/home')).toBe(false);
+    expect(isSafeAppRouteTarget('/home?church=grace')).toBe(false);
     expect(isSafeAppRouteTarget('https://evil.example/phish')).toBe(false);
     expect(isSafeAppRouteTarget('//evil.example')).toBe(false);
     expect(isSafeAppRouteTarget('javascript:alert(1)')).toBe(false);

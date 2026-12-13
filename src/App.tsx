@@ -8,7 +8,6 @@ import { UnifiedAuthScreen } from './components/auth/UnifiedAuthScreen';
 
 import { AppHeader } from './components/navigation/AppHeader';
 import { SystemSettingsModal } from './components/settings/SystemSettingsModal';
-import { ChurchHomePage } from './components/home/ChurchHomePage';
 import { CreatorsPanel } from './components/creator/CreatorsPanel';
 import { ChangePasswordModal } from './components/auth/ChangePasswordModal';
 import { SessionTimeoutModal } from './components/auth/SessionTimeoutModal';
@@ -53,10 +52,18 @@ const EkklesphereMain: React.FC = () => {
   }, []);
 
   const [currentPathname, currentSearch = ''] = locationKey.split('?');
-  const isPublicRoot = isPublicLandingLocation(
-    currentPathname,
-    currentSearch ? `?${currentSearch}` : ''
-  );
+  const normalizedPath = currentPathname.toLowerCase().replace(/\/+$/, '') || '/';
+  const isLegacyHomePath = normalizedPath === '/home';
+
+  useEffect(() => {
+    if (!isLegacyHomePath || typeof window === 'undefined') return;
+    window.history.replaceState({}, '', '/');
+    setLocationKey('/');
+  }, [isLegacyHomePath]);
+
+  const isPublicRoot =
+    isLegacyHomePath ||
+    isPublicLandingLocation(currentPathname, currentSearch ? `?${currentSearch}` : '');
 
   if (isPublicRoot) {
     return <PublicLandingPage onNavigate={navigateTo} />;
@@ -108,25 +115,6 @@ const EkklesphereMain: React.FC = () => {
             role="status"
             aria-live="polite"
             className="fixed bottom-6 left-1/2 -translate-x-1/2 max-w-[calc(100vw-24px)] bg-white dark:bg-[#1D1B3A] text-[#1D1B3A] dark:text-white px-4 sm:px-5 py-2.5 rounded-2xl text-xs font-bold shadow-xl z-50 border border-slate-200 dark:border-white/10 flex items-center gap-2 text-center"
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-            <span className="truncate">{toastMessage}</span>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Public / Member Church Home route (/home or ?church=slug)
-  if (viewMode === 'home') {
-    return (
-      <div className="min-h-dvh w-full max-w-full overflow-x-clip flex flex-col">
-        <ChurchHomePage />
-        {toastMessage && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-20 min-[760px]:bottom-6 left-1/2 -translate-x-1/2 max-w-[calc(100vw-24px)] bg-white dark:bg-[#15221D] text-[#16221D] dark:text-white px-4 sm:px-5 py-2.5 rounded-2xl text-xs font-bold shadow-xl z-50 border border-black/10 dark:border-white/15 flex items-center gap-2 text-center"
           >
             <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
             <span className="truncate">{toastMessage}</span>

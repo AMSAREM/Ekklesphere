@@ -357,7 +357,7 @@ export interface FollowupTask {
   resolvedAt?: string;
 }
 
-export type PastoralCareDispatchType = 'absent_member_alert' | 'leader_reminder';
+export type PastoralCareDispatchType = 'absent_member_alert' | 'leader_reminder' | 'checkin_welcome';
 export type PastoralCareDispatchChannel = 'sms' | 'email' | 'push' | 'in_app';
 export type PastoralCareDispatchStatus =
   | 'sent'
@@ -430,6 +430,7 @@ export interface PastoralCareMonitorSummary {
     resolvedTasksCount: number;
     resolutionRatePct: number;
     absentMemberMessagesSent: number;
+    checkinWelcomeMessagesSent?: number;
     leaderRemindersSent: number;
     totalDispatches: number;
   };
@@ -494,6 +495,10 @@ export interface SystemSettings {
   autoMessageAbsentMembers?: boolean;
   absentMemberMessageChannel?: 'sms_and_email' | 'sms' | 'email';
   absentMemberMessageTemplate?: string;
+  autoMessageAttendedMembers?: boolean;
+  checkinWelcomeChannel?: 'sms_and_email' | 'sms' | 'email';
+  checkinWelcomeMemberTemplate?: string;
+  checkinWelcomeVisitorTemplate?: string;
   autoSendLeaderCareReminders?: boolean;
   requireExplicitConsent: boolean;
   auditLogRetentionDays: number;
@@ -593,7 +598,7 @@ export interface ChurchGroupLeadershipHistoryEntry {
 // CREATOR PLATFORM: TENANTS & LICENSES TYPES
 // ==========================================
 
-export type AppViewMode = 'home' | 'app' | 'creator';
+export type AppViewMode = 'app' | 'creator';
 
 export type LicenseTier = 'grace_starter' | 'ministry_pro' | 'cathedral_enterprise';
 export type TenantStatus = 'active' | 'trial' | 'suspended' | 'maintenance' | 'archived';

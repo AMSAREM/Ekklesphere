@@ -113,6 +113,12 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   absentMemberMessageChannel: 'sms_and_email',
   absentMemberMessageTemplate:
     'Shalom {{firstName}}, we missed you at {{serviceName}} at {{churchName}}. You are deeply valued in our church family. Reach our care team anytime on {{contactPhone}}.',
+  autoMessageAttendedMembers: true,
+  checkinWelcomeChannel: 'sms_and_email',
+  checkinWelcomeMemberTemplate:
+    'Shalom {{firstName}}, welcome to {{serviceName}} at {{churchName}}! Thank you for worshipping with us today. Need prayer or support? Contact {{contactPhone}}.',
+  checkinWelcomeVisitorTemplate:
+    'Welcome {{firstName}}! We are honored to host you at {{serviceName}} at {{churchName}} today. Our Welcome Team is happy to assist you anytime on {{contactPhone}}.',
   autoSendLeaderCareReminders: true,
   requireExplicitConsent: true,
   auditLogRetentionDays: 90,
@@ -157,6 +163,11 @@ function areSystemSettingsEqual(a: SystemSettings, b: SystemSettings): boolean {
     (a.absentMemberMessageChannel || 'sms_and_email') !==
       (b.absentMemberMessageChannel || 'sms_and_email') ||
     (a.absentMemberMessageTemplate || '') !== (b.absentMemberMessageTemplate || '') ||
+    (a.autoMessageAttendedMembers ?? true) !== (b.autoMessageAttendedMembers ?? true) ||
+    (a.checkinWelcomeChannel || 'sms_and_email') !==
+      (b.checkinWelcomeChannel || 'sms_and_email') ||
+    (a.checkinWelcomeMemberTemplate || '') !== (b.checkinWelcomeMemberTemplate || '') ||
+    (a.checkinWelcomeVisitorTemplate || '') !== (b.checkinWelcomeVisitorTemplate || '') ||
     (a.autoSendLeaderCareReminders ?? true) !== (b.autoSendLeaderCareReminders ?? true) ||
     a.requireExplicitConsent !== b.requireExplicitConsent ||
     a.auditLogRetentionDays !== b.auditLogRetentionDays ||
@@ -908,16 +919,13 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [isChangePasswordModalOpen, setIsChangePasswordModalOpen] = useState<boolean>(false);
 
   // Platform view navigation: '/' defaults to the Ekklesphere App ('app');
-  // '/home' (or ?church=...) renders ChurchHomePage; '/creator' is Creator Console.
+  // '/creator' is Creator Console.
   const resolveRouteViewMode = (): AppViewMode | null => {
     if (typeof window === 'undefined') return null;
     const path = window.location.pathname.toLowerCase();
     const params = new URLSearchParams(window.location.search);
     const viewParam = params.get('view')?.toLowerCase();
 
-    if (path === '/home' || viewParam === 'home' || params.has('church')) {
-      return 'home';
-    }
     if (
       path === '/app' ||
       path === '/login' ||
@@ -978,12 +986,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     try {
       localStorage.setItem('ekklesphere_view_mode', mode);
       if (typeof window !== 'undefined') {
-        const nextPath =
-          mode === 'home'
-            ? '/home'
-            : mode === 'creator'
-            ? '/creator'
-            : '/app';
+        const nextPath = mode === 'creator' ? '/creator' : '/app';
         if (window.location.pathname.toLowerCase() !== nextPath) {
           window.history.pushState({}, '', `${nextPath}${window.location.search}`);
         }

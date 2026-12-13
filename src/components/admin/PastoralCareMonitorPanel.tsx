@@ -17,7 +17,7 @@ import {
 import { ContactCallButton } from '../common/ContactCallButton';
 import type { FollowupTask, PastoralCareDispatch } from '../../types/ekklesphere';
 
-type DispatchFilter = 'all' | 'absent_member_alert' | 'leader_reminder';
+type DispatchFilter = 'all' | 'checkin_welcome' | 'absent_member_alert' | 'leader_reminder';
 
 function formatRelativeOrIso(iso?: string | null): string {
   if (!iso) return 'Never';
@@ -140,6 +140,9 @@ export const PastoralCareMonitorPanel: React.FC = () => {
     })(),
     absentMemberMessagesSent: dispatches.filter(
       (d) => d.dispatchType === 'absent_member_alert' && d.status === 'sent'
+    ).length,
+    checkinWelcomeMessagesSent: dispatches.filter(
+      (d) => d.dispatchType === 'checkin_welcome' && d.status === 'sent'
     ).length,
     leaderRemindersSent: dispatches.filter(
       (d) => d.dispatchType === 'leader_reminder' && d.status === 'sent'
@@ -289,6 +292,13 @@ export const PastoralCareMonitorPanel: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
             <span>
+              Check-In Welcome:{' '}
+              <strong className="text-[#1D1B3A] dark:text-[#F2F2FA]">
+                {systemSettings.autoMessageAttendedMembers !== false ? 'Automatic' : 'Paused'}
+              </strong>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
               Absentee Alert:{' '}
               <strong className="text-[#1D1B3A] dark:text-[#F2F2FA]">
                 {systemSettings.autoMessageAbsentMembers !== false ? 'Automatic' : 'Paused'}
@@ -335,13 +345,13 @@ export const PastoralCareMonitorPanel: React.FC = () => {
       <section aria-label="Pastoral Care Key Metrics" className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
         <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl p-4 border border-[#E9EBF5] dark:border-[#2D2D55]">
           <div className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8]">
-            Absent Member Messages
+            Outreach &amp; Welcomes Sent
           </div>
           <div className="mt-1.5 text-2xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
-            {stats.absentMemberMessagesSent}
+            {stats.absentMemberMessagesSent + (stats.checkinWelcomeMessagesSent || 0)}
           </div>
-          <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
-            Caring SMS / Email sent
+          <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 tabular-nums">
+            {stats.checkinWelcomeMessagesSent || 0} welcomes · {stats.absentMemberMessagesSent} absent care
           </div>
         </div>
 
@@ -619,6 +629,7 @@ export const PastoralCareMonitorPanel: React.FC = () => {
               {(
                 [
                   { id: 'all', label: `All (${dispatches.length})` },
+                  { id: 'checkin_welcome', label: 'Check-In Welcomes' },
                   { id: 'absent_member_alert', label: 'Absent Members' },
                   { id: 'leader_reminder', label: 'Leader Reminders' },
                 ] as const
@@ -661,7 +672,9 @@ export const PastoralCareMonitorPanel: React.FC = () => {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
                       <span className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                        {d.dispatchType === 'absent_member_alert'
+                        {d.dispatchType === 'checkin_welcome'
+                          ? `Check-In Welcome · ${d.recipientName}`
+                          : d.dispatchType === 'absent_member_alert'
                           ? `Member Outreach · ${d.recipientName}`
                           : `Leader Reminder · ${d.recipientName}`}
                       </span>

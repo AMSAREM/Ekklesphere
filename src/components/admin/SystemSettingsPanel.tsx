@@ -3839,6 +3839,88 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
               <div className="flex items-center justify-between p-3.5 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
                 <div>
                   <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Auto-Message Attended Members &amp; Visitors
+                  </div>
+                  <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
+                    Automatically sends a personalized welcome / thank-you message once per service when a member or visitor checks in via Geofence, QR, or Usher Desk (honoring explicit SMS/email opt-outs).
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer ml-4 shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={formData.autoMessageAttendedMembers ?? true}
+                    onChange={(e) => handleChange('autoMessageAttendedMembers', e.target.checked)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[#6D5CF2]" />
+                </label>
+              </div>
+
+              {(formData.autoMessageAttendedMembers ?? true) && (
+                <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                        Check-In Welcome Channel
+                      </label>
+                      <select
+                        value={formData.checkinWelcomeChannel || 'sms_and_email'}
+                        onChange={(e) =>
+                          handleChange(
+                            'checkinWelcomeChannel',
+                            e.target.value as 'sms_and_email' | 'sms' | 'email'
+                          )
+                        }
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                      >
+                        <option value="sms_and_email">Arkesel SMS + Resend Email</option>
+                        <option value="sms">Arkesel SMS Only</option>
+                        <option value="email">Resend Email Only</option>
+                      </select>
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                        Attended Member Welcome Template
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={formData.checkinWelcomeMemberTemplate ?? ''}
+                        onChange={(e) =>
+                          handleChange('checkinWelcomeMemberTemplate', e.target.value)
+                        }
+                        placeholder="Shalom {{firstName}}, welcome to {{serviceName}} at {{churchName}}..."
+                        className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                      First-Time &amp; Returning Visitor Welcome Template
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formData.checkinWelcomeVisitorTemplate ?? ''}
+                      onChange={(e) =>
+                        handleChange('checkinWelcomeVisitorTemplate', e.target.value)
+                      }
+                      placeholder="Welcome {{firstName}}! We are honored to host you at {{serviceName}} at {{churchName}}..."
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                    />
+                    <p className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] mt-1">
+                      Placeholders: <code className="font-mono">{'{{firstName}}'}</code>,{' '}
+                      <code className="font-mono">{'{{fullName}}'}</code>,{' '}
+                      <code className="font-mono">{'{{serviceName}}'}</code>,{' '}
+                      <code className="font-mono">{'{{churchName}}'}</code>,{' '}
+                      <code className="font-mono">{'{{checkedInAt}}'}</code>,{' '}
+                      <code className="font-mono">{'{{contactPhone}}'}</code>
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between p-3.5 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
+                <div>
+                  <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                     Auto-Send Pastoral Care Reminders to Leaders in Charge
                   </div>
                   <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">

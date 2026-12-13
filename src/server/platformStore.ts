@@ -322,6 +322,12 @@ export const DEFAULT_LANDING_CMS: LandingPageConfig = {
 export const DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE =
   'Hello {{firstName}}, we missed you at {{serviceName}} ({{churchName}}) today. You are dearly loved and prayed for. Need prayer or support? Reply or call {{contactPhone}}.';
 
+export const DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE =
+  'Shalom {{firstName}}, welcome to {{serviceName}} at {{churchName}}! Thank you for worshipping with us today. Need prayer or support? Contact {{contactPhone}}.';
+
+export const DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE =
+  'Welcome {{firstName}}! We are honored to host you at {{serviceName}} at {{churchName}} today. Our Welcome Team is happy to assist you anytime on {{contactPhone}}.';
+
 export const DEFAULT_ORG_SYSTEM_SETTINGS: SystemSettings = {
   churchName: '',
   churchLogoUrl: '',
@@ -350,6 +356,10 @@ export const DEFAULT_ORG_SYSTEM_SETTINGS: SystemSettings = {
   autoMessageAbsentMembers: true,
   absentMemberMessageChannel: 'sms_and_email',
   absentMemberMessageTemplate: DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE,
+  autoMessageAttendedMembers: true,
+  checkinWelcomeChannel: 'sms_and_email',
+  checkinWelcomeMemberTemplate: DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE,
+  checkinWelcomeVisitorTemplate: DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE,
   autoSendLeaderCareReminders: true,
   requireExplicitConsent: true,
   auditLogRetentionDays: 90,
@@ -4240,6 +4250,26 @@ class PlatformStore {
             raw.absent_member_message_template.trim()
               ? raw.absent_member_message_template
               : DEFAULT_ORG_SYSTEM_SETTINGS.absentMemberMessageTemplate,
+          autoMessageAttendedMembers:
+            typeof raw.auto_message_attended_members === 'boolean'
+              ? raw.auto_message_attended_members
+              : DEFAULT_ORG_SYSTEM_SETTINGS.autoMessageAttendedMembers,
+          checkinWelcomeChannel:
+            raw.checkin_welcome_channel === 'sms' ||
+            raw.checkin_welcome_channel === 'email' ||
+            raw.checkin_welcome_channel === 'sms_and_email'
+              ? raw.checkin_welcome_channel
+              : DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeChannel,
+          checkinWelcomeMemberTemplate:
+            typeof raw.checkin_welcome_member_template === 'string' &&
+            raw.checkin_welcome_member_template.trim()
+              ? raw.checkin_welcome_member_template
+              : DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeMemberTemplate,
+          checkinWelcomeVisitorTemplate:
+            typeof raw.checkin_welcome_visitor_template === 'string' &&
+            raw.checkin_welcome_visitor_template.trim()
+              ? raw.checkin_welcome_visitor_template
+              : DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeVisitorTemplate,
           autoSendLeaderCareReminders:
             typeof raw.auto_send_leader_care_reminders === 'boolean'
               ? raw.auto_send_leader_care_reminders
@@ -4472,6 +4502,29 @@ class PlatformStore {
             current.absentMemberMessageTemplate ??
             DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE
         ).trim() || DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE,
+      autoMessageAttendedMembers: Boolean(
+        patch.autoMessageAttendedMembers ??
+          current.autoMessageAttendedMembers ??
+          DEFAULT_ORG_SYSTEM_SETTINGS.autoMessageAttendedMembers
+      ),
+      checkinWelcomeChannel:
+        patch.checkinWelcomeChannel === 'sms' ||
+        patch.checkinWelcomeChannel === 'email' ||
+        patch.checkinWelcomeChannel === 'sms_and_email'
+          ? patch.checkinWelcomeChannel
+          : current.checkinWelcomeChannel || DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeChannel,
+      checkinWelcomeMemberTemplate:
+        String(
+          patch.checkinWelcomeMemberTemplate ??
+            current.checkinWelcomeMemberTemplate ??
+            DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE
+        ).trim() || DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE,
+      checkinWelcomeVisitorTemplate:
+        String(
+          patch.checkinWelcomeVisitorTemplate ??
+            current.checkinWelcomeVisitorTemplate ??
+            DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE
+        ).trim() || DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE,
       autoSendLeaderCareReminders: Boolean(
         patch.autoSendLeaderCareReminders ??
           current.autoSendLeaderCareReminders ??
@@ -4559,6 +4612,10 @@ class PlatformStore {
         auto_message_absent_members: merged.autoMessageAbsentMembers,
         absent_member_message_channel: merged.absentMemberMessageChannel,
         absent_member_message_template: merged.absentMemberMessageTemplate,
+        auto_message_attended_members: merged.autoMessageAttendedMembers,
+        checkin_welcome_channel: merged.checkinWelcomeChannel,
+        checkin_welcome_member_template: merged.checkinWelcomeMemberTemplate,
+        checkin_welcome_visitor_template: merged.checkinWelcomeVisitorTemplate,
         auto_send_leader_care_reminders: merged.autoSendLeaderCareReminders,
         require_explicit_consent: merged.requireExplicitConsent,
         audit_log_retention_days: merged.auditLogRetentionDays,
@@ -5564,6 +5621,8 @@ class PlatformStore {
         subject:
           d.dispatchType === 'leader_reminder'
             ? 'Leader Care Reminder'
+            : d.dispatchType === 'checkin_welcome'
+            ? 'Service Check-In Welcome'
             : d.dispatchType === 'absent_member_alert'
             ? 'Absentee Care Alert'
             : 'Pastoral SMS',
@@ -5804,6 +5863,8 @@ class PlatformStore {
         subject:
           d.dispatchType === 'leader_reminder'
             ? 'Leader Care Reminder'
+            : d.dispatchType === 'checkin_welcome'
+            ? 'Service Check-In Welcome'
             : d.dispatchType === 'absent_member_alert'
             ? 'Absentee Care Alert'
             : 'Pastoral Care Email',
@@ -7069,6 +7130,11 @@ class PlatformStore {
           ? 'web_link'
           : fullRecord.method;
 
+      const existingCheckins = await this.getLiveCheckins(orgId, resolvedEventId).catch(() => []);
+      const wasAlreadyCheckedIn = existingCheckins.some(
+        (r) => String(r.personId) === String(fullRecord.personId)
+      );
+
       const attendancePayload = {
         organization_id: orgId,
         event_id: resolvedEventId,
@@ -7088,6 +7154,20 @@ class PlatformStore {
         throw new Error(`Failed to record live check-in in Supabase: ${error.message}`);
       }
       await this.resetMemberAbsenceStreakOnCheckin(orgId, fullRecord.personId).catch(() => {});
+      if (!wasAlreadyCheckedIn) {
+        await this.dispatchCheckinWelcomeMessage(orgId, {
+          personId: fullRecord.personId,
+          personName: fullRecord.personName,
+          serviceEventId: resolvedEventId,
+          serviceName: String(matchedEvent.name || 'Worship Service'),
+          checkedInAt: fullRecord.checkedInAt,
+        }).catch((welcomeErr) => {
+          console.warn(
+            '[Ekklesphere Pastoral Care] Check-in welcome dispatch warning:',
+            welcomeErr?.message || welcomeErr
+          );
+        });
+      }
       return { record: fullRecord, liveCheckins: await this.getLiveCheckins(orgId) };
     }
 
@@ -7137,6 +7217,7 @@ class PlatformStore {
         r.personId === fullRecord.personId &&
         r.serviceInstanceId === fullRecord.serviceInstanceId
     );
+    const wasAlreadyCheckedIn = idx >= 0;
     if (idx >= 0) {
       list[idx] = fullRecord;
     } else {
@@ -7150,6 +7231,20 @@ class PlatformStore {
     }
 
     await this.resetMemberAbsenceStreakOnCheckin(orgId, fullRecord.personId).catch(() => {});
+    if (!wasAlreadyCheckedIn) {
+      await this.dispatchCheckinWelcomeMessage(orgId, {
+        personId: fullRecord.personId,
+        personName: fullRecord.personName,
+        serviceEventId: fullRecord.serviceInstanceId,
+        serviceName: String(matchedMemEvent.name || 'Worship Service'),
+        checkedInAt: fullRecord.checkedInAt,
+      }).catch((welcomeErr) => {
+        console.warn(
+          '[Ekklesphere Pastoral Care] Check-in welcome dispatch warning:',
+          welcomeErr?.message || welcomeErr
+        );
+      });
+    }
 
     return { record: fullRecord, liveCheckins: await this.getLiveCheckins(orgId) };
   }
@@ -13238,6 +13333,31 @@ class PlatformStore {
       .replace(/\{\{\s*contactPhone\s*\}\}/gi, vars.contactPhone || 'our church office');
   }
 
+  private renderCheckinWelcomeMessage(
+    template: string,
+    vars: {
+      firstName: string;
+      fullName: string;
+      serviceName: string;
+      churchName: string;
+      contactPhone: string;
+      checkedInAt: string;
+    },
+    isVisitor: boolean
+  ): string {
+    const fallbackTemplate = isVisitor
+      ? DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE
+      : DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE;
+    const base = (template || fallbackTemplate).trim();
+    return base
+      .replace(/\{\{\s*firstName\s*\}\}/gi, vars.firstName || (isVisitor ? 'Guest' : 'Friend'))
+      .replace(/\{\{\s*fullName\s*\}\}/gi, vars.fullName || (isVisitor ? 'Honored Guest' : 'Beloved Member'))
+      .replace(/\{\{\s*serviceName\s*\}\}/gi, vars.serviceName || 'today’s service')
+      .replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName || 'your church family')
+      .replace(/\{\{\s*contactPhone\s*\}\}/gi, vars.contactPhone || 'our church office')
+      .replace(/\{\{\s*checkedInAt\s*\}\}/gi, vars.checkedInAt || 'today');
+  }
+
   private isMissingPastoralAutomationTableError(error: { code?: string; message?: string } | null): boolean {
     if (!error) return false;
     const code = String(error.code || '').toUpperCase();
@@ -13245,7 +13365,8 @@ class PlatformStore {
     return (
       code === 'PGRST205' ||
       code === '42P01' ||
-      /pastoral_care_dispatches|service_absence_runs|schema cache|does not exist|could not find the table/i.test(
+      code === '23514' ||
+      /pastoral_care_dispatches|service_absence_runs|schema cache|does not exist|could not find the table|violates check constraint/i.test(
         msg
       )
     );
@@ -13256,7 +13377,11 @@ class PlatformStore {
       id: String(row.id),
       organizationId: String(row.organization_id || '').toLowerCase(),
       dispatchType:
-        row.dispatch_type === 'leader_reminder' ? 'leader_reminder' : 'absent_member_alert',
+        row.dispatch_type === 'leader_reminder'
+          ? 'leader_reminder'
+          : row.dispatch_type === 'checkin_welcome'
+          ? 'checkin_welcome'
+          : 'absent_member_alert',
       serviceEventId: row.service_event_id ? String(row.service_event_id) : undefined,
       serviceName: row.service_name ? String(row.service_name) : undefined,
       followupTaskId: row.followup_task_id ? String(row.followup_task_id) : undefined,
@@ -13410,33 +13535,299 @@ class PlatformStore {
 
     const sb = this.activeSupabase;
     if (sb && UUID_REGEX.test(orgId)) {
-      const { data, error } = await sb
-        .from('pastoral_care_dispatches')
-        .select('*')
-        .eq('organization_id', orgId)
-        .order('created_at', { ascending: false })
-        .limit(limit);
+      const [{ data, error }, { data: orgRow }] = await Promise.all([
+        sb
+          .from('pastoral_care_dispatches')
+          .select('*')
+          .eq('organization_id', orgId)
+          .order('created_at', { ascending: false })
+          .limit(limit),
+        sb.from('organizations').select('settings').eq('id', orgId).maybeSingle(),
+      ]);
+
+      const rawSettings =
+        orgRow?.settings && typeof orgRow.settings === 'object'
+          ? (orgRow.settings as Record<string, any>)
+          : {};
+      const fallbackList: PastoralCareDispatch[] = Array.isArray(rawSettings._pastoral_dispatches)
+        ? rawSettings._pastoral_dispatches
+        : [];
 
       if (!error && Array.isArray(data)) {
-        return data.map((r) => this.mapSupabaseDispatchRow(r));
+        const mapped = data.map((r) => this.mapSupabaseDispatchRow(r));
+        if (fallbackList.length === 0) return mapped;
+        const seen = new Set(mapped.map((d) => d.id));
+        const merged = [...mapped, ...fallbackList.filter((d) => !seen.has(d.id))];
+        merged.sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        return merged.slice(0, limit);
       }
 
       if (error && this.isMissingPastoralAutomationTableError(error)) {
-        const { data: orgRow } = await sb
-          .from('organizations')
-          .select('settings')
-          .eq('id', orgId)
-          .maybeSingle();
-        const raw =
-          orgRow?.settings && typeof orgRow.settings === 'object'
-            ? (orgRow.settings as Record<string, any>)
-            : {};
-        const list = Array.isArray(raw._pastoral_dispatches) ? raw._pastoral_dispatches : [];
-        return list.slice(0, limit);
+        return fallbackList.slice(0, limit);
       }
     }
 
     return (this.dispatchesByOrg.get(orgId) || []).slice(0, limit);
+  }
+
+  public async dispatchCheckinWelcomeMessage(
+    organizationId: string,
+    input: {
+      personId: string;
+      personName?: string;
+      serviceEventId: string;
+      serviceName: string;
+      checkedInAt?: string;
+    }
+  ): Promise<{ sentCount: number; dispatches: PastoralCareDispatch[] }> {
+    const orgId = (organizationId || '').trim().toLowerCase();
+    if (!orgId || !input.personId || !input.serviceEventId) {
+      return { sentCount: 0, dispatches: [] };
+    }
+
+    const [settingsRes, orgMembers, existingDispatches, arkeselResolved, resendResolved] =
+      await Promise.all([
+        this.getSystemSettings(orgId),
+        this.getMembers(orgId),
+        this.listPastoralCareDispatches(orgId, 200),
+        this.getResolvedArkeselApiKey(orgId),
+        this.getResolvedResendApiKey(orgId),
+      ]);
+
+    const settings = settingsRes.settings;
+    if (settings.autoMessageAttendedMembers === false) {
+      return { sentCount: 0, dispatches: [] };
+    }
+
+    const member = orgMembers.find(
+      (m) => String(m.id) === String(input.personId)
+    ) as unknown as Person | undefined;
+    if (!member) {
+      return { sentCount: 0, dispatches: [] };
+    }
+
+    // Idempotent per member + service: never dispatch welcome messages twice for the same service
+    const alreadyDispatched = existingDispatches.some(
+      (d) =>
+        d.dispatchType === 'checkin_welcome' &&
+        String(d.serviceEventId || '') === String(input.serviceEventId) &&
+        String(d.memberId || '') === String(member.id) &&
+        (d.status === 'sent' || d.status === 'queued')
+    );
+    if (alreadyDispatched) {
+      return { sentCount: 0, dispatches: [] };
+    }
+
+    const isVisitor = member.status === 'visitor';
+    const recipientRole = isVisitor ? 'Visitor' : 'Member';
+    const fullName =
+      getMemberFullName(member) ||
+      (input.personName || '').trim() ||
+      (isVisitor ? 'Honored Guest' : 'Beloved Member');
+    const firstName =
+      (member.firstName || '').trim() ||
+      fullName.split(/\s+/)[0] ||
+      (isVisitor ? 'Guest' : 'Friend');
+    const churchDisplay = settings.churchName || 'Your Church Family';
+    const churchContactPhone = settings.contactPhone || 'our pastoral desk';
+    const checkedInAt =
+      input.checkedInAt ||
+      new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+    const template = isVisitor
+      ? settings.checkinWelcomeVisitorTemplate || DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE
+      : settings.checkinWelcomeMemberTemplate || DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE;
+
+    const messageBody = this.renderCheckinWelcomeMessage(
+      template,
+      {
+        firstName,
+        fullName,
+        serviceName: input.serviceName || 'Worship Service',
+        churchName: churchDisplay,
+        contactPhone: churchContactPhone,
+        checkedInAt,
+      },
+      isVisitor
+    );
+
+    const explicitConsent = await this.getExplicitMemberConsentRecord(
+      orgId,
+      String(member.id),
+      member.email
+    );
+
+    const channelPref = settings.checkinWelcomeChannel || 'sms_and_email';
+    const wantsSms = channelPref === 'sms' || channelPref === 'sms_and_email';
+    const wantsEmail = channelPref === 'email' || channelPref === 'sms_and_email';
+    const phone = member.phoneE164 || member.phoneNumber || '';
+    const normalizedMsisdn = normalizeArkeselPhone(phone);
+    const email = (member.email || '').trim().toLowerCase();
+    const arkeselConfigured = Boolean(arkeselResolved.apiKey);
+    const resendConfigured = Boolean(resendResolved.apiKey);
+
+    const dispatches: PastoralCareDispatch[] = [];
+    let sentCount = 0;
+
+    if (wantsSms) {
+      if (explicitConsent && explicitConsent.sms === false) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: 'checkin_welcome',
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientPhone: phone || undefined,
+            channel: 'sms',
+            status: 'skipped_opt_out',
+            messageBody,
+            provider: 'Arkesel SMS',
+            errorMessage: `${recipientRole} opted out of SMS notifications.`,
+          })
+        );
+      } else if (!normalizedMsisdn) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: 'checkin_welcome',
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            channel: 'sms',
+            status: 'skipped_no_contact',
+            messageBody,
+            provider: 'Arkesel SMS',
+            errorMessage: `No valid mobile phone number on ${recipientRole.toLowerCase()} profile.`,
+          })
+        );
+      } else if (!arkeselConfigured) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: 'checkin_welcome',
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientPhone: phone,
+            channel: 'sms',
+            status: 'skipped_unconfigured',
+            messageBody,
+            provider: 'Arkesel SMS',
+            errorMessage: 'Tenant Arkesel API key not configured yet.',
+          })
+        );
+      } else {
+        const smsRes = await sendArkeselSms({
+          apiKey: arkeselResolved.apiKey,
+          senderId: settings.smsSenderId,
+          recipients: [normalizedMsisdn],
+          message: messageBody,
+        });
+        if (smsRes.ok) sentCount += 1;
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: 'checkin_welcome',
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientPhone: phone,
+            channel: 'sms',
+            status: smsRes.ok ? 'sent' : 'failed',
+            messageBody,
+            provider: 'Arkesel SMS',
+            errorMessage: smsRes.ok ? undefined : smsRes.message,
+          })
+        );
+      }
+    }
+
+    if (wantsEmail && email) {
+      if (explicitConsent && explicitConsent.email === false) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: 'checkin_welcome',
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientEmail: email,
+            channel: 'email',
+            status: 'skipped_opt_out',
+            messageBody,
+            provider: 'Resend Email',
+            errorMessage: `${recipientRole} opted out of Email notifications.`,
+          })
+        );
+      } else if (!resendConfigured) {
+        if (!wantsSms) {
+          dispatches.push(
+            await this.recordPastoralCareDispatch(orgId, {
+              dispatchType: 'checkin_welcome',
+              serviceEventId: input.serviceEventId,
+              serviceName: input.serviceName,
+              memberId: String(member.id),
+              memberName: fullName,
+              recipientName: fullName,
+              recipientRole,
+              recipientEmail: email,
+              channel: 'email',
+              status: 'skipped_unconfigured',
+              messageBody,
+              provider: 'Resend Email',
+              errorMessage: 'Email gateway API key not configured.',
+            })
+          );
+        }
+      } else {
+        const emailSubject = isVisitor
+          ? `Welcome to ${input.serviceName || 'Worship Service'} · ${churchDisplay}`
+          : `Thank you for worshipping with us at ${input.serviceName || 'Worship Service'} · ${churchDisplay}`;
+        const emailRes = await sendResendEmail({
+          apiKey: resendResolved.apiKey,
+          fromEmail: settings.emailFromAddress || undefined,
+          fromName: settings.emailSenderName || settings.churchName || undefined,
+          organizationName: settings.churchName || undefined,
+          to: [email],
+          subject: emailSubject,
+          text: messageBody,
+          replyTo: settings.contactEmail || undefined,
+        });
+        if (emailRes.ok) sentCount += 1;
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: 'checkin_welcome',
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientEmail: email,
+            channel: 'email',
+            status: emailRes.ok ? 'sent' : 'failed',
+            messageBody,
+            provider: 'Resend Email',
+            errorMessage: emailRes.ok ? undefined : emailRes.message,
+          })
+        );
+      }
+    }
+
+    return { sentCount, dispatches };
   }
 
   private async getProcessedAbsenceEventIds(orgId: string): Promise<string[]> {
@@ -14215,6 +14606,9 @@ class PlatformStore {
     const absentMemberMessagesSent = dispatches.filter(
       (d) => d.dispatchType === 'absent_member_alert' && d.status === 'sent'
     ).length;
+    const checkinWelcomeMessagesSent = dispatches.filter(
+      (d) => d.dispatchType === 'checkin_welcome' && d.status === 'sent'
+    ).length;
     const leaderRemindersSent = dispatches.filter(
       (d) => d.dispatchType === 'leader_reminder' && d.status === 'sent'
     ).length;
@@ -14289,6 +14683,7 @@ class PlatformStore {
         resolvedTasksCount,
         resolutionRatePct,
         absentMemberMessagesSent,
+        checkinWelcomeMessagesSent,
         leaderRemindersSent,
         totalDispatches: dispatches.length,
       },

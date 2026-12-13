@@ -169,10 +169,23 @@ describe('Pastoral Care Automation: Absent Member Messaging, Leader Reminders & 
     expect(optOutDispatches.length).toBe(1);
     expect(optOutDispatches[0].memberId).toBe(akosuaId);
 
-    // Verify Kwame received personalized Arkesel SMS while Akosua & Ama did not
-    expect(arkeselCalls.some((c) => c.recipients.includes('233241110002'))).toBe(true);
+    // Verify Kwame received absent-member SMS, Akosua opted out, and Ama only received her check-in welcome SMS (not an absent alert)
+    expect(
+      arkeselCalls.some(
+        (c) => c.recipients.includes('233241110002') && c.message.includes('we missed you')
+      )
+    ).toBe(true);
     expect(arkeselCalls.some((c) => c.recipients.includes('233241110003'))).toBe(false);
-    expect(arkeselCalls.some((c) => c.recipients.includes('233241110001'))).toBe(false);
+    expect(
+      arkeselCalls.some(
+        (c) => c.recipients.includes('233241110001') && c.message.includes('we missed you')
+      )
+    ).toBe(false);
+    expect(
+      arkeselCalls.some(
+        (c) => c.recipients.includes('233241110001') && c.message.includes('welcome to Sunday First Service')
+      )
+    ).toBe(true);
     const kwameSms = arkeselCalls.find((c) => c.recipients.includes('233241110002'));
     expect(kwameSms?.message).toContain('Shalom Kwame');
     expect(kwameSms?.message).toContain('Sunday First Service');

@@ -16,12 +16,6 @@ export const LandingTrustStrip: React.FC<LandingTrustStripProps> = ({
 }) => {
   const [failedLogoIds, setFailedLogoIds] = useState<Record<string, boolean>>({});
 
-  const handleChurchClick = (e: React.MouseEvent<HTMLAnchorElement>, slug: string) => {
-    if (!onNavigate) return;
-    e.preventDefault();
-    onNavigate(`/home?church=${encodeURIComponent(slug)}`);
-  };
-
   return (
     <section
       aria-label="Active churches enrolled on Ekklesphere"
@@ -68,25 +62,15 @@ export const LandingTrustStrip: React.FC<LandingTrustStripProps> = ({
                   onError={() =>
                     setFailedLogoIds((prev) => ({ ...prev, [church.id]: true }))
                   }
-                  className="h-9 w-auto max-w-[150px] object-contain opacity-90 transition-opacity group-hover:opacity-100 sm:h-10"
+                  className="h-9 w-auto max-w-[150px] object-contain opacity-90 transition-opacity sm:h-10"
                 />
               ) : (
-                <span className="font-display text-lg font-medium tracking-[0.02em] text-[#0b1f33]/75 transition-colors group-hover:text-[#0b1f33] sm:text-xl">
+                <span className="font-display text-lg font-medium tracking-[0.02em] text-[#0b1f33]/75 sm:text-xl">
                   {church.name}
                 </span>
               );
 
-              return church.slug ? (
-                <a
-                  key={church.id}
-                  href={`/home?church=${encodeURIComponent(church.slug)}`}
-                  aria-label={church.name}
-                  onClick={(e) => handleChurchClick(e, church.slug)}
-                  className="group inline-flex items-center transition-opacity hover:opacity-80"
-                >
-                  {logoMark}
-                </a>
-              ) : (
+              return (
                 <div key={church.id} className="inline-flex items-center">
                   {logoMark}
                 </div>

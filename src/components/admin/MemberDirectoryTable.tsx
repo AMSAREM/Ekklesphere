@@ -28,6 +28,8 @@ import {
   Check,
   Settings,
   KeyRound,
+  SlidersHorizontal,
+  LayoutList,
 } from 'lucide-react';
 import { Person, MEMBERSHIP_TABLE_HEADERS } from '../../types/ekklesphere';
 import { MemberAvatar } from '../common/MemberAvatar';
@@ -165,6 +167,16 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
     }
   }, [initialDisplayMode]);
   const [photosOnlyFilter, setPhotosOnlyFilter] = useState(false);
+  const [mobileTableLayout, setMobileTableLayout] = useState<'cards' | 'wide'>('cards');
+  const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState<boolean>(
+    Boolean(
+      (initialDepartmentFilter && initialDepartmentFilter !== 'all') ||
+        (initialGroupFilter && initialGroupFilter !== 'all') ||
+        (initialBirthMonthGroupFilter && initialBirthMonthGroupFilter !== 'all') ||
+        (initialPortfolioFilter && initialPortfolioFilter !== 'all')
+    )
+  );
+  const [expandedMemberIds, setExpandedMemberIds] = useState<Set<string>>(() => new Set());
   const [previewMember, setPreviewMember] = useState<Person | null>(null);
   const [previewAttemptIndex, setPreviewAttemptIndex] = useState(0);
   const [previewDiagnostic, setPreviewDiagnostic] = useState<string | null>(null);
@@ -172,6 +184,24 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [isColumnPickerOpen, setIsColumnPickerOpen] = useState(false);
   const [confirmDeleteMemberId, setConfirmDeleteMemberId] = useState<string | null>(null);
+
+  const toggleMemberExpanded = (memberId: string) => {
+    setExpandedMemberIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(memberId)) {
+        next.delete(memberId);
+      } else {
+        next.add(memberId);
+      }
+      return next;
+    });
+  };
+
+  const activeAdvancedFiltersCount =
+    (selectedPortfolioFilter !== 'all' ? 1 : 0) +
+    (selectedDepartmentFilter !== 'all' ? 1 : 0) +
+    (selectedGroupFilter !== 'all' ? 1 : 0) +
+    (selectedBirthMonthGroupFilter !== 'all' ? 1 : 0);
 
   useEffect(() => {
     if (!confirmDeleteMemberId) return;
@@ -476,25 +506,45 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 min-w-0 w-full">
       {/* Top Banner & Action Controls */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-white dark:bg-[#1D1D3D] p-4 sm:p-5 rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] shadow-sm">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <h2 className="text-xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4 bg-white dark:bg-[#1D1D3D] p-3.5 sm:p-5 rounded-2xl sm:rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] shadow-sm min-w-0">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 mb-1">
+            <h2 className="text-lg sm:text-xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
               Church Membership Directory
             </h2>
-            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF]">
+            <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] tabular-nums whitespace-nowrap shrink-0">
               {members.length} Enrolled
             </span>
           </div>
           <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
-            Full 28-field demographic, residence, squads, digital address & spiritual milestone records synced with Supabase.
+            Full 28-field demographic, residence, squads, digital address &amp; spiritual milestone records synced with Supabase.
           </p>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap lg:justify-end items-center gap-2 w-full lg:w-auto shrink-0">
+          <button
+            onClick={onAddMember}
+            className="col-span-2 sm:col-span-1 bg-[#6D5CF2] hover:bg-[#5b4be0] text-white rounded-xl px-3.5 py-2 min-h-[44px] sm:min-h-[38px] text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap active:scale-95"
+          >
+            <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            <span>Add Member</span>
+          </button>
+
+          <button
+            onClick={onOpenImportModal}
+            className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-3 sm:px-3.5 py-2 min-h-[44px] sm:min-h-[38px] text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap active:scale-95 min-w-0"
+            title="Import members from CSV or Excel with validation"
+          >
+            <Upload className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Import Members</span>
+            <span className="hidden sm:inline px-1.5 py-0.2 bg-emerald-800 text-[10px] rounded-md font-mono">
+              CSV
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={() => {
@@ -505,50 +555,30 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               });
               showToast(`Downloaded ${generated.filename}`);
             }}
-            className="bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF]/60 dark:hover:bg-[#2A2A55] rounded-xl px-3 py-2 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+            className="bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF]/60 dark:hover:bg-[#2A2A55] rounded-xl px-3 py-2 min-h-[44px] sm:min-h-[38px] text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap min-w-0"
             title="Download CSV member import template with sample rows"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Import Template</span>
-          </button>
-
-          <button
-            onClick={onOpenImportModal}
-            className="bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap active:scale-95"
-            title="Import members from CSV or Excel with validation"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Import Members</span>
-            <span className="px-1.5 py-0.2 bg-emerald-800 text-[10px] rounded-md font-mono">
-              CSV
-            </span>
-          </button>
-
-          <button
-            onClick={onAddMember}
-            className="bg-[#6D5CF2] hover:bg-[#5b4be0] text-white rounded-xl px-3.5 py-2 text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all cursor-pointer whitespace-nowrap active:scale-95"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Add Member</span>
+            <Download className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Import Template</span>
           </button>
 
           <button
             type="button"
             onClick={() => requestOpenUserManagement({ filter: 'all' })}
-            className="bg-[#EFEDFF] dark:bg-[#2A2A55] border border-[#6D5CF2]/25 text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#E2DEFF] dark:hover:bg-[#35356B] rounded-xl px-3 py-2 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+            className="bg-[#EFEDFF] dark:bg-[#2A2A55] border border-[#6D5CF2]/25 text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#E2DEFF] dark:hover:bg-[#35356B] rounded-xl px-3 py-2 min-h-[44px] sm:min-h-[38px] text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap min-w-0"
             title="Manage member & staff login credentials and roles"
           >
-            <KeyRound className="w-3.5 h-3.5" />
-            <span>Users &amp; Credentials</span>
+            <KeyRound className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Users &amp; Credentials</span>
           </button>
 
           <button
             onClick={handleExportCSV}
-            className="bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] hover:bg-slate-50 dark:hover:bg-white/5 rounded-xl px-3 py-2 text-xs font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap"
+            className="bg-white dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] hover:bg-slate-50 dark:hover:bg-white/5 rounded-xl px-3 py-2 min-h-[44px] sm:min-h-[38px] text-xs font-bold flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer whitespace-nowrap min-w-0"
             title="Export full 28-column dataset to CSV"
           >
-            <Download className="w-3.5 h-3.5 text-[#6D5CF2]" />
-            <span>Export CSV</span>
+            <Download className="w-3.5 h-3.5 text-[#6D5CF2] shrink-0" />
+            <span className="truncate">Export CSV</span>
           </button>
         </div>
       </div>
@@ -559,61 +589,109 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 min-w-0 w-full">
           {/* Search */}
           <div className="relative w-full lg:flex-1 lg:max-w-md min-w-0">
-            <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#666A86] dark:text-[#A9ACC8] pointer-events-none" />
+            <Search className="w-4 h-4 sm:w-3.5 sm:h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[#666A86] dark:text-[#A9ACC8] pointer-events-none" />
             <input
               type="text"
-              placeholder="Search by name, ID, phone, digital address, cell, squad..."
+              placeholder="Search name, ID, phone, address, cell..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="w-full min-h-[38px] pl-8 pr-8 py-1.5 text-xs rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] placeholder-[#666A86] dark:placeholder-[#A9ACC8] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+              className="w-full min-h-[44px] sm:min-h-[38px] pl-9 sm:pl-8 pr-9 sm:pr-8 py-1.5 text-sm sm:text-xs rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] placeholder-[#666A86] dark:placeholder-[#A9ACC8] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
             />
             {searchQuery && (
               <button
                 type="button"
                 aria-label="Clear member search"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center text-slate-400 hover:text-slate-600 cursor-pointer"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
               </button>
             )}
           </div>
 
-          {/* Display Mode, Photo Filter, Groups & Column Picker */}
+          {/* Display Mode, Photo Filter, Mobile Filter Toggle, Groups & Column Picker */}
           <div className="flex flex-wrap items-center gap-2 min-w-0 w-full lg:w-auto lg:justify-end">
-            {/* Photo Gallery / Uploaded Photos Toggle */}
+            {/* Table / Mobile Cards vs Uploaded Photos Toggle */}
             <div className="inline-flex items-center bg-slate-100 dark:bg-[#14142E] p-1 rounded-xl max-w-full overflow-x-auto shrink-0">
               <button
                 type="button"
                 onClick={() => setDisplayMode('table')}
-                className={`min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] sm:min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   displayMode === 'table'
                     ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
                     : 'text-[#666A86] dark:text-[#A9ACC8]'
                 }`}
               >
-                <Table2 className="w-3 h-3 shrink-0" />
-                <span>Table</span>
+                <Table2 className="w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0" />
+                <span className="md:hidden">Directory</span>
+                <span className="hidden md:inline">Table</span>
               </button>
               <button
                 type="button"
                 onClick={() => setDisplayMode('photos')}
-                className={`min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[36px] sm:min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer flex items-center gap-1 whitespace-nowrap shrink-0 tabular-nums ${
                   displayMode === 'photos'
                     ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
                     : 'text-[#666A86] dark:text-[#A9ACC8]'
                 }`}
               >
-                <LayoutGrid className="w-3 h-3 shrink-0" />
-                <span>Uploaded Photos ({uploadedPhotosCount})</span>
+                <LayoutGrid className="w-3.5 h-3.5 sm:w-3 sm:h-3 shrink-0" />
+                <span>Photos ({uploadedPhotosCount})</span>
               </button>
             </div>
+
+            {/* Mobile Layout Switcher (Cards vs Wide 28-Col Table) */}
+            {displayMode === 'table' && (
+              <div className="inline-flex md:hidden items-center bg-slate-100 dark:bg-[#14142E] p-1 rounded-xl shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setMobileTableLayout('cards')}
+                  className={`min-h-[36px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+                    mobileTableLayout === 'cards'
+                      ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
+                      : 'text-[#666A86] dark:text-[#A9ACC8]'
+                  }`}
+                >
+                  <LayoutList className="w-3.5 h-3.5 shrink-0" />
+                  <span>Cards</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileTableLayout('wide')}
+                  className={`min-h-[36px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 whitespace-nowrap ${
+                    mobileTableLayout === 'wide'
+                      ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
+                      : 'text-[#666A86] dark:text-[#A9ACC8]'
+                  }`}
+                >
+                  <Table2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Wide</span>
+                </button>
+              </div>
+            )}
+
+            {/* Mobile Advanced Filters Toggle */}
+            <button
+              type="button"
+              onClick={() => setIsMobileFiltersOpen((prev) => !prev)}
+              aria-expanded={isMobileFiltersOpen}
+              className={`md:hidden min-h-[42px] px-3 py-1.5 text-xs font-bold rounded-xl border inline-flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                isMobileFiltersOpen || activeAdvancedFiltersCount > 0
+                  ? 'bg-[#EFEDFF] dark:bg-[#2A2A55] border-[#6D5CF2] text-[#6D5CF2] dark:text-[#9D90FF]'
+                  : 'bg-slate-50 dark:bg-[#14142E] border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Filters{activeAdvancedFiltersCount > 0 ? ` (${activeAdvancedFiltersCount})` : ''}
+              </span>
+            </button>
 
             {displayMode === 'table' && (
               <button
                 type="button"
                 onClick={() => setPhotosOnlyFilter((prev) => !prev)}
-                className={`min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl border flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
+                className={`min-h-[42px] sm:min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl border flex items-center gap-1.5 transition-all cursor-pointer whitespace-nowrap shrink-0 tabular-nums ${
                   photosOnlyFilter
                     ? 'bg-[#EFEDFF] dark:bg-[#2A2A55] border-[#6D5CF2] text-[#6D5CF2] dark:text-[#8C7DFF]'
                     : 'bg-slate-50 dark:bg-[#14142E] border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]'
@@ -629,10 +707,10 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               type="button"
               onClick={() => requestOpenSettings('groups')}
               title="Add or edit ministries, departments & cell groups in Settings"
-              className="min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#6D5CF2] dark:text-[#8C7DFF] flex items-center gap-1.5 hover:border-[#6D5CF2]/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              className="min-h-[42px] sm:min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#6D5CF2] dark:text-[#8C7DFF] flex items-center gap-1.5 hover:border-[#6D5CF2]/50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <Settings className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Manage Groups</span>
+              <span>Groups</span>
             </button>
 
             {/* Column Picker Dropdown */}
@@ -640,7 +718,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               <button
                 type="button"
                 onClick={() => setIsColumnPickerOpen(!isColumnPickerOpen)}
-                className="min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-white/5 transition-all cursor-pointer whitespace-nowrap"
+                className="min-h-[42px] sm:min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-1.5 hover:bg-slate-100 dark:hover:bg-white/5 transition-all cursor-pointer whitespace-nowrap"
               >
                 <Columns className="w-3.5 h-3.5 text-[#6D5CF2] shrink-0" />
                 <span>Columns</span>
@@ -648,34 +726,44 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               </button>
 
               {isColumnPickerOpen && (
-                <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-2rem)] max-h-80 overflow-y-auto bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] rounded-2xl shadow-xl p-3 z-30">
+                <div className="fixed inset-x-4 bottom-4 sm:inset-auto sm:absolute sm:right-0 sm:top-full sm:mt-1.5 sm:w-64 max-h-[65vh] sm:max-h-80 overflow-y-auto bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] rounded-2xl shadow-2xl p-3.5 z-40">
                   <div className="flex items-center justify-between pb-2 mb-2 border-b border-[#E9EBF5] dark:border-[#2D2D55]">
                     <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">Toggle Columns</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const allTrue: Record<string, boolean> = {};
-                        MEMBERSHIP_TABLE_HEADERS.forEach((h) => (allTrue[h.header] = true));
-                        setVisibleColumns(allTrue);
-                      }}
-                      className="text-[10px] text-[#6D5CF2] font-bold hover:underline cursor-pointer"
-                    >
-                      Select All
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const allTrue: Record<string, boolean> = {};
+                          MEMBERSHIP_TABLE_HEADERS.forEach((h) => (allTrue[h.header] = true));
+                          setVisibleColumns(allTrue);
+                        }}
+                        className="text-[11px] text-[#6D5CF2] font-bold hover:underline cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIsColumnPickerOpen(false)}
+                        aria-label="Close column picker"
+                        className="sm:hidden p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                   <div className="space-y-1">
                     {MEMBERSHIP_TABLE_HEADERS.map((col) => (
                       <label
                         key={col.header}
-                        className="flex items-center gap-2 text-[11px] text-[#1D1B3A] dark:text-[#F2F2FA] cursor-pointer hover:bg-slate-50 dark:hover:bg-white/5 p-1 rounded-lg"
+                        className="flex items-center gap-2.5 text-xs sm:text-[11px] text-[#1D1B3A] dark:text-[#F2F2FA] cursor-pointer hover:bg-slate-50 dark:hover:bg-white/5 p-1.5 sm:p-1 rounded-lg"
                       >
                         <input
                           type="checkbox"
                           checked={!!visibleColumns[col.header]}
                           onChange={() => toggleColumn(col.header)}
-                          className="rounded text-[#6D5CF2] focus:ring-[#6D5CF2]"
+                          className="rounded text-[#6D5CF2] focus:ring-[#6D5CF2] w-4 h-4 sm:w-3.5 sm:h-3.5"
                         />
-                        <span className="font-mono text-[10px]">{col.header}</span>
+                        <span className="font-mono text-[11px] sm:text-[10px] truncate">{col.header}</span>
                       </label>
                     ))}
                   </div>
@@ -796,14 +884,18 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
           })}
         </div>
 
-        {/* Bottom Row: Field Presets + Responsive Multi-Filter Bar */}
-        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5 pt-2.5 border-t border-[#E9EBF5] dark:border-[#2D2D55] min-w-0 w-full">
+        {/* Bottom Row: Field Presets + Responsive Multi-Filter Bar (Collapsible on Mobile) */}
+        <div
+          className={`${
+            isMobileFiltersOpen ? 'flex' : 'hidden md:flex'
+          } flex-col xl:flex-row xl:items-center justify-between gap-2.5 pt-2.5 border-t border-[#E9EBF5] dark:border-[#2D2D55] min-w-0 w-full`}
+        >
           {/* Preset Buttons */}
           <div className="inline-flex items-center bg-slate-100 dark:bg-[#14142E] p-1 rounded-xl gap-0.5 max-w-full overflow-x-auto self-start shrink-0">
             <button
               type="button"
               onClick={() => applyPreset('all')}
-              className={`min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 viewPreset === 'all'
                   ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
                   : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -814,7 +906,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
             <button
               type="button"
               onClick={() => applyPreset('essential')}
-              className={`min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 viewPreset === 'essential'
                   ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
                   : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -825,18 +917,18 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
             <button
               type="button"
               onClick={() => applyPreset('church')}
-              className={`min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 viewPreset === 'church'
                   ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
                   : 'text-[#666A86] dark:text-[#A9ACC8]'
               }`}
             >
-              Church & Squads
+              Church &amp; Squads
             </button>
             <button
               type="button"
               onClick={() => applyPreset('spiritual')}
-              className={`min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] sm:min-h-[30px] px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
                 viewPreset === 'spiritual'
                   ? 'bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] shadow-xs'
                   : 'text-[#666A86] dark:text-[#A9ACC8]'
@@ -855,7 +947,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               onChange={(e) =>
                 setSelectedStatusFilter(e.target.value as DirectoryStatusFilter)
               }
-              className="w-full xl:w-auto xl:max-w-[185px] min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
+              className="w-full xl:w-auto xl:max-w-[185px] min-w-0 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 text-sm sm:text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
             >
               <option value="all">All Statuses ({statusCounts.all})</option>
               {MEMBER_STATUS_OPTIONS.map((opt) => (
@@ -873,7 +965,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               aria-label="Filter by church portfolio"
               value={selectedPortfolioFilter}
               onChange={(e) => setSelectedPortfolioFilter(e.target.value)}
-              className="w-full xl:w-auto xl:max-w-[175px] min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
+              className="w-full xl:w-auto xl:max-w-[175px] min-w-0 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 text-sm sm:text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
             >
               <option value="all">All Portfolios</option>
               {CHURCH_PORTFOLIO_OPTIONS.map((opt) => (
@@ -888,7 +980,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               aria-label="Filter by department"
               value={selectedDepartmentFilter}
               onChange={(e) => setSelectedDepartmentFilter(e.target.value)}
-              className="w-full xl:w-auto xl:max-w-[175px] min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
+              className="w-full xl:w-auto xl:max-w-[175px] min-w-0 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 text-sm sm:text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
             >
               <option value="all">All Departments</option>
               {departments.map((d) => (
@@ -903,7 +995,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               aria-label="Filter by cell group or ministry"
               value={selectedGroupFilter}
               onChange={(e) => setSelectedGroupFilter(e.target.value)}
-              className="w-full xl:w-auto xl:max-w-[175px] min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
+              className="w-full xl:w-auto xl:max-w-[175px] min-w-0 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 text-sm sm:text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
             >
               <option value="all">All Cell Groups</option>
               {cellGroups.map((g) => (
@@ -918,7 +1010,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               aria-label="Filter by birth month group"
               value={selectedBirthMonthGroupFilter}
               onChange={(e) => setSelectedBirthMonthGroupFilter(e.target.value)}
-              className="w-full sm:col-span-2 md:col-span-1 xl:w-auto xl:max-w-[185px] min-w-0 min-h-[38px] px-2.5 py-1.5 text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
+              className="w-full sm:col-span-2 md:col-span-1 xl:w-auto xl:max-w-[185px] min-w-0 min-h-[44px] sm:min-h-[38px] px-2.5 py-1.5 text-sm sm:text-xs font-semibold rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] truncate cursor-pointer"
             >
               <option value="all">All Birth Month Groups</option>
               {ALL_BIRTH_MONTH_GROUPS.map((bg) => (
@@ -933,7 +1025,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
 
       {/* Uploaded Member Photos Gallery Mode */}
       {displayMode === 'photos' && (
-        <div className="bg-white dark:bg-[#1D1D3D] rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] shadow-sm p-5">
+        <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] shadow-sm p-3.5 sm:p-5">
           {filteredMembers.length === 0 ? (
             <div className="py-12 text-center text-[#666A86] dark:text-[#A9ACC8]">
               <Camera className="w-10 h-10 mx-auto mb-2.5 text-slate-300 dark:text-slate-600" />
@@ -945,7 +1037,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+            <div className="grid grid-cols-1 min-[420px]:grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 sm:gap-4">
               {filteredMembers.map((member) => {
                 const candidates = getImageFallbackUrls(member.imageUrl, 'card');
                 const attemptIndex = gridAttemptIndices[member.id] ?? 0;
@@ -1104,9 +1196,381 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
         </div>
       )}
 
-      {/* Main 28-Column Table Container */}
+      {/* Responsive Mobile Card Directory (< md when Cards layout is selected) */}
+      {displayMode === 'table' && mobileTableLayout === 'cards' && (
+        <div className="md:hidden space-y-3">
+          {members.length === 0 ? (
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-6 text-center">
+              <div className="w-12 h-12 rounded-2xl bg-[#EFEDFF] dark:bg-[#6D5CF2]/20 flex items-center justify-center text-[#6D5CF2] mx-auto mb-3">
+                <Users className="w-6 h-6" />
+              </div>
+              <h4 className="text-sm font-extrabold text-[#1D1B3A] dark:text-white mb-1">
+                No Members in Congregation Yet
+              </h4>
+              <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] leading-relaxed mb-4">
+                Upload your church membership CSV spreadsheet or add your first member manually.
+              </p>
+              <div className="flex flex-col gap-2">
+                <button
+                  type="button"
+                  onClick={onOpenImportModal}
+                  className="min-h-[44px] w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#6D5CF2] text-white text-xs font-extrabold cursor-pointer"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Import Members (CSV)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onAddMember}
+                  className="min-h-[44px] w-full flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-50 dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold text-[#1D1B3A] dark:text-white cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4 text-[#6D5CF2]" />
+                  <span>Add Single Member</span>
+                </button>
+              </div>
+            </div>
+          ) : filteredMembers.length === 0 ? (
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-6 text-center space-y-2">
+              <Users className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                No church members found matching your search.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedStatusFilter('all');
+                  setSelectedPortfolioFilter('all');
+                  setSelectedDepartmentFilter('all');
+                  setSelectedGroupFilter('all');
+                  setSelectedBirthMonthGroupFilter('all');
+                  setPhotosOnlyFilter(false);
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold text-[#6D5CF2] bg-[#EFEDFF] dark:bg-[#2A2A55] cursor-pointer"
+              >
+                Reset All Filters
+              </button>
+            </div>
+          ) : (
+            filteredMembers.map((member, index) => {
+              const isCheckedIn = checkedInIds.has(member.id);
+              const currentMemberStatus = normalizeMemberStatus(member.status);
+              const statusMeta = getMemberStatusMeta(currentMemberStatus);
+              const isExpanded = expandedMemberIds.has(member.id);
+              const depts = resolveMemberDepartments(member);
+              const portfolio = getMemberPortfolio(member);
+              const resolvedBirth = resolveMemberBirthFields({
+                dateOfBirth: member.dateOfBirth,
+                monthOfBirth: member.monthOfBirth,
+                birthMonthGroup: member.birthMonthGroup,
+              });
+
+              return (
+                <article
+                  key={member.id}
+                  className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5 shadow-xs space-y-3"
+                >
+                  {/* Card Top Row: Avatar, Name/ID, Quick Status Switcher */}
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <MemberAvatar
+                        src={member.imageUrl}
+                        name={`${member.firstName} ${member.lastName}`}
+                        initials={member.avatarInitials}
+                        sizeClass="w-10 h-10 shrink-0"
+                        textClass="text-xs font-bold"
+                        onClick={member.imageUrl ? () => openPhotoPreview(member) : undefined}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[11px] font-mono text-[#666A86] dark:text-[#A9ACC8] tabular-nums shrink-0">
+                            #{index + 1}
+                          </span>
+                          <h3 className="text-sm font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                            {[member.firstName, member.middleName, member.lastName]
+                              .filter(Boolean)
+                              .join(' ')}
+                          </h3>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                          <span className="font-mono font-semibold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums">
+                            {member.memberId || `ACC-${member.id.slice(0, 6)}`}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{portfolio}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <select
+                      aria-label={`Change status for ${member.firstName} ${member.lastName}`}
+                      value={currentMemberStatus}
+                      disabled={updatingStatusId === member.id}
+                      onChange={(e) =>
+                        handleQuickStatusChange(member, e.target.value as MemberStatus)
+                      }
+                      className={`min-h-[36px] max-w-[132px] px-2 py-1 rounded-xl text-[11px] font-bold border outline-none focus:ring-2 focus:ring-[#6D5CF2] cursor-pointer disabled:opacity-60 shrink-0 ${statusMeta.badgeClass}`}
+                    >
+                      {MEMBER_STATUS_OPTIONS.map((opt) => (
+                        <option
+                          key={opt.value}
+                          value={opt.value}
+                          className="bg-white dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                        >
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Primary Metadata Grid */}
+                  <div className="grid grid-cols-1 min-[400px]:grid-cols-2 gap-x-3 gap-y-1.5 text-xs pt-2 border-t border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
+                        Phone
+                      </span>
+                      <span className="font-mono font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
+                        {member.phoneE164 || member.phoneNumber || '—'}
+                      </span>
+                    </div>
+
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
+                        Home Cell Group
+                      </span>
+                      <span className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] truncate block">
+                        {member.homeCellGroup || member.groupName || 'General Congregation'}
+                      </span>
+                    </div>
+
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
+                        Department &amp; Ministry
+                      </span>
+                      <span className="text-[#1D1B3A] dark:text-[#F2F2FA] truncate block">
+                        {depts.length > 0 ? depts.join(', ') : 'General'}
+                      </span>
+                    </div>
+
+                    <div className="min-w-0">
+                      <span className="text-[10px] font-semibold text-[#666A86] dark:text-[#A9ACC8] block">
+                        Residence / Digital GPS
+                      </span>
+                      <span className="text-[#1D1B3A] dark:text-[#F2F2FA] truncate block">
+                        {[member.residentialDigitalAddress, member.placeOfResidence]
+                          .filter(Boolean)
+                          .join(' · ') || '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Expandable All-28-Fields Drawer */}
+                  {isExpanded && (
+                    <div className="grid grid-cols-2 gap-2.5 p-3 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px]">
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Gender</span>
+                        <span className="font-semibold capitalize text-[#1D1B3A] dark:text-[#F2F2FA]">
+                          {member.gender || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">DOB / Month</span>
+                        <span className="font-mono text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
+                          {member.dateOfBirth || resolvedBirth.monthOfBirth || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Specific Location</span>
+                        <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">{member.specificLocation || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Hometown</span>
+                        <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">{member.hometown || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Occupation</span>
+                        <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">{member.occupation || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Squads</span>
+                        <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">{member.squads || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Marital / Children</span>
+                        <span className="text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
+                          {member.maritalStatus || 'Single'} · {member.numberOfChildren ?? 0}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Spouse</span>
+                        <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">{member.spouseName || '—'}</span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Emergency Contact</span>
+                        <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">
+                          {member.emergencyContactPerson || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Emergency Phone</span>
+                        <span className="font-mono text-rose-600 dark:text-rose-400 tabular-nums">
+                          {member.emergencyContactPhone || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Salvation / Baptism</span>
+                        <span className="font-mono text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
+                          {member.dateOfSalvation || '—'} / {member.dateOfBaptism || '—'}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] block">Marriage / Joined</span>
+                        <span className="font-mono text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
+                          {member.dateOfMarriage || '—'} / {member.dateOfMembership || member.joinedOn || '—'}
+                        </span>
+                      </div>
+                      {(member.email || member.remarks || member.notes) && (
+                        <div className="col-span-2 pt-1 border-t border-[#E9EBF5] dark:border-[#2D2D55] space-y-1">
+                          {member.email && (
+                            <div className="truncate">
+                              <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Email: </span>
+                              <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">{member.email}</span>
+                            </div>
+                          )}
+                          {(member.remarks || member.notes) && (
+                            <div>
+                              <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Remarks: </span>
+                              <span className="text-[#1D1B3A] dark:text-[#F2F2FA]">{member.remarks || member.notes}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Expand Details Toggle + Touch Action Bar */}
+                  <div className="space-y-2 pt-1 border-t border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <button
+                      type="button"
+                      onClick={() => toggleMemberExpanded(member.id)}
+                      className="w-full min-h-[36px] flex items-center justify-between px-2.5 py-1 rounded-xl text-[11px] font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF]/60 dark:hover:bg-[#2A2A55] transition-colors cursor-pointer"
+                    >
+                      <span>{isExpanded ? 'Hide Full Record' : 'View All 28 Fields'}</span>
+                      <ChevronDown
+                        className={`w-4 h-4 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+                      />
+                    </button>
+
+                    <div className="grid grid-cols-5 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={!canCheckIn}
+                        onClick={() => onCheckinMember(member.id)}
+                        className={`min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                          isCheckedIn
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-400'
+                            : 'bg-slate-50 dark:bg-[#14142E] text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF]'
+                        }`}
+                        title={
+                          !canCheckIn
+                            ? checkInDisabledReason || 'No service scheduled for check-in'
+                            : isCheckedIn
+                            ? 'Checked in today'
+                            : 'Check in to current service'
+                        }
+                      >
+                        <CheckSquare className="w-4 h-4" />
+                        <span>{isCheckedIn ? 'In' : 'Check'}</span>
+                      </button>
+
+                      <ContactCallButton
+                        compact={false}
+                        label="Call"
+                        contactName={`${member.firstName} ${member.lastName}`.trim()}
+                        contactPhone={member.phoneE164 || member.phoneNumber}
+                        contactEmail={member.email}
+                        contactRole={portfolio}
+                        contactGroup={member.homeCellGroup || member.groupName}
+                        className="min-h-[44px] w-full rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 cursor-pointer"
+                      />
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          requestOpenUserManagement({
+                            memberId: member.id,
+                            searchQuery: `${member.firstName} ${member.lastName}`.trim(),
+                          })
+                        }
+                        className="min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold bg-slate-50 dark:bg-[#14142E] text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF] cursor-pointer"
+                        title="Manage login & credentials"
+                      >
+                        <KeyRound className="w-4 h-4" />
+                        <span>Login</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onEditMember(member)}
+                        className="min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold bg-slate-50 dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
+                        title="Edit all 28 member fields"
+                      >
+                        <Edit3 className="w-4 h-4" />
+                        <span>Edit</span>
+                      </button>
+
+                      {confirmDeleteMemberId === member.id ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteMemberId(null);
+                            onDeleteMember(member.id);
+                          }}
+                          className="min-h-[44px] rounded-xl flex items-center justify-center text-[10px] font-extrabold bg-rose-600 text-white cursor-pointer"
+                        >
+                          Confirm
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteMemberId(member.id)}
+                          className="min-h-[44px] rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold bg-slate-50 dark:bg-[#14142E] text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                          title="Delete member"
+                          aria-label={`Delete ${member.firstName} ${member.lastName}`}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>Delete</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })
+          )}
+
+          {/* Mobile Cards Summary Footer */}
+          <div className="px-4 py-3 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col gap-1.5 text-xs text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
+            <span>
+              Showing <b className="text-[#1D1B3A] dark:text-[#F2F2FA]">{filteredMembers.length}</b> of{' '}
+              <b className="text-[#1D1B3A] dark:text-[#F2F2FA]">{members.length}</b> registered members.
+            </span>
+            <div className="flex flex-wrap items-center gap-3">
+              <span>{checkedInIds.size} checked in today</span>
+              <span aria-hidden="true">·</span>
+              <span>{members.filter((m) => m.autoCheckinOptedIn).length} auto-checkin opted in</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main 28-Column Table Container (Desktop md+ always, or Mobile when Wide mode is chosen) */}
       {displayMode === 'table' && (
-      <div className="bg-white dark:bg-[#1D1D3D] rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] shadow-sm overflow-hidden">
+      <div
+        className={`${
+          mobileTableLayout === 'wide' ? 'block' : 'hidden md:block'
+        } bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl border border-[#E9EBF5] dark:border-[#2D2D55] shadow-sm overflow-hidden min-w-0 w-full`}
+      >
         <div className="overflow-x-auto max-h-[620px] scrollbar-thin">
           <table className="w-full text-left text-xs whitespace-nowrap border-collapse">
             <thead className="sticky top-0 bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8] font-extrabold z-10 shadow-xs">
@@ -1133,7 +1597,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
                 })}
 
                 {/* Sticky Right Actions Column */}
-                <th className="py-3 px-4 text-right sticky right-0 bg-[#F6F7FC] dark:bg-[#14142E] shadow-[-6px_0_12px_rgba(0,0,0,0.03)] z-10">
+                <th className="py-3 px-4 text-right sticky right-0 bg-[#F6F7FC] dark:bg-[#14142E] shadow-[-6px_0_12px_rgba(0,0,0,0.06)] border-l border-[#E9EBF5] dark:border-[#2D2D55] z-10">
                   ACTIONS
                 </th>
               </tr>
@@ -1596,7 +2060,7 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
                       )}
 
                       {/* Sticky Right Action Buttons */}
-                      <td className="py-3 px-4 text-right sticky right-0 bg-white/95 dark:bg-[#1D1D3D]/95 backdrop-blur-xs shadow-[-6px_0_12px_rgba(0,0,0,0.03)]">
+                      <td className="py-3 px-3.5 text-right sticky right-0 bg-white dark:bg-[#1D1D3D] group-hover:bg-[#F8F9FD] dark:group-hover:bg-[#232347] border-l border-[#E9EBF5] dark:border-[#2D2D55] shadow-[-6px_0_12px_rgba(0,0,0,0.06)]">
                         <div className="flex items-center justify-end gap-1.5">
                           <ContactCallButton
                             compact
@@ -1684,11 +2148,11 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
         </div>
 
         {/* Footer Summary */}
-        <div className="px-4 py-3 bg-[#F6F7FC] dark:bg-[#14142E] border-t border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#666A86] dark:text-[#A9ACC8]">
+        <div className="px-4 py-3 bg-[#F6F7FC] dark:bg-[#14142E] border-t border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
           <span>
             Showing <b className="text-[#1D1B3A] dark:text-[#F2F2FA]">{filteredMembers.length}</b> of <b className="text-[#1D1B3A] dark:text-[#F2F2FA]">{members.length}</b> registered members across all 28 schema columns.
           </span>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <span className="flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-emerald-500" />
               <span>{checkedInIds.size} checked in today</span>
@@ -1763,13 +2227,13 @@ export const MemberDirectoryTable: React.FC<MemberDirectoryTableProps> = ({
                   type="button"
                   onClick={() => setPreviewMember(null)}
                   aria-label="Close photo preview"
-                  className="absolute top-3 right-3 w-8 h-8 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80 cursor-pointer"
+                  className="absolute top-3 right-3 w-10 h-10 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80 cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
               <div className="p-4 space-y-3">
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                   <div className="min-w-0">
                     <h4 className="text-sm font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
                       {previewMember.firstName} {previewMember.lastName}
