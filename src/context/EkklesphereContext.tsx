@@ -120,6 +120,9 @@ export const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
   checkinWelcomeVisitorTemplate:
     'Welcome {{firstName}}! We are honored to host you at {{serviceName}} at {{churchName}} today. Our Welcome Team is happy to assist you anytime on {{contactPhone}}.',
   autoSendLeaderCareReminders: true,
+  leaderCareReminderTemplate:
+    'Pastoral Care Reminder ({{churchName}}): Dear {{leaderName}}, please follow up with {{memberCount}} member{{memberPlural}} needing care{{serviceContext}}: {{memberList}}. Due: {{dueOn}}.',
+  customMessageTemplates: [],
   requireExplicitConsent: true,
   auditLogRetentionDays: 90,
   sessionTimeoutMinutes: 30,
@@ -169,6 +172,7 @@ function areSystemSettingsEqual(a: SystemSettings, b: SystemSettings): boolean {
     (a.checkinWelcomeMemberTemplate || '') !== (b.checkinWelcomeMemberTemplate || '') ||
     (a.checkinWelcomeVisitorTemplate || '') !== (b.checkinWelcomeVisitorTemplate || '') ||
     (a.autoSendLeaderCareReminders ?? true) !== (b.autoSendLeaderCareReminders ?? true) ||
+    (a.leaderCareReminderTemplate || '') !== (b.leaderCareReminderTemplate || '') ||
     a.requireExplicitConsent !== b.requireExplicitConsent ||
     a.auditLogRetentionDays !== b.auditLogRetentionDays ||
     (a.sessionTimeoutMinutes ?? 30) !== (b.sessionTimeoutMinutes ?? 30) ||
@@ -184,7 +188,12 @@ function areSystemSettingsEqual(a: SystemSettings, b: SystemSettings): boolean {
   const catsA = a.customGroupCategories || [];
   const catsB = b.customGroupCategories || [];
   if (catsA.length !== catsB.length) return false;
-  return JSON.stringify(catsA) === JSON.stringify(catsB);
+  if (JSON.stringify(catsA) !== JSON.stringify(catsB)) return false;
+
+  const tplA = a.customMessageTemplates || [];
+  const tplB = b.customMessageTemplates || [];
+  if (tplA.length !== tplB.length) return false;
+  return JSON.stringify(tplA) === JSON.stringify(tplB);
 }
 
 function normalizePersonRecord(input: Partial<Person> | Record<string, unknown>): Person {
@@ -1957,7 +1966,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         email: data.user.email,
         phoneE164: data.user.phoneE164,
         groupName: 'Church Leadership',
-        autoCheckinOptedIn: false,
+        autoCheckinOptedIn: true,
         status: 'member',
       });
       setMembers([founderMember]);

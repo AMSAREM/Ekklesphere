@@ -73,6 +73,10 @@ import {
   normalizeIncomingGroupCategory,
   sanitizeCustomGroupCategories,
 } from './src/shared/groupCategories.ts';
+import {
+  hasRecipientLevelPlaceholders,
+  interpolateBroadcastTemplate,
+} from './src/shared/messageTemplates.ts';
 import { parseMemberStatusInput } from './src/shared/memberStatus.ts';
 
 // Fail closed at startup in production if JWT_SECRET, SUPABASE_URL, or SUPABASE_SERVICE_ROLE_KEY are missing.
@@ -1596,6 +1600,24 @@ const SystemSettingsPatchSchema = z.object({
   checkinWelcomeMemberTemplate: z.string().trim().max(1000).optional(),
   checkinWelcomeVisitorTemplate: z.string().trim().max(1000).optional(),
   autoSendLeaderCareReminders: z.boolean().optional(),
+  leaderCareReminderTemplate: z.string().trim().max(1000).optional(),
+  customMessageTemplates: z
+    .array(
+      z.object({
+        id: z.string().trim().min(1).max(80),
+        name: z.string().trim().min(1).max(80),
+        category: z
+          .enum(['announcement', 'service_reminder', 'visitor_followup', 'pastoral', 'event', 'giving'])
+          .optional(),
+        channel: z.enum(['all', 'push', 'sms', 'email']).optional(),
+        audience: z.string().trim().max(120).optional(),
+        subject: z.string().trim().min(1).max(160),
+        body: z.string().trim().min(1).max(1500),
+        updatedAt: z.string().trim().max(40).optional(),
+      })
+    )
+    .max(30)
+    .optional(),
   requireExplicitConsent: z.boolean().optional(),
   auditLogRetentionDays: z.number().min(7).max(3650).optional(),
   sessionTimeoutMinutes: z.number().min(0).max(480).optional(),
@@ -2282,12 +2304,128 @@ app.post(
       });
 
       const { channel, subject, body } = parsed.data;
+      const orgDisplayName = settings.churchName || 'Your Church';
+      const orgContactPhone = settings.contactPhone || 'our church office';
+      const orgSubject = interpolateBroadcastTemplate(subject, {
+        churchName: orgDisplayName,
+        contactPhone: orgContactPhone,
+        preserveMemberPlaceholders: true,
+      });
+      const orgBody = interpolateBroadcastTemplate(body, {
+        churchName: orgDisplayName,
+        contactPhone: orgContactPhone,
+        preserveMemberPlaceholders: true,
+      });
+      const needsPerRecipientPersonalization =
+        hasRecipientLevelPlaceholders(orgSubject) || hasRecipientLevelPlaceholders(orgBody);
 
       if (channel === 'sms') {
-        const phones = targetMembers
-          .map((m) => String(m.phoneE164 || m.phoneNumber || '').trim())
-          .filter(Boolean);
-        const smsText = subject && !body.startsWith(subject) ? `${subject}: ${body}` : body;
+        const recipientsWithPhones = targetMembers
+          .map((m) => ({
+            member: m,
+            phone: String(m.phoneE164 || m.phoneNumber || '').trim(),
+          }))
+          .filter((item) => Boolean(item.phone));
+
+        if (needsPerRecipientPersonalization && recipientsWithPhones.length > 0) {
+          let totalSent = 0;
+          let totalInvalid = 0;
+          let totalCredits = 0;
+          let lastMessage = '';
+          let anyOk = false;
+          let firstFailureStatus = 502;
+          let firstFailureConfigured = true;
+          let firstFailureMsg = '';
+          let effectiveSenderId = settings.smsSenderId || 'EKKLESPHERE';
+
+          for (const { member, phone } of recipientsWithPhones) {
+            const firstName =
+              String(member.firstName || '').trim() ||
+              String(member.lastName || '').trim() ||
+              'Friend';
+            const fullName =
+              `${String(member.firstName || '').trim()} ${String(member.lastName || '').trim()}`.trim() ||
+              firstName;
+            const pSubj = interpolateBroadcastTemplate(orgSubject, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName,
+            });
+            const pBody = interpolateBroadcastTemplate(orgBody, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName,
+            });
+            const smsText = pSubj && !pBody.startsWith(pSubj) ? `${pSubj}: ${pBody}` : pBody;
+            const smsResult = await sendArkeselSms({
+              apiKey: resolvedArkesel.apiKey,
+              senderId: settings.smsSenderId || 'EKKLESPHERE',
+              recipients: [phone],
+              message: smsText,
+            });
+            effectiveSenderId = smsResult.senderId || effectiveSenderId;
+            if (smsResult.ok) {
+              anyOk = true;
+              totalSent += smsResult.sentCount;
+              totalInvalid += smsResult.invalidCount;
+              totalCredits += estimateSmsCredits(smsText, smsResult.sentCount);
+              lastMessage = smsResult.message;
+            } else {
+              firstFailureConfigured = smsResult.configured;
+              firstFailureStatus = smsResult.configured ? 502 : 400;
+              if (!firstFailureMsg) firstFailureMsg = smsResult.message;
+              if (!smsResult.configured) break;
+            }
+          }
+
+          if (!anyOk) {
+            return res.status(firstFailureStatus).json({
+              success: false,
+              configured: firstFailureConfigured,
+              channel: 'sms',
+              provider: 'Arkesel SMS',
+              matchedMembersCount: targetMembers.length,
+              message: firstFailureMsg || 'SMS delivery failed.',
+            });
+          }
+
+          await platformStore.appendAuditLog({
+            organizationId: orgId,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || 'admin@ekklesphere.church',
+            actorRole: req.user?.role || 'admin',
+            action: 'communication.broadcast_sms',
+            targetType: 'communications',
+            targetId: orgId,
+            metadata: {
+              provider: 'Arkesel SMS',
+              senderId: effectiveSenderId,
+              keySource: resolvedArkesel.source,
+              audience,
+              subject: orgSubject,
+              messagePreview: orgBody.slice(0, 140),
+              creditsUsed: totalCredits,
+              sentCount: totalSent,
+              invalidCount: totalInvalid,
+            },
+            ipAddress: getClientIpKey(req),
+          });
+
+          return res.status(200).json({
+            success: true,
+            channel: 'sms',
+            provider: 'Arkesel SMS',
+            sentCount: totalSent,
+            matchedMembersCount: targetMembers.length,
+            message: lastMessage || `Sent personalized SMS to ${totalSent} recipient(s).`,
+          });
+        }
+
+        const phones = recipientsWithPhones.map((item) => item.phone);
+        const smsText =
+          orgSubject && !orgBody.startsWith(orgSubject) ? `${orgSubject}: ${orgBody}` : orgBody;
         const smsResult = await sendArkeselSms({
           apiKey: resolvedArkesel.apiKey,
           senderId: settings.smsSenderId || 'EKKLESPHERE',
@@ -2319,7 +2457,7 @@ app.post(
             senderId: smsResult.senderId,
             keySource: resolvedArkesel.source,
             audience,
-            subject,
+            subject: orgSubject,
             messagePreview: smsText.slice(0, 140),
             creditsUsed: estimateSmsCredits(smsText, smsResult.sentCount),
             sentCount: smsResult.sentCount,
@@ -2339,17 +2477,126 @@ app.post(
       }
 
       if (channel === 'email') {
-        const emails = targetMembers
-          .map((m) => String(m.email || '').trim().toLowerCase())
-          .filter(Boolean);
+        const recipientsWithEmails = targetMembers
+          .map((m) => ({
+            member: m,
+            email: String(m.email || '').trim().toLowerCase(),
+          }))
+          .filter((item) => Boolean(item.email));
+
+        if (needsPerRecipientPersonalization && recipientsWithEmails.length > 0) {
+          let totalSent = 0;
+          let totalFailed = 0;
+          const allEmailIds: string[] = [];
+          let lastFrom = '';
+          let lastMessage = '';
+          let anyOk = false;
+          let firstFailureConfigured = true;
+          let firstFailureStatus = 502;
+          let firstFailureMsg = '';
+
+          for (const { member, email } of recipientsWithEmails) {
+            const firstName =
+              String(member.firstName || '').trim() ||
+              String(member.lastName || '').trim() ||
+              'Friend';
+            const fullName =
+              `${String(member.firstName || '').trim()} ${String(member.lastName || '').trim()}`.trim() ||
+              firstName;
+            const pSubj = interpolateBroadcastTemplate(orgSubject, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName,
+            });
+            const pBody = interpolateBroadcastTemplate(orgBody, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName,
+            });
+            const emailResult = await sendResendEmail({
+              apiKey: resolvedResend.apiKey,
+              fromEmail: settings.emailFromAddress || undefined,
+              fromName: settings.emailSenderName || settings.churchName || undefined,
+              organizationName: settings.churchName || 'Ekklesphere Church',
+              to: [email],
+              subject: pSubj,
+              text: pBody,
+              replyTo: settings.contactEmail || undefined,
+              tags: [
+                { name: 'type', value: 'broadcast' },
+                { name: 'org', value: orgId },
+              ],
+            });
+            if (emailResult.ok) {
+              anyOk = true;
+              totalSent += emailResult.sentCount;
+              totalFailed += emailResult.failedCount;
+              allEmailIds.push(...emailResult.emailIds);
+              lastFrom = emailResult.from;
+              lastMessage = emailResult.message;
+            } else {
+              totalFailed += 1;
+              firstFailureConfigured = emailResult.configured;
+              firstFailureStatus = emailResult.configured ? 502 : 400;
+              if (!firstFailureMsg) firstFailureMsg = emailResult.message;
+              if (!emailResult.configured) break;
+            }
+          }
+
+          if (!anyOk) {
+            return res.status(firstFailureStatus).json({
+              success: false,
+              configured: firstFailureConfigured,
+              channel: 'email',
+              provider: 'Resend Email',
+              matchedMembersCount: targetMembers.length,
+              message: firstFailureMsg || 'Email broadcast delivery failed.',
+            });
+          }
+
+          await platformStore.appendAuditLog({
+            organizationId: orgId,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || 'admin@ekklesphere.church',
+            actorRole: req.user?.role || 'admin',
+            action: 'communication.broadcast_email',
+            targetType: 'communications',
+            targetId: orgId,
+            metadata: {
+              provider: 'Resend Email',
+              keySource: resolvedResend.source,
+              from: lastFrom,
+              audience,
+              subject: orgSubject,
+              emailIds: allEmailIds.slice(0, 20),
+              sentCount: totalSent,
+              failedCount: totalFailed,
+            },
+            ipAddress: getClientIpKey(req),
+          });
+
+          return res.status(200).json({
+            success: true,
+            channel: 'email',
+            provider: 'Resend Email',
+            sentCount: totalSent,
+            matchedMembersCount: targetMembers.length,
+            emailIds: allEmailIds,
+            message: lastMessage || `Sent personalized email to ${totalSent} recipient(s).`,
+          });
+        }
+
+        const emails = recipientsWithEmails.map((item) => item.email);
         const emailResult = await sendResendEmail({
           apiKey: resolvedResend.apiKey,
           fromEmail: settings.emailFromAddress || undefined,
           fromName: settings.emailSenderName || settings.churchName || undefined,
           organizationName: settings.churchName || 'Ekklesphere Church',
           to: emails,
-          subject,
-          text: body,
+          subject: orgSubject,
+          text: orgBody,
           replyTo: settings.contactEmail || undefined,
           tags: [
             { name: 'type', value: 'broadcast' },
@@ -2381,7 +2628,7 @@ app.post(
             keySource: resolvedResend.source,
             from: emailResult.from,
             audience,
-            subject,
+            subject: orgSubject,
             emailIds: emailResult.emailIds.slice(0, 20),
             sentCount: emailResult.sentCount,
             failedCount: emailResult.failedCount,

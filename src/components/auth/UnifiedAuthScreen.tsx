@@ -4,7 +4,6 @@ import {
   UserCheck,
   Lock,
   Mail,
-  UserPlus,
   AlertCircle,
   X,
   Eye,
@@ -43,14 +42,6 @@ const AUTH_SCENES: Record<
     description:
       'Sign in to open your church leadership console, usher door station, or personal member pass.',
   },
-  register: {
-    image: '/landing-page/images/ekklesphere-volunteer.jpg',
-    alt: 'Church volunteers welcoming members together',
-    kicker: 'Congregation access',
-    headline: 'Step into community with your church family.',
-    description:
-      'Create your member profile for campus check-ins, service updates, and giving history.',
-  },
   org_signup: {
     image: '/landing-page/images/ekklesphere-team.jpg',
     alt: 'Church leadership and ministry team planning together',
@@ -88,7 +79,6 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
 }) => {
   const {
     loginWithCredentials,
-    registerMember,
     registerOrganisation,
     signInWithGoogle,
     isGoogleAuthLoading,
@@ -98,7 +88,6 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
     sessionExpiredNotice,
     clearSessionExpiredNotice,
     systemSettings,
-    churchGroups,
     showToast,
   } = useEkklesphere();
 
@@ -111,18 +100,6 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
-
-  // Register form state
-  const [regFirstName, setRegFirstName] = useState('');
-  const [regLastName, setRegLastName] = useState('');
-  const [regEmail, setRegEmail] = useState('');
-  const [regPhone, setRegPhone] = useState('+233 ');
-  const [regPassword, setRegPassword] = useState('');
-  const [regConfirmPassword, setRegConfirmPassword] = useState('');
-  const [showRegPassword, setShowRegPassword] = useState(false);
-  const [regGroup, setRegGroup] = useState('General Congregation');
-  const [regOrgSlug, setRegOrgSlug] = useState('');
-  const [regAutoCheckin, setRegAutoCheckin] = useState(!systemSettings.requireExplicitConsent);
 
   // Organisation Trial Sign Up form state
   const [orgName, setOrgName] = useState('');
@@ -199,8 +176,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
           currentPath === '/register' ||
           url.searchParams.has('view')
         ) {
-          const authQuery = nextTab === 'register' ? 'signup' : nextTab;
-          url.searchParams.set('auth', authQuery);
+          url.searchParams.set('auth', nextTab);
           if (
             currentPath === '/login' ||
             currentPath === '/signin' ||
@@ -239,47 +215,6 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
         if (res.retryAfterSeconds && res.retryAfterSeconds > 0) {
           setLockoutSeconds(res.retryAfterSeconds);
         }
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleRegisterSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-
-    if (!regFirstName.trim() || !regLastName.trim()) {
-      setAuthError('Please enter your first and last name.');
-      return;
-    }
-    if (!regEmail.trim() && !regPhone.trim()) {
-      setAuthError('Please enter either an email address or phone number.');
-      return;
-    }
-    if (regPassword.length < 8) {
-      setAuthError('Password must be at least 8 characters long.');
-      return;
-    }
-    if (regPassword !== regConfirmPassword) {
-      setAuthError('Passwords do not match.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      const res = await registerMember({
-        firstName: regFirstName,
-        lastName: regLastName,
-        email: regEmail.trim() || undefined,
-        phone: regPhone.trim() || undefined,
-        password: regPassword,
-        groupName: regGroup,
-        autoCheckinOptedIn: regAutoCheckin,
-        organizationSlug: regOrgSlug.trim() || undefined,
-      });
-      if (!res.ok) {
-        setAuthError(res.error || 'Registration could not be completed.');
       }
     } finally {
       setIsSubmitting(false);
@@ -410,16 +345,12 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
         <section className="lg:col-span-7 p-6 sm:p-9 lg:p-11 flex flex-col justify-center min-w-0">
           <div className="space-y-1.5">
             <h1 className="font-display text-2xl sm:text-[28px] font-semibold tracking-[-0.02em] text-[#0b1f33] dark:text-[#F2F2FA]">
-              {activeTab === 'register'
-                ? 'Create member pass'
-                : activeTab === 'org_signup'
+              {activeTab === 'org_signup'
                 ? 'Launch your church workspace'
                 : 'Sign in to your portal'}
             </h1>
             <p className="text-xs sm:text-sm text-[#586272] dark:text-[#A9ACC8]">
-              {activeTab === 'register'
-                ? 'Register with Google or your church email and phone number.'
-                : activeTab === 'org_signup'
+              {activeTab === 'org_signup'
                 ? '14-day free trial with no card required. Upgrade anytime in settings.'
                 : 'Continue with Google or sign in using your church credentials.'}
             </p>
@@ -444,23 +375,6 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
             >
               <span>Sign In</span>
               {activeTab === 'login' && (
-                <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#9c6912] dark:bg-[#8C7DFF]" />
-              )}
-            </button>
-
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'register'}
-              onClick={() => handleTabSwitch('register')}
-              className={`relative min-h-[42px] pb-2.5 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                activeTab === 'register'
-                  ? 'text-[#0b1f33] dark:text-white'
-                  : 'text-[#6c7585] dark:text-[#8E92B5] hover:text-[#0b1f33] dark:hover:text-white'
-              }`}
-            >
-              <span>Join Church</span>
-              {activeTab === 'register' && (
                 <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#9c6912] dark:bg-[#8C7DFF]" />
               )}
             </button>
@@ -567,8 +481,8 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
             </div>
           )}
 
-          {/* Federated Google Sign-In (Sign In & Member Registration) */}
-          {(activeTab === 'login' || activeTab === 'register') && (
+          {/* Federated Google Sign-In (Sign In) */}
+          {activeTab === 'login' && (
             <div className="mb-5 space-y-4">
               <button
                 type="button"
@@ -589,9 +503,7 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
               <div className="relative flex items-center">
                 <div className="flex-grow border-t border-[#e8e2d7] dark:border-[#26264B]" />
                 <span className="shrink-0 px-3 text-[11px] font-medium text-[#707887] dark:text-[#8E92B5]">
-                  {activeTab === 'register'
-                    ? 'or register with email or phone'
-                    : 'or sign in with church credentials'}
+                  or sign in with church credentials
                 </span>
                 <div className="flex-grow border-t border-[#e8e2d7] dark:border-[#26264B]" />
               </div>
@@ -663,210 +575,6 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
                     : lockoutSeconds > 0
                     ? `Locked (${lockoutSeconds}s)`
                     : 'Sign In & Open Portal'}
-                </span>
-              </button>
-            </form>
-          )}
-
-          {/* REGISTER NEW MEMBER */}
-          {activeTab === 'register' && (
-            <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="reg-first-name" className={labelClassName}>
-                    First Name
-                  </label>
-                  <input
-                    id="reg-first-name"
-                    type="text"
-                    required
-                    value={regFirstName}
-                    onChange={(e) => setRegFirstName(e.target.value)}
-                    placeholder="e.g. Kwabena"
-                    className={inputClassName}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="reg-last-name" className={labelClassName}>
-                    Last Name
-                  </label>
-                  <input
-                    id="reg-last-name"
-                    type="text"
-                    required
-                    value={regLastName}
-                    onChange={(e) => setRegLastName(e.target.value)}
-                    placeholder="e.g. Agyemang"
-                    className={inputClassName}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="reg-email" className={labelClassName}>
-                    Email Address
-                  </label>
-                  <input
-                    id="reg-email"
-                    type="email"
-                    required
-                    value={regEmail}
-                    onChange={(e) => setRegEmail(e.target.value)}
-                    placeholder="kwabena@example.com"
-                    className={inputClassName}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="reg-phone" className={labelClassName}>
-                    Phone (Ghana MoMo)
-                  </label>
-                  <input
-                    id="reg-phone"
-                    type="tel"
-                    value={regPhone}
-                    onChange={(e) => setRegPhone(e.target.value)}
-                    placeholder="+233 24 000 0000"
-                    className={inputClassName}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="reg-password" className={labelClassName}>
-                    Password (min. 8 chars)
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="reg-password"
-                      type={showRegPassword ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      autoComplete="new-password"
-                      value={regPassword}
-                      onChange={(e) => setRegPassword(e.target.value)}
-                      placeholder="Create strong password"
-                      className={`${inputClassName} pr-10`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowRegPassword((prev) => !prev)}
-                      aria-label={showRegPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1.5 top-1/2 -translate-y-1/2 min-w-[34px] min-h-[34px] flex items-center justify-center text-[#707887] hover:text-[#0b1f33] dark:text-slate-400 cursor-pointer rounded-lg"
-                    >
-                      {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="reg-confirm-password" className={labelClassName}>
-                    Confirm Password
-                  </label>
-                  <input
-                    id="reg-confirm-password"
-                    type={showRegPassword ? 'text' : 'password'}
-                    required
-                    minLength={8}
-                    autoComplete="new-password"
-                    value={regConfirmPassword}
-                    onChange={(e) => setRegConfirmPassword(e.target.value)}
-                    placeholder="Repeat password"
-                    className={inputClassName}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label htmlFor="reg-group" className={labelClassName}>
-                    Cell / Fellowship Group
-                  </label>
-                  <select
-                    id="reg-group"
-                    value={regGroup}
-                    onChange={(e) => setRegGroup(e.target.value)}
-                    className={inputClassName}
-                  >
-                    <option value="General Congregation">General Congregation</option>
-                    {churchGroups.filter((g) => g.active !== false).length > 0 ? (
-                      churchGroups
-                        .filter((g) => g.active !== false)
-                        .map((g) => (
-                          <option key={g.id} value={g.name}>
-                            {g.name} (
-                            {g.category === 'ministry'
-                              ? 'Ministry'
-                              : g.category === 'fellowship'
-                              ? 'Fellowship'
-                              : 'Cell Group'}
-                            )
-                          </option>
-                        ))
-                    ) : (
-                      <>
-                        <option value="Youth Fellowship">Youth Fellowship</option>
-                        <option value="Choir & Music">Choir &amp; Music</option>
-                        <option value="Ushering Ministry">Ushering Ministry</option>
-                        <option value="Men’s Fellowship">Men’s Fellowship</option>
-                        <option value="Women’s Fellowship">Women’s Fellowship</option>
-                      </>
-                    )}
-                  </select>
-                </div>
-                <div>
-                  <label htmlFor="reg-org-slug" className={labelClassName}>
-                    Church Code (optional)
-                  </label>
-                  <div className="relative">
-                    <Building2 className="w-4 h-4 text-[#868b99] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                    <input
-                      id="reg-org-slug"
-                      type="text"
-                      value={regOrgSlug}
-                      onChange={(e) => setRegOrgSlug(e.target.value)}
-                      placeholder="e.g. your-church-slug"
-                      className={`${inputClassName} pl-9`}
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="bg-[#f6f1e6] dark:bg-indigo-950/30 border border-[#e3dac9] dark:border-indigo-900/60 rounded-xl p-3 flex items-start gap-2.5">
-                <input
-                  type="checkbox"
-                  id="autoCheckinConsent"
-                  checked={regAutoCheckin}
-                  onChange={(e) => setRegAutoCheckin(e.target.checked)}
-                  className="mt-0.5 rounded text-[#0b1f33] dark:text-[#6D5CF2] focus:ring-[#9c6912]"
-                />
-                <label
-                  htmlFor="autoCheckinConsent"
-                  className="text-xs text-[#0b1f33] dark:text-[#F2F2FA] cursor-pointer leading-snug"
-                >
-                  <span className="font-semibold block">
-                    Opt in to campus proximity check-in
-                    {systemSettings.requireExplicitConsent ? ' (explicit consent)' : ''}
-                  </span>
-                  <span className="text-[#586272] dark:text-[#A9ACC8] text-[11px] block mt-0.5">
-                    Confirms attendance when arriving within {systemSettings.innerGeofenceMeters}m of{' '}
-                    {systemSettings.campusName || 'church'}.
-                  </span>
-                </label>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full min-h-[46px] py-2.5 px-4 rounded-xl bg-[#0b1f33] hover:bg-[#133252] dark:bg-emerald-600 dark:hover:bg-emerald-700 disabled:opacity-60 text-white font-semibold text-sm shadow-sm flex items-center justify-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
-              >
-                {isSubmitting ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <UserPlus className="w-4 h-4" />
-                )}
-                <span>
-                  {isSubmitting ? 'Creating Account...' : 'Create Account & Enter Member App'}
                 </span>
               </button>
             </form>

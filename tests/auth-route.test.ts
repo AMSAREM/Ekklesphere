@@ -15,17 +15,22 @@ describe('Landing to App Auth Route Resolution', () => {
     expect(resolveAuthTabFromLocation('/signin', '')).toBe('login');
   });
 
-  it('maps Sign Up URLs and params to the register tab', () => {
-    expect(resolveAuthTabFromLocation('/app', '?auth=signup')).toBe('register');
-    expect(resolveAuthTabFromLocation('/app', '?auth=register')).toBe('register');
-    expect(resolveAuthTabFromLocation('/signup', '')).toBe('register');
-    expect(resolveAuthTabFromLocation('/register', '')).toBe('register');
-  });
-
-  it('maps Church / Organisation trial params to the org_signup tab', () => {
+  it('routes Sign Up and Church Trial URLs/params to org_signup (no Join Church member signup)', () => {
+    expect(resolveAuthTabFromLocation('/app', '?auth=signup')).toBe('org_signup');
+    expect(resolveAuthTabFromLocation('/app', '?auth=register')).toBe('org_signup');
+    expect(resolveAuthTabFromLocation('/signup', '')).toBe('org_signup');
+    expect(resolveAuthTabFromLocation('/register', '')).toBe('org_signup');
     expect(resolveAuthTabFromLocation('/app', '?auth=org_signup')).toBe('org_signup');
     expect(resolveAuthTabFromLocation('/app', '?auth=trial')).toBe('org_signup');
     expect(resolveAuthTabFromLocation('/app', '?auth=org')).toBe('org_signup');
+
+    const authScreenSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/auth/UnifiedAuthScreen.tsx'),
+      'utf8'
+    );
+    expect(authScreenSource).not.toContain('Join Church');
+    expect(authScreenSource).not.toContain('Create member pass');
+    expect(authScreenSource).not.toContain('Create Account & Enter Member App');
   });
 
   it('distinguishes the public landing root from app/auth routes', () => {

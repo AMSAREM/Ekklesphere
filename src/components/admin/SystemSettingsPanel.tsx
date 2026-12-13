@@ -30,7 +30,16 @@ import {
   BillingCycle,
   PaymentMethod,
   ResendDomainInfo,
+  ChurchMessageTemplate,
+  ChurchMessageTemplateCategory,
+  ChurchMessageTemplateChannel,
 } from '../../types/ekklesphere';
+import {
+  CHURCH_MESSAGE_TEMPLATE_CATEGORIES,
+  DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+  STARTER_CHURCH_MESSAGE_TEMPLATES,
+  sanitizeCustomMessageTemplates,
+} from '../../shared/messageTemplates';
 import {
   BUILT_IN_GROUP_CATEGORIES,
   CUSTOM_GROUP_CATEGORY_PRESETS,
@@ -477,6 +486,38 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
       };
     });
   }, [systemSettings.customGroupCategories]);
+
+  useEffect(() => {
+    const sanitized = sanitizeCustomMessageTemplates(systemSettings.customMessageTemplates);
+    const sanitizedJson = JSON.stringify(sanitized);
+    setFormData((prev) => {
+      if (JSON.stringify(prev.customMessageTemplates || []) === sanitizedJson) {
+        return prev;
+      }
+      return {
+        ...prev,
+        customMessageTemplates: sanitized,
+      };
+    });
+  }, [systemSettings.customMessageTemplates]);
+
+  const customMessageTemplates = useMemo(
+    () => sanitizeCustomMessageTemplates(systemSettings.customMessageTemplates),
+    [systemSettings.customMessageTemplates]
+  );
+
+  // Custom Church Broadcast Message Templates State
+  const [isTemplateFormOpen, setIsTemplateFormOpen] = useState(false);
+  const [editingTemplateId, setEditingTemplateId] = useState<string | null>(null);
+  const [tplName, setTplName] = useState('');
+  const [tplCategory, setTplCategory] = useState<ChurchMessageTemplateCategory>('announcement');
+  const [tplChannel, setTplChannel] = useState<ChurchMessageTemplateChannel>('all');
+  const [tplAudience, setTplAudience] = useState('');
+  const [tplSubject, setTplSubject] = useState('');
+  const [tplBody, setTplBody] = useState('');
+  const [tplError, setTplError] = useState<string | null>(null);
+  const [isSavingTemplate, setIsSavingTemplate] = useState(false);
+  const [confirmDeleteTemplateId, setConfirmDeleteTemplateId] = useState<string | null>(null);
 
   const customGroupCategories = useMemo(
     () => sanitizeCustomGroupCategories(systemSettings.customGroupCategories),
@@ -1081,6 +1122,158 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
       setIsGroupModalOpen(false);
     } finally {
       setIsSavingGroup(false);
+    }
+  };
+
+  const openAddTemplateForm = useCallback(() => {
+    setEditingTemplateId(null);
+    setTplName('');
+    setTplCategory('announcement');
+    setTplChannel('all');
+    setTplAudience('');
+    setTplSubject('');
+    setTplBody('');
+    setTplError(null);
+    setConfirmDeleteTemplateId(null);
+    setIsTemplateFormOpen(true);
+  }, []);
+
+  const openEditTemplateForm = useCallback((tpl: ChurchMessageTemplate) => {
+    setEditingTemplateId(tpl.id);
+    setTplName(tpl.name);
+    setTplCategory(tpl.category || 'announcement');
+    setTplChannel(tpl.channel || 'all');
+    setTplAudience(tpl.audience || '');
+    setTplSubject(tpl.subject);
+    setTplBody(tpl.body);
+    setTplError(null);
+    setConfirmDeleteTemplateId(null);
+    setIsTemplateFormOpen(true);
+  }, []);
+
+  const handleSaveCustomTemplate = async () => {
+    if (!isSettingsAdmin) {
+      showToast('Only administrators can create or edit church message templates.');
+      return;
+    }
+    const cleanName = tplName.trim().replace(/\s+/g, ' ');
+    const cleanSubject = tplSubject.trim();
+    const cleanBody = tplBody.trim();
+    if (!cleanName) {
+      setTplError('Template name is required.');
+      return;
+    }
+    if (!cleanBody) {
+      setTplError('Message body is required.');
+      return;
+    }
+    if (!editingTemplateId && customMessageTemplates.length >= 30) {
+      setTplError('Maximum of 30 custom message templates reached. Edit or delete an existing template.');
+      return;
+    }
+
+    const baseSlug = cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 32);
+    const nextId = editingTemplateId || `tpl_${baseSlug || 'custom'}_${Date.now().toString(36)}`;
+    const nextTemplate: ChurchMessageTemplate = {
+      id: nextId,
+      name: cleanName.slice(0, 80),
+      category: tplCategory,
+      channel: tplChannel,
+      ...(tplAudience.trim() ? { audience: tplAudience.trim().slice(0, 120) } : {}),
+      subject: (cleanSubject || cleanName).slice(0, 160),
+      body: cleanBody.slice(0, 1500),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = editingTemplateId
+      ? customMessageTemplates.map((t) => (t.id === editingTemplateId ? nextTemplate : t))
+      : [...customMessageTemplates, nextTemplate];
+
+    setIsSavingTemplate(true);
+    setTplError(null);
+    try {
+      const ok = await updateSystemSettings({ customMessageTemplates: nextList });
+      if (!ok) {
+        setTplError('Could not save message template. Please try again.');
+        return;
+      }
+      showToast(
+        editingTemplateId
+          ? `Template "${nextTemplate.name}" updated`
+          : `Template "${nextTemplate.name}" saved`
+      );
+      setIsTemplateFormOpen(false);
+      setEditingTemplateId(null);
+    } finally {
+      setIsSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteCustomTemplate = async (templateId: string) => {
+    if (!isSettingsAdmin) {
+      showToast('Only administrators can delete church message templates.');
+      return;
+    }
+    const target = customMessageTemplates.find((t) => t.id === templateId);
+    const nextList = customMessageTemplates.filter((t) => t.id !== templateId);
+    setIsSavingTemplate(true);
+    setTplError(null);
+    try {
+      const ok = await updateSystemSettings({ customMessageTemplates: nextList });
+      if (!ok) {
+        showToast('Could not delete template.');
+        return;
+      }
+      setConfirmDeleteTemplateId(null);
+      if (editingTemplateId === templateId) {
+        setIsTemplateFormOpen(false);
+        setEditingTemplateId(null);
+      }
+      showToast(`Deleted template "${target?.name || 'template'}"`);
+    } finally {
+      setIsSavingTemplate(false);
+    }
+  };
+
+  const handleLoadStarterTemplates = async () => {
+    if (!isSettingsAdmin) {
+      showToast('Only administrators can add church message templates.');
+      return;
+    }
+    const existingNames = new Set(customMessageTemplates.map((t) => t.name.toLowerCase()));
+    const toAdd: ChurchMessageTemplate[] = [];
+    for (const starter of STARTER_CHURCH_MESSAGE_TEMPLATES) {
+      if (existingNames.has(starter.name.toLowerCase())) continue;
+      if (customMessageTemplates.length + toAdd.length >= 30) break;
+      const slug = starter.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32);
+      toAdd.push({
+        ...starter,
+        id: `tpl_${slug}_${Date.now().toString(36)}_${toAdd.length + 1}`,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    if (toAdd.length === 0) {
+      showToast('All starter templates are already in your library.');
+      return;
+    }
+    setIsSavingTemplate(true);
+    try {
+      const ok = await updateSystemSettings({
+        customMessageTemplates: [...customMessageTemplates, ...toAdd],
+      });
+      if (ok) {
+        showToast(`Added ${toAdd.length} starter message template${toAdd.length === 1 ? '' : 's'}`);
+      }
+    } finally {
+      setIsSavingTemplate(false);
     }
   };
 
@@ -3938,6 +4131,50 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                 </label>
               </div>
 
+              {(formData.autoSendLeaderCareReminders ?? true) && (
+                <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Leader Care Reminder Message Template
+                    </label>
+                    {(formData.leaderCareReminderTemplate || '').trim() !==
+                      DEFAULT_LEADER_CARE_REMINDER_TEMPLATE && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleChange(
+                            'leaderCareReminderTemplate',
+                            DEFAULT_LEADER_CARE_REMINDER_TEMPLATE
+                          )
+                        }
+                        className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                      >
+                        Reset default
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={
+                      formData.leaderCareReminderTemplate ?? DEFAULT_LEADER_CARE_REMINDER_TEMPLATE
+                    }
+                    onChange={(e) => handleChange('leaderCareReminderTemplate', e.target.value)}
+                    placeholder={DEFAULT_LEADER_CARE_REMINDER_TEMPLATE}
+                    className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                  />
+                  <p className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                    Placeholders: <code className="font-mono">{'{{churchName}}'}</code>,{' '}
+                    <code className="font-mono">{'{{leaderName}}'}</code>,{' '}
+                    <code className="font-mono">{'{{memberCount}}'}</code>,{' '}
+                    <code className="font-mono">{'{{memberPlural}}'}</code>,{' '}
+                    <code className="font-mono">{'{{serviceContext}}'}</code>,{' '}
+                    <code className="font-mono">{'{{serviceName}}'}</code>,{' '}
+                    <code className="font-mono">{'{{memberList}}'}</code>,{' '}
+                    <code className="font-mono">{'{{dueOn}}'}</code>
+                  </p>
+                </div>
+              )}
+
               <div className="flex items-center justify-between p-3.5 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55]">
                 <div>
                   <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
@@ -4009,6 +4246,315 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Custom Church Broadcast Message Templates */}
+            <div className="pt-5 border-t border-[#E9EBF5] dark:border-[#2D2D55] space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h4 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-2">
+                    <MessageSquare className="w-4 h-4 text-[#6D5CF2]" />
+                    <span>Custom Church Message Templates</span>
+                    <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
+                      ({customMessageTemplates.length}/30)
+                    </span>
+                  </h4>
+                  <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
+                    Save reusable SMS, email, and push templates for service reminders, announcements, and visitor care inside Message Members.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {customMessageTemplates.length < STARTER_CHURCH_MESSAGE_TEMPLATES.length && (
+                    <button
+                      type="button"
+                      disabled={isSavingTemplate || !isSettingsAdmin}
+                      onClick={handleLoadStarterTemplates}
+                      className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-[#F6F7FC] dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-60"
+                    >
+                      Load Starter Templates
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!isSettingsAdmin}
+                    onClick={openAddTemplateForm}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>New Template</span>
+                  </button>
+                </div>
+              </div>
+
+              {isTemplateFormOpen && (
+                <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      {editingTemplateId ? 'Edit Church Message Template' : 'Create Church Message Template'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsTemplateFormOpen(false);
+                        setTplError(null);
+                      }}
+                      className="text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+
+                  {tplError && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{tplError}</span>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                        Template Name
+                      </label>
+                      <input
+                        type="text"
+                        value={tplName}
+                        onChange={(e) => setTplName(e.target.value)}
+                        placeholder="e.g. Friday Prayer Night Reminder"
+                        className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                        Category
+                      </label>
+                      <select
+                        value={tplCategory}
+                        onChange={(e) =>
+                          setTplCategory(e.target.value as ChurchMessageTemplateCategory)
+                        }
+                        className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                      >
+                        {CHURCH_MESSAGE_TEMPLATE_CATEGORIES.map((cat) => (
+                          <option key={cat.value} value={cat.value}>
+                            {cat.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                        Preferred Channel
+                      </label>
+                      <select
+                        value={tplChannel}
+                        onChange={(e) =>
+                          setTplChannel(e.target.value as ChurchMessageTemplateChannel)
+                        }
+                        className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                      >
+                        <option value="all">Any Channel (Push, SMS, or Email)</option>
+                        <option value="sms">Arkesel SMS</option>
+                        <option value="email">Resend Email</option>
+                        <option value="push">App Push Notification</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                        Default Audience (Optional)
+                      </label>
+                      <select
+                        value={tplAudience}
+                        onChange={(e) => setTplAudience(e.target.value)}
+                        className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                      >
+                        <option value="">Keep Current Broadcast Audience</option>
+                        <option value="all">All Directory Records</option>
+                        <option value="active">Active Members</option>
+                        <option value="officers">Church Officers &amp; Leaders</option>
+                        <option value="absent">Absent Members</option>
+                        <option value="visitors">Registered Visitors</option>
+                        <option value="inactive">Inactive Members</option>
+                        {churchGroups
+                          .filter((g) => g.active !== false)
+                          .map((g) => (
+                            <option key={g.id} value={g.name}>
+                              Group: {g.name}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                      Subject / Heading
+                    </label>
+                    <input
+                      type="text"
+                      value={tplSubject}
+                      onChange={(e) => setTplSubject(e.target.value)}
+                      placeholder="e.g. Join Us This Sunday at {{churchName}}"
+                      className="w-full min-h-[40px] px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                      Message Body
+                    </label>
+                    <textarea
+                      rows={3}
+                      value={tplBody}
+                      onChange={(e) => setTplBody(e.target.value)}
+                      placeholder="Hello {{firstName}}, join us at {{churchName}} at {{serviceTime}}..."
+                      className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2]"
+                    />
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                        Insert placeholder:
+                      </span>
+                      {(
+                        [
+                          '{{firstName}}',
+                          '{{fullName}}',
+                          '{{churchName}}',
+                          '{{serviceTime}}',
+                          '{{contactPhone}}',
+                        ] as const
+                      ).map((token) => (
+                        <button
+                          key={token}
+                          type="button"
+                          onClick={() =>
+                            setTplBody((prev) =>
+                              prev ? `${prev.replace(/\s+$/, '')} ${token}` : token
+                            )
+                          }
+                          className="font-mono text-[10px] px-2 py-1 rounded-lg bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2] cursor-pointer"
+                        >
+                          {token}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={isSavingTemplate}
+                      onClick={() => {
+                        setIsTemplateFormOpen(false);
+                        setTplError(null);
+                      }}
+                      className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSavingTemplate}
+                      onClick={handleSaveCustomTemplate}
+                      className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white cursor-pointer disabled:opacity-60"
+                    >
+                      {isSavingTemplate
+                        ? 'Saving...'
+                        : editingTemplateId
+                        ? 'Update Template'
+                        : 'Save Template'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {customMessageTemplates.length === 0 ? (
+                <div className="p-4 rounded-2xl border border-dashed border-[#E9EBF5] dark:border-[#2D2D55] text-xs text-[#666A86] dark:text-[#A9ACC8] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>
+                    No custom broadcast templates saved yet. Create your church&apos;s own reusable messages or load the starter set.
+                  </span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {customMessageTemplates.map((tpl) => {
+                    const catLabel =
+                      CHURCH_MESSAGE_TEMPLATE_CATEGORIES.find((c) => c.value === tpl.category)
+                        ?.label || 'Announcement';
+                    const channelLabel =
+                      tpl.channel === 'all'
+                        ? 'Any Channel'
+                        : tpl.channel === 'sms'
+                        ? 'Arkesel SMS'
+                        : tpl.channel === 'email'
+                        ? 'Resend Email'
+                        : 'Push Notification';
+                    const isDeleting = confirmDeleteTemplateId === tpl.id;
+                    return (
+                      <div
+                        key={tpl.id}
+                        className="p-3.5 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col justify-between gap-2.5"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                            {tpl.name}
+                          </div>
+                          <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                            {catLabel} · {channelLabel}
+                            {tpl.audience ? ` · Audience: ${tpl.audience}` : ''}
+                          </div>
+                          <div className="text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] truncate pt-0.5">
+                            {tpl.subject}
+                          </div>
+                          <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] line-clamp-2">
+                            {tpl.body}
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-1 border-t border-[#E9EBF5] dark:border-[#2D2D55]">
+                          {isDeleting ? (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isSavingTemplate}
+                                onClick={() => handleDeleteCustomTemplate(tpl.id)}
+                                className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-bold bg-rose-600 text-white cursor-pointer disabled:opacity-60"
+                              >
+                                Confirm Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteTemplateId(null)}
+                                className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] cursor-pointer"
+                              >
+                                Keep
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={!isSettingsAdmin}
+                                onClick={() => openEditTemplateForm(tpl)}
+                                className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF] dark:hover:bg-[#2A2A55] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!isSettingsAdmin}
+                                onClick={() => setConfirmDeleteTemplateId(tpl.id)}
+                                className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}

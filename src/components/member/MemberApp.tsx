@@ -147,6 +147,14 @@ export const MemberApp: React.FC = () => {
     if (typeof window === 'undefined') return true;
     return localStorage.getItem('ekklesphere_geofence_radar_enabled') !== 'false';
   });
+  const [locationPermStatus, setLocationPermStatus] = useState<
+    'prompt' | 'granted' | 'denied' | 'unsupported'
+  >(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return 'unsupported';
+    return 'prompt';
+  });
+  const [isRequestingLocationSetup, setIsRequestingLocationSetup] = useState(false);
+  const [locationSetupError, setLocationSetupError] = useState<string | null>(null);
   const watchIdRef = useRef<number | null>(null);
   const autoVerifiedRef = useRef<boolean>(false);
   const verifyArrivalRef = useRef<
@@ -697,6 +705,8 @@ export const MemberApp: React.FC = () => {
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        setLocationPermStatus('granted');
+        setLocationSetupError(null);
         const dist =
           systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null
             ? computeDistanceMeters(
@@ -718,6 +728,7 @@ export const MemberApp: React.FC = () => {
       (err) => {
         setGpsStatus('error');
         if (err.code === err.PERMISSION_DENIED) {
+          setLocationPermStatus('denied');
           setRejectionReason('Location permission denied. Enable browser location access to verify arrival.');
         } else {
           setRejectionReason(`GPS signal error: ${err.message}`);
@@ -768,6 +779,8 @@ export const MemberApp: React.FC = () => {
       setGpsFeedback('Live GPS geofence active — monitoring real distance to church premise...');
 
       const handlePosition = (pos: GeolocationPosition, immediateVerify = false) => {
+        setLocationPermStatus('granted');
+        setLocationSetupError(null);
         const dist =
           systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null
             ? computeDistanceMeters(
@@ -842,6 +855,7 @@ export const MemberApp: React.FC = () => {
         (err) => {
           setGpsStatus('error');
           if (err.code === err.PERMISSION_DENIED) {
+            setLocationPermStatus('denied');
             setRejectionReason('Location permission denied. Allow location access in your browser to use Live Geofence.');
           } else {
             setRejectionReason(`Live GPS stream interrupted: ${err.message}`);
@@ -882,6 +896,142 @@ export const MemberApp: React.FC = () => {
     setGpsFeedback('Live geofence radar paused.');
   }, []);
 
+  // Keep browser geolocation permission state synced even outside service hours
+  useEffect(() => {
+    if (!isSessionVerified) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocationPermStatus('unsupported');
+      return;
+    }
+
+    let cancelled = false;
+    let permStatusRef: PermissionStatus | null = null;
+    const syncState = () => {
+      if (cancelled || !permStatusRef) return;
+      if (permStatusRef.state === 'granted') {
+        setLocationPermStatus('granted');
+        setLocationSetupError(null);
+      } else if (permStatusRef.state === 'denied') {
+        setLocationPermStatus('denied');
+        if (watchIdRef.current !== null) {
+          stopAutoProximityRadar({ persistOff: false });
+        }
+      } else {
+        setLocationPermStatus('prompt');
+      }
+    };
+
+    const perms = (navigator as Navigator & { permissions?: Permissions }).permissions;
+    if (perms?.query) {
+      perms
+        .query({ name: 'geolocation' as PermissionName })
+        .then((status) => {
+          if (cancelled) return;
+          permStatusRef = status;
+          syncState();
+          if (typeof status.addEventListener === 'function') {
+            status.addEventListener('change', syncState);
+          } else {
+            status.onchange = syncState;
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+      if (permStatusRef) {
+        if (typeof permStatusRef.removeEventListener === 'function') {
+          permStatusRef.removeEventListener('change', syncState);
+        } else {
+          permStatusRef.onchange = null;
+        }
+      }
+    };
+  }, [isSessionVerified, stopAutoProximityRadar]);
+
+  // One-tap pre-authorization for automatic geofence check-in (works before or during service)
+  const handleEnableGeofenceLocation = useCallback(async () => {
+    setLocationSetupError(null);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ekklesphere_geofence_radar_enabled', 'true');
+    }
+    setIsAutoRadarPreferred(true);
+
+    if (!memberConsents.autoCheckin) {
+      await updateMemberConsent(
+        true,
+        memberConsents.push,
+        memberConsents.sms,
+        memberConsents.email
+      ).catch(() => {});
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setLocationPermStatus('unsupported');
+      setLocationSetupError('Geolocation is not supported on this device/browser.');
+      return;
+    }
+
+    setIsRequestingLocationSetup(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setIsRequestingLocationSetup(false);
+        setLocationPermStatus('granted');
+        setLocationSetupError(null);
+        const dist =
+          systemSettings.campusLatitude !== null && systemSettings.campusLongitude !== null
+            ? computeDistanceMeters(
+                systemSettings.campusLatitude,
+                systemSettings.campusLongitude,
+                pos.coords.latitude,
+                pos.coords.longitude
+              )
+            : null;
+        setLivePosition({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Math.round(pos.coords.accuracy * 10) / 10,
+          distanceM: dist,
+        });
+
+        if (isPremiseConfigured && isGeofenceEnabled && hasScheduledService && !isCheckedIn) {
+          startAutoProximityRadar({ silentIfBlocked: true, verifyOnceImmediately: true });
+        } else {
+          showToast('Location approved! Automatic geofence check-in is armed for upcoming services.');
+        }
+      },
+      (err) => {
+        setIsRequestingLocationSetup(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setLocationPermStatus('denied');
+          setLocationSetupError(
+            'Location permission is blocked in your browser. Open your address bar site settings, set Location to Allow, then tap Retry.'
+          );
+        } else {
+          setLocationSetupError(
+            `Unable to read GPS right now (${err.message}). Move near an open window and try again.`
+          );
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 60000 }
+    );
+  }, [
+    memberConsents.autoCheckin,
+    memberConsents.push,
+    memberConsents.sms,
+    memberConsents.email,
+    updateMemberConsent,
+    systemSettings.campusLatitude,
+    systemSettings.campusLongitude,
+    isPremiseConfigured,
+    isGeofenceEnabled,
+    hasScheduledService,
+    isCheckedIn,
+    startAutoProximityRadar,
+    showToast,
+  ]);
+
   // Automatically activate live geofence radar when location permission is already granted
   useEffect(() => {
     const canAutoRun =
@@ -903,48 +1053,9 @@ export const MemberApp: React.FC = () => {
       return;
     }
 
-    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
-
-    let cancelled = false;
-    let permStatusRef: PermissionStatus | null = null;
-    const handlePermChange = () => {
-      if (cancelled || !permStatusRef) return;
-      if (permStatusRef.state === 'granted' && watchIdRef.current === null) {
-        startAutoProximityRadar({ silentIfBlocked: true, verifyOnceImmediately: true });
-      } else if (permStatusRef.state === 'denied' && watchIdRef.current !== null) {
-        stopAutoProximityRadar({ persistOff: false });
-      }
-    };
-
-    const perms = (navigator as Navigator & { permissions?: Permissions }).permissions;
-    if (perms?.query) {
-      perms
-        .query({ name: 'geolocation' as PermissionName })
-        .then((status) => {
-          if (cancelled) return;
-          permStatusRef = status;
-          if (status.state === 'granted' && watchIdRef.current === null) {
-            startAutoProximityRadar({ silentIfBlocked: true, verifyOnceImmediately: true });
-          }
-          if (typeof status.addEventListener === 'function') {
-            status.addEventListener('change', handlePermChange);
-          } else {
-            status.onchange = handlePermChange;
-          }
-        })
-        .catch(() => {});
+    if (locationPermStatus === 'granted' && watchIdRef.current === null) {
+      startAutoProximityRadar({ silentIfBlocked: true, verifyOnceImmediately: true });
     }
-
-    return () => {
-      cancelled = true;
-      if (permStatusRef) {
-        if (typeof permStatusRef.removeEventListener === 'function') {
-          permStatusRef.removeEventListener('change', handlePermChange);
-        } else {
-          permStatusRef.onchange = null;
-        }
-      }
-    };
   }, [
     isSessionVerified,
     isPremiseConfigured,
@@ -953,6 +1064,7 @@ export const MemberApp: React.FC = () => {
     memberConsents.autoCheckin,
     isCheckedIn,
     isAutoRadarPreferred,
+    locationPermStatus,
     startAutoProximityRadar,
     stopAutoProximityRadar,
   ]);
@@ -1388,6 +1500,11 @@ export const MemberApp: React.FC = () => {
                     <p className="text-xs text-white/90">
                       {checkInEligibility.message}
                     </p>
+                    {locationPermStatus === 'granted' && memberConsents.autoCheckin && isAutoRadarPreferred && (
+                      <p className="text-xs text-emerald-200 mt-1 font-medium">
+                        Auto geofence check-in is armed on this device for your next service.
+                      </p>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1660,6 +1777,75 @@ export const MemberApp: React.FC = () => {
             </div>
           )}
         </div>
+
+        {/* One-Tap Automatic Geofence Location Setup Card (shown until device location & auto check-in are armed) */}
+        {isGeofenceEnabled &&
+          locationPermStatus !== 'unsupported' &&
+          (locationPermStatus !== 'granted' || !memberConsents.autoCheckin || !isAutoRadarPreferred) && (
+            <section
+              aria-label="Automatic geofence setup"
+              className="bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] rounded-3xl p-5 shadow-sm space-y-3"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="flex items-start gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-2xl bg-indigo-50 dark:bg-indigo-950/60 text-[#6D5CF2] dark:text-[#8C7DFF] flex items-center justify-center shrink-0 border border-indigo-100 dark:border-indigo-900/40">
+                    <MapPin className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        Automatic Geofence Check-In Setup
+                      </h3>
+                      <span aria-hidden="true" className="text-[#9EA2BE]">·</span>
+                      <span
+                        className={`font-semibold ${
+                          locationPermStatus === 'denied'
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-[#6D5CF2] dark:text-[#9D90FF]'
+                        }`}
+                      >
+                        {locationPermStatus === 'denied'
+                          ? 'Location Blocked in Browser'
+                          : !memberConsents.autoCheckin || !isAutoRadarPreferred
+                          ? 'Paused on This Device'
+                          : 'One-Tap Approval Needed'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#5B5F7A] dark:text-[#A9ACC8] mt-1 leading-relaxed">
+                      {locationPermStatus === 'denied'
+                        ? `Allow Location access for this site in your browser settings so ${systemSettings.campusName} can check you in automatically when you arrive.`
+                        : `Approve device location once so ${systemSettings.campusName} can check you in automatically when you arrive for service—even before Sunday starts. No background trails are stored.`}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={isRequestingLocationSetup}
+                  onClick={handleEnableGeofenceLocation}
+                  className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5A48DE] text-white text-xs font-bold shadow-sm flex items-center justify-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60"
+                >
+                  <Navigation className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isRequestingLocationSetup
+                      ? 'Requesting Location...'
+                      : locationPermStatus === 'denied'
+                      ? 'Retry Location Check'
+                      : !memberConsents.autoCheckin || !isAutoRadarPreferred
+                      ? 'Turn On Auto Geofence'
+                      : 'Enable Auto Location Check-In'}
+                  </span>
+                </button>
+              </div>
+
+              {locationSetupError && (
+                <p className="text-xs text-rose-600 dark:text-rose-400 flex items-start gap-1.5 pt-1">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>{locationSetupError}</span>
+                </p>
+              )}
+            </section>
+          )}
 
         {/* Weekly Attendance Streak & Digital Badges Indicator */}
         <MemberAttendanceStreakCard

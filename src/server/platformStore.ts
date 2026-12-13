@@ -53,6 +53,10 @@ import {
   isExcludedFromAbsenceRoll,
   normalizeMemberStatus,
 } from '../shared/memberStatus.ts';
+import {
+  DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+  sanitizeCustomMessageTemplates,
+} from '../shared/messageTemplates.ts';
 import type {
   ArkeselCreditPurchase,
   ArkeselOverviewSummary,
@@ -64,6 +68,7 @@ import type {
   ChurchGroupLeadershipAction,
   ChurchGroupLeadershipHistoryEntry,
   ChurchGroupLeadershipRole,
+  ChurchMessageTemplate,
   ConsoleAlert,
   ConsoleAlertType,
   ConsoleAuditLogRecord,
@@ -361,6 +366,8 @@ export const DEFAULT_ORG_SYSTEM_SETTINGS: SystemSettings = {
   checkinWelcomeMemberTemplate: DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE,
   checkinWelcomeVisitorTemplate: DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE,
   autoSendLeaderCareReminders: true,
+  leaderCareReminderTemplate: DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+  customMessageTemplates: [],
   requireExplicitConsent: true,
   auditLogRetentionDays: 90,
   sessionTimeoutMinutes: DEFAULT_IDLE_SESSION_TIMEOUT_MINUTES,
@@ -2369,7 +2376,7 @@ class PlatformStore {
             email: email || undefined,
             phoneE164: phoneE164 || undefined,
             groupName: 'Church Leadership',
-            autoCheckinOptedIn: false,
+            autoCheckinOptedIn: true,
             role,
             status: 'active',
           },
@@ -3446,7 +3453,7 @@ class PlatformStore {
         email,
         phoneE164: normalizedPhone || rawPhone || undefined,
         groupName: 'Church Leadership',
-        autoCheckinOptedIn: false,
+        autoCheckinOptedIn: true,
         role: 'admin',
         status: 'active',
       },
@@ -4274,6 +4281,18 @@ class PlatformStore {
             typeof raw.auto_send_leader_care_reminders === 'boolean'
               ? raw.auto_send_leader_care_reminders
               : DEFAULT_ORG_SYSTEM_SETTINGS.autoSendLeaderCareReminders,
+          leaderCareReminderTemplate:
+            typeof raw.leader_care_reminder_template === 'string' &&
+            raw.leader_care_reminder_template.trim()
+              ? raw.leader_care_reminder_template
+              : DEFAULT_ORG_SYSTEM_SETTINGS.leaderCareReminderTemplate,
+          customMessageTemplates: sanitizeCustomMessageTemplates(
+            Array.isArray(raw.custom_message_templates)
+              ? raw.custom_message_templates
+              : Array.isArray(raw.customMessageTemplates)
+              ? raw.customMessageTemplates
+              : []
+          ),
           requireExplicitConsent:
             typeof raw.require_explicit_consent === 'boolean'
               ? raw.require_explicit_consent
@@ -4358,6 +4377,7 @@ class PlatformStore {
         : {}),
       ...(memSettings || {}),
       customGroupCategories: sanitizeCustomGroupCategories(memSettings?.customGroupCategories),
+      customMessageTemplates: sanitizeCustomMessageTemplates(memSettings?.customMessageTemplates),
     };
 
     if (activeSite && Number.isFinite(activeSite.lat) && Number.isFinite(activeSite.lng)) {
@@ -4530,6 +4550,16 @@ class PlatformStore {
           current.autoSendLeaderCareReminders ??
           DEFAULT_ORG_SYSTEM_SETTINGS.autoSendLeaderCareReminders
       ),
+      leaderCareReminderTemplate:
+        String(
+          patch.leaderCareReminderTemplate ??
+            current.leaderCareReminderTemplate ??
+            DEFAULT_LEADER_CARE_REMINDER_TEMPLATE
+        ).trim() || DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+      customMessageTemplates:
+        patch.customMessageTemplates !== undefined
+          ? sanitizeCustomMessageTemplates(patch.customMessageTemplates)
+          : sanitizeCustomMessageTemplates(current.customMessageTemplates),
       requireExplicitConsent: Boolean(patch.requireExplicitConsent ?? current.requireExplicitConsent),
       enablePushNotifications: Boolean(patch.enablePushNotifications ?? current.enablePushNotifications),
       customGroupCategories:
@@ -4617,6 +4647,8 @@ class PlatformStore {
         checkin_welcome_member_template: merged.checkinWelcomeMemberTemplate,
         checkin_welcome_visitor_template: merged.checkinWelcomeVisitorTemplate,
         auto_send_leader_care_reminders: merged.autoSendLeaderCareReminders,
+        leader_care_reminder_template: merged.leaderCareReminderTemplate,
+        custom_message_templates: merged.customMessageTemplates || [],
         require_explicit_consent: merged.requireExplicitConsent,
         audit_log_retention_days: merged.auditLogRetentionDays,
         session_timeout_minutes: merged.sessionTimeoutMinutes,
@@ -13358,6 +13390,31 @@ class PlatformStore {
       .replace(/\{\{\s*checkedInAt\s*\}\}/gi, vars.checkedInAt || 'today');
   }
 
+  private renderLeaderCareReminderMessage(
+    template: string,
+    vars: {
+      churchName: string;
+      leaderName: string;
+      memberCount: number;
+      serviceName?: string;
+      memberList: string;
+      dueOn: string;
+    }
+  ): string {
+    const base = (template || DEFAULT_LEADER_CARE_REMINDER_TEMPLATE).trim();
+    const plural = vars.memberCount === 1 ? '' : 's';
+    const serviceContext = vars.serviceName ? ` after ${vars.serviceName}` : '';
+    return base
+      .replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName || 'Ekklesphere Church')
+      .replace(/\{\{\s*leaderName\s*\}\}/gi, vars.leaderName || 'Pastoral Care Leader')
+      .replace(/\{\{\s*memberCount\s*\}\}/gi, String(vars.memberCount || 1))
+      .replace(/\{\{\s*memberPlural\s*\}\}/gi, plural)
+      .replace(/\{\{\s*serviceContext\s*\}\}/gi, serviceContext)
+      .replace(/\{\{\s*serviceName\s*\}\}/gi, vars.serviceName || 'recent service')
+      .replace(/\{\{\s*memberList\s*\}\}/gi, vars.memberList || 'assigned member')
+      .replace(/\{\{\s*dueOn\s*\}\}/gi, vars.dueOn || 'Soon');
+  }
+
   private isMissingPastoralAutomationTableError(error: { code?: string; message?: string } | null): boolean {
     if (!error) return false;
     const code = String(error.code || '').toUpperCase();
@@ -14415,13 +14472,18 @@ class PlatformStore {
         .join(', ');
       const extraCount = groupTasks.length > 5 ? ` +${groupTasks.length - 5} more` : '';
       const churchLabel = settings.churchName || 'Ekklesphere Church';
-      const serviceCtx =
-        opts?.serviceName || primaryTask.serviceName
-          ? ` after ${opts?.serviceName || primaryTask.serviceName}`
-          : '';
-      const reminderMessage = `Pastoral Care Reminder (${churchLabel}): Dear ${leaderName}, please follow up with ${groupTasks.length} member${
-        groupTasks.length === 1 ? '' : 's'
-      } needing care${serviceCtx}: ${memberSummaries}${extraCount}. Due: ${primaryTask.dueOn}.`;
+      const serviceLabel = opts?.serviceName || primaryTask.serviceName || undefined;
+      const reminderMessage = this.renderLeaderCareReminderMessage(
+        settings.leaderCareReminderTemplate || DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+        {
+          churchName: churchLabel,
+          leaderName,
+          memberCount: groupTasks.length,
+          serviceName: serviceLabel,
+          memberList: `${memberSummaries}${extraCount}`,
+          dueOn: primaryTask.dueOn,
+        }
+      );
 
       attemptedCount++;
       let deliveredExternally = false;
@@ -15213,7 +15275,7 @@ class PlatformStore {
             email,
             phoneE164: phoneE164 || undefined,
             groupName: 'Church Leadership',
-            autoCheckinOptedIn: false,
+            autoCheckinOptedIn: true,
             role: params.role === 'super_admin' ? 'admin' : params.role,
             status: 'active',
             ...(params.designation
@@ -15726,7 +15788,7 @@ class PlatformStore {
           email: email || undefined,
           phoneE164: phoneE164 || undefined,
           groupName: params.role === 'member' ? 'General Congregation' : 'Church Leadership',
-          autoCheckinOptedIn: params.role === 'member',
+          autoCheckinOptedIn: true,
           role: mappedMemberRole,
           status: params.role === 'member' ? 'member' : 'active',
           ...(cleanDesignation ? { officerName: cleanDesignation, designation: cleanDesignation } : {}),

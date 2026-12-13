@@ -2990,6 +2990,7 @@ export const AdminDashboard: React.FC = () => {
         members={members}
         churchGroups={churchGroups}
         churchName={systemSettings.churchName}
+        contactPhone={systemSettings.contactPhone}
         serviceStartsAt={currentService.startsAt}
         absenteeThresholdServices={systemSettings.absenteeThresholdServices}
         smsGatewayProvider={systemSettings.smsGatewayProvider}
@@ -2997,13 +2998,26 @@ export const AdminDashboard: React.FC = () => {
         emailFromAddress={systemSettings.emailFromAddress}
         emailSenderName={systemSettings.emailSenderName}
         enablePushNotifications={systemSettings.enablePushNotifications}
+        customMessageTemplates={systemSettings.customMessageTemplates}
         communicationStatus={communicationStatus}
         arkeselOverview={arkeselOverview}
         onRefreshArkeselOverview={refreshArkeselOverview}
         resendOverview={resendOverview}
         onRefreshResendOverview={refreshResendOverview}
         onSendBroadcast={sendCommunicationBroadcast}
+        onSaveMessageTemplate={async (tpl) => {
+          const existing = Array.isArray(systemSettings.customMessageTemplates)
+            ? systemSettings.customMessageTemplates
+            : [];
+          const next = [...existing.filter((item) => item.id !== tpl.id), tpl].slice(0, 30);
+          const ok = await updateSystemSettings({ customMessageTemplates: next });
+          if (ok) {
+            showToast(`Saved church template "${tpl.name}"`);
+          }
+          return ok;
+        }}
         onOpenGatewaySettings={() => requestOpenSettings('gateways')}
+        onOpenTemplateSettings={() => requestOpenSettings('pastoral')}
         onOpenPilotCredentialSms={
           currentUser?.role === 'admin' ||
           currentUser?.role === 'super_admin' ||

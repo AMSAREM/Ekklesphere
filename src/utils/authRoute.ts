@@ -1,11 +1,10 @@
-export type AuthTabMode = 'login' | 'register' | 'org_signup';
+export type AuthTabMode = 'login' | 'org_signup';
 
 /**
  * Resolves the intended UnifiedAuthScreen tab from a URL pathname and query string.
  * Supports:
  * - /app?auth=login, /login, /signin -> 'login'
- * - /app?auth=signup, /app?auth=register, /signup, /register -> 'register'
- * - /app?auth=org_signup, /app?auth=org, /app?auth=trial -> 'org_signup'
+ * - /app?auth=signup, /app?auth=register, /signup, /register, /app?auth=org_signup, /app?auth=org, /app?auth=trial -> 'org_signup'
  */
 export function resolveAuthTabFromLocation(
   pathname: string = typeof window !== 'undefined' ? window.location.pathname : '/app',
@@ -21,20 +20,14 @@ export function resolveAuthTabFromLocation(
     authParam === 'org' ||
     authParam === 'trial' ||
     authParam === 'organisation' ||
-    authParam === 'organization'
-  ) {
-    return 'org_signup';
-  }
-
-  if (
+    authParam === 'organization' ||
     authParam === 'signup' ||
     authParam === 'sign-up' ||
     authParam === 'register' ||
-    authParam === 'member' ||
     normalizedPath === '/signup' ||
     normalizedPath === '/register'
   ) {
-    return 'register';
+    return 'org_signup';
   }
 
   if (

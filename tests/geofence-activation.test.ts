@@ -187,4 +187,83 @@ describe('Church Geofence Activation, Pause & Web GPS Attribution', () => {
         .set('Authorization', `Bearer ${adminToken}`);
     }
   });
+
+  it('defaults geofence autoCheckinOptedIn to true for founders, staff, and members while honoring explicit opt-out', async () => {
+    const regRes = await request(app)
+      .post('/api/auth/register-organisation')
+      .set('X-Forwarded-For', '10.44.1.9')
+      .send({
+        organizationName: 'Covenant Chapel',
+        orgType: 'church',
+        city: 'Kumasi',
+        country: 'Ghana',
+        adminFirstName: 'Founder',
+        adminLastName: 'Pastor',
+        email: 'founder@covenantchapel.org',
+        password: 'StrongPassword#2026',
+      });
+    expect(regRes.status).toBe(201);
+    const adminToken = regRes.body.token as string;
+
+    // Create a staff pastor via /api/users/credentials
+    const staffRes = await request(app)
+      .post('/api/users/credentials')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        fullName: 'Associate Grace',
+        email: 'assoc@covenantchapel.org',
+        role: 'pastor',
+        designation: 'Associate Pastor',
+        password: 'PastorPassword#2026',
+      });
+    expect(staffRes.status).toBe(201);
+
+    // Self-register a congregation member
+    const memberRegRes = await request(app)
+      .post('/api/auth/register')
+      .set('X-Forwarded-For', '10.44.1.10')
+      .send({
+        firstName: 'Kofi',
+        lastName: 'Boateng',
+        email: 'kofi@covenantchapel.org',
+        password: 'MemberPassword#2026',
+        organizationId: regRes.body.organization.id,
+      });
+    expect(memberRegRes.status).toBe(201);
+    const memberToken = memberRegRes.body.token as string;
+
+    // Everyone in the directory defaults to autoCheckinOptedIn: true
+    const membersRes = await request(app)
+      .get('/api/members')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(membersRes.status).toBe(200);
+    const membersList = membersRes.body as any[];
+    expect(membersList.length).toBeGreaterThanOrEqual(3);
+    for (const m of membersList) {
+      expect(m.autoCheckinOptedIn).toBe(true);
+    }
+
+    // Member consents endpoint starts with autoCheckin: true
+    const consentGetRes = await request(app)
+      .get('/api/consents/me')
+      .set('Authorization', `Bearer ${memberToken}`);
+    expect(consentGetRes.status).toBe(200);
+    expect(consentGetRes.body.consents?.autoCheckin).toBe(true);
+
+    // Explicit opt-out updates both consents and member profile
+    const optOutRes = await request(app)
+      .put('/api/consents/me')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ autoCheckin: false, push: true, sms: false, email: true });
+    expect(optOutRes.status).toBe(200);
+    expect(optOutRes.body.consents?.autoCheckin).toBe(false);
+
+    const updatedMembersRes = await request(app)
+      .get('/api/members')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const kofi = (updatedMembersRes.body as any[]).find(
+      (m) => m.email === 'kofi@covenantchapel.org'
+    );
+    expect(kofi?.autoCheckinOptedIn).toBe(false);
+  });
 });

@@ -46,7 +46,7 @@ var import_express2 = __toESM(require("express"), 1);
 var import_http = require("http");
 var import_express_rate_limit2 = __toESM(require("express-rate-limit"), 1);
 var import_zod2 = require("zod");
-var import_crypto6 = require("crypto");
+var import_crypto7 = require("crypto");
 var import_path = __toESM(require("path"), 1);
 var import_url = require("url");
 
@@ -692,7 +692,7 @@ function buildServiceQrCheckInPath(params) {
 
 // src/server/platformStore.ts
 var import_supabase_js2 = require("@supabase/supabase-js");
-var import_crypto4 = require("crypto");
+var import_crypto5 = require("crypto");
 
 // src/server/paystackService.ts
 var import_crypto2 = require("crypto");
@@ -894,6 +894,7 @@ async function testPaystackConnection(params) {
 }
 
 // src/server/communicationsService.ts
+var import_crypto3 = require("crypto");
 function escapeHtml(text) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
@@ -1218,16 +1219,81 @@ async function fetchArkeselSmsHistory(params) {
     clearTimeout(timeout);
   }
 }
+var EMAIL_ADDRESS_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+function sanitizeEmailDisplayName(name) {
+  return String(name || "").replace(/[\r\n\0<>"]/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
+}
+function sanitizeEmailHeaderText(text, maxLen = 200) {
+  return String(text || "").replace(/[\r\n\0]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+function formatResendApiError(statusCode, data, fallbackEmail) {
+  const rawMsg = String(data?.message || data?.error || "").trim();
+  const domainPart = fallbackEmail.includes("@") ? fallbackEmail.split("@")[1] : "sender domain";
+  if (/domain.*not verified|verify.*domain|not verified/i.test(rawMsg)) {
+    return `${rawMsg} Verify "${domainPart}" in Resend Domains or use onboarding@resend.dev for test sends.`;
+  }
+  if (statusCode === 401 || statusCode === 403) {
+    return rawMsg || `Resend rejected the request (HTTP ${statusCode}). Check your Resend API key and sender domain verification.`;
+  }
+  if (statusCode === 429) {
+    return rawMsg || "Resend API rate limit reached (HTTP 429). Please retry shortly.";
+  }
+  return rawMsg || `Resend Email failed with HTTP ${statusCode}.`;
+}
+async function fetchWithTimeout(doFetch, url, init, timeoutMs = 15e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await doFetch(url, {
+      ...init,
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 async function sendResendEmail(params) {
   const status = getCommunicationGatewayStatus();
   const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? "").trim();
-  const cleanFromEmail = (params.fromEmail || status.defaultFromEmail || "onboarding@resend.dev").trim();
-  const cleanFromName = (params.fromName || params.organizationName || status.defaultFromName).trim();
+  const cleanFromEmail = sanitizeEmailHeaderText(
+    params.fromEmail || status.defaultFromEmail || "onboarding@resend.dev",
+    160
+  ).toLowerCase();
+  const cleanFromName = sanitizeEmailDisplayName(
+    params.fromName || params.organizationName || status.defaultFromName
+  );
   const fromHeader = cleanFromName ? `${cleanFromName} <${cleanFromEmail}>` : cleanFromEmail;
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  const cleanSubject = sanitizeEmailHeaderText(params.subject, 200);
+  const cleanReplyTo = sanitizeEmailHeaderText(params.replyTo || "", 160).toLowerCase();
+  if (!EMAIL_ADDRESS_REGEX.test(cleanFromEmail)) {
+    return {
+      ok: false,
+      configured: Boolean(apiKey),
+      provider: "Resend Email",
+      from: cleanFromEmail,
+      sentCount: 0,
+      failedCount: 0,
+      emailIds: [],
+      message: "Valid From email address is required (e.g. onboarding@resend.dev or noreply@yourchurch.org).",
+      error: "INVALID_FROM_EMAIL"
+    };
+  }
+  if (!cleanSubject) {
+    return {
+      ok: false,
+      configured: Boolean(apiKey),
+      provider: "Resend Email",
+      from: fromHeader,
+      sentCount: 0,
+      failedCount: 0,
+      emailIds: [],
+      message: "Email subject cannot be empty.",
+      error: "NO_EMAIL_SUBJECT"
+    };
+  }
   const recipients = Array.from(
     new Set(
-      params.to.map((e) => String(e || "").trim().toLowerCase()).filter((e) => emailRegex.test(e))
+      params.to.map((e) => sanitizeEmailHeaderText(String(e || ""), 160).toLowerCase()).filter((e) => EMAIL_ADDRESS_REGEX.test(e))
     )
   );
   if (recipients.length === 0) {
@@ -1257,27 +1323,59 @@ async function sendResendEmail(params) {
     };
   }
   const doFetch = params.fetchImpl || fetch;
-  const htmlBody = params.html || buildHtmlFromPlainText(params.subject, params.text, params.organizationName);
+  const htmlBody = params.html || buildHtmlFromPlainText(cleanSubject, params.text, params.organizationName);
+  const validReplyTo = EMAIL_ADDRESS_REGEX.test(cleanReplyTo) ? cleanReplyTo : void 0;
+  const cleanTags = Array.isArray(params.tags) ? params.tags.map((t) => ({
+    name: String(t?.name || "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64),
+    value: String(t?.value || "").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 128)
+  })).filter((t) => t.name && t.value) : void 0;
+  const baseHeaders = {
+    Authorization: `Bearer ${apiKey}`,
+    "Content-Type": "application/json",
+    Accept: "application/json"
+  };
+  if (params.idempotencyKey) {
+    baseHeaders["Idempotency-Key"] = sanitizeEmailHeaderText(params.idempotencyKey, 128);
+  }
   const emailIds = [];
   let failedCount = 0;
   let lastError = "";
+  const postWithRateRetry = async (url, payload) => {
+    let resp = await fetchWithTimeout(
+      doFetch,
+      url,
+      {
+        method: "POST",
+        headers: baseHeaders,
+        body: JSON.stringify(payload)
+      },
+      15e3
+    );
+    if (resp.status === 429) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      resp = await fetchWithTimeout(
+        doFetch,
+        url,
+        {
+          method: "POST",
+          headers: baseHeaders,
+          body: JSON.stringify(payload)
+        },
+        15e3
+      );
+    }
+    return resp;
+  };
   try {
     if (recipients.length === 1) {
-      const resp = await doFetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        body: JSON.stringify({
-          from: fromHeader,
-          to: [recipients[0]],
-          subject: params.subject,
-          text: params.text,
-          html: htmlBody,
-          ...params.replyTo ? { reply_to: params.replyTo } : {}
-        })
+      const resp = await postWithRateRetry("https://api.resend.com/emails", {
+        from: fromHeader,
+        to: [recipients[0]],
+        subject: cleanSubject,
+        text: params.text,
+        html: htmlBody,
+        ...validReplyTo ? { reply_to: validReplyTo } : {},
+        ...cleanTags && cleanTags.length > 0 ? { tags: cleanTags } : {}
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -1289,7 +1387,7 @@ async function sendResendEmail(params) {
           sentCount: 0,
           failedCount: 1,
           emailIds: [],
-          message: data?.message || data?.error || `Resend Email failed with HTTP ${resp.status}.`,
+          message: formatResendApiError(resp.status, data, cleanFromEmail),
           error: "RESEND_API_ERROR"
         };
       }
@@ -1310,24 +1408,17 @@ async function sendResendEmail(params) {
       const batch = recipients.slice(i, i + chunkSize).map((addr) => ({
         from: fromHeader,
         to: [addr],
-        subject: params.subject,
+        subject: cleanSubject,
         text: params.text,
         html: htmlBody,
-        ...params.replyTo ? { reply_to: params.replyTo } : {}
+        ...validReplyTo ? { reply_to: validReplyTo } : {},
+        ...cleanTags && cleanTags.length > 0 ? { tags: cleanTags } : {}
       }));
-      const resp = await doFetch("https://api.resend.com/emails/batch", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-          Accept: "application/json"
-        },
-        body: JSON.stringify(batch)
-      });
+      const resp = await postWithRateRetry("https://api.resend.com/emails/batch", batch);
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         failedCount += batch.length;
-        lastError = data?.message || data?.error || `Resend batch HTTP ${resp.status}`;
+        lastError = formatResendApiError(resp.status, data, cleanFromEmail);
       } else if (Array.isArray(data?.data)) {
         for (const item of data.data) {
           if (item?.id) emailIds.push(String(item.id));
@@ -1367,7 +1458,7 @@ async function sendResendEmail(params) {
       sentCount: 0,
       failedCount: recipients.length,
       emailIds: [],
-      message: err?.message || "Network error reaching Resend Email API.",
+      message: err?.name === "AbortError" ? "Resend Email API request timed out." : err?.message || "Network error reaching Resend Email API.",
       error: "RESEND_NETWORK_ERROR"
     };
   }
@@ -1378,61 +1469,181 @@ async function testResendConnection(params) {
     return {
       ok: false,
       configured: false,
+      permissionScope: "unknown",
       domainsCount: 0,
       verifiedDomains: [],
+      domains: [],
       message: "No Resend API key is configured for this church tenant yet.",
       error: "RESEND_NOT_CONFIGURED"
     };
   }
   const doFetch = params.fetchImpl || fetch;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12e3);
   try {
-    const resp = await doFetch("https://api.resend.com/domains", {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        Accept: "application/json"
+    const resp = await fetchWithTimeout(
+      doFetch,
+      "https://api.resend.com/domains",
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json"
+        }
       },
-      signal: controller.signal
-    });
+      12e3
+    );
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
+      const msg = String(data?.message || data?.error || "");
+      const isRestrictedSendingKey = (resp.status === 401 || resp.status === 403) && (data?.name === "restricted_api_key" || /restricted.*only send/i.test(msg));
+      if (isRestrictedSendingKey) {
+        return {
+          ok: true,
+          configured: true,
+          permissionScope: "sending_only",
+          domainsCount: 0,
+          verifiedDomains: [],
+          domains: [],
+          message: "Resend Sending-Only API key verified and ready to send emails (domain listing requires a Full-Access Resend API key)."
+        };
+      }
       return {
         ok: false,
         configured: true,
+        permissionScope: "unknown",
         domainsCount: 0,
         verifiedDomains: [],
-        message: data?.message || data?.error || `Resend rejected the API key (HTTP ${resp.status}). Verify your key in the Resend Dashboard.`,
+        domains: [],
+        message: msg || `Resend rejected the API key (HTTP ${resp.status}). Verify your key in the Resend Dashboard.`,
         error: "RESEND_AUTH_FAILED"
       };
     }
-    const domains = Array.isArray(data?.data) ? data.data : [];
-    const verifiedDomains = domains.filter((d) => String(d?.status || "").toLowerCase() === "verified" && d?.name).map((d) => String(d.name));
+    const rawDomains = Array.isArray(data?.data) ? data.data : [];
+    const domains = rawDomains.filter((d) => d?.name).map((d) => ({
+      id: String(d?.id || d?.name),
+      name: String(d.name),
+      status: String(d?.status || "pending").toLowerCase(),
+      region: d?.region ? String(d.region) : void 0,
+      createdAt: d?.created_at ? String(d.created_at) : void 0
+    }));
+    const verifiedDomains = domains.filter((d) => d.status === "verified").map((d) => d.name);
     return {
       ok: true,
       configured: true,
+      permissionScope: "full_access",
       domainsCount: domains.length,
       verifiedDomains,
+      domains,
       message: verifiedDomains.length > 0 ? `Resend API key verified (${verifiedDomains.length} verified domain${verifiedDomains.length === 1 ? "" : "s"}: ${verifiedDomains.join(", ")}).` : domains.length > 0 ? `Resend API key verified (${domains.length} domain${domains.length === 1 ? "" : "s"} registered; verify DNS or use onboarding@resend.dev for test sends).` : "Resend API key verified and ready (use onboarding@resend.dev or verify a custom sending domain in Resend)."
     };
   } catch (err) {
     return {
       ok: false,
       configured: true,
+      permissionScope: "unknown",
       domainsCount: 0,
       verifiedDomains: [],
-      message: err?.message || "Network error verifying Resend API connection.",
+      domains: [],
+      message: err?.name === "AbortError" ? "Resend API verification request timed out." : err?.message || "Network error verifying Resend API connection.",
       error: "RESEND_NETWORK_ERROR"
     };
-  } finally {
-    clearTimeout(timeout);
   }
+}
+async function fetchResendRecentEmails(params) {
+  const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return { ok: false, emails: [], error: "Resend API key not configured." };
+  }
+  const limit = Math.min(50, Math.max(1, Math.round(Number(params.limit) || 20)));
+  const doFetch = params.fetchImpl || fetch;
+  try {
+    const resp = await fetchWithTimeout(
+      doFetch,
+      `https://api.resend.com/emails?limit=${limit}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "application/json"
+        }
+      },
+      1e4
+    );
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = String(data?.message || data?.error || "");
+      const isRestricted = (resp.status === 401 || resp.status === 403) && (data?.name === "restricted_api_key" || /restricted.*only send/i.test(msg));
+      if (isRestricted) {
+        return { ok: true, restrictedSendingOnly: true, emails: [], error: null };
+      }
+      return {
+        ok: false,
+        emails: [],
+        error: msg || `Resend email history returned HTTP ${resp.status}.`
+      };
+    }
+    const rawList = Array.isArray(data?.data) ? data.data : [];
+    const emails = rawList.map((item, idx) => {
+      const toList = Array.isArray(item?.to) ? item.to.map((x) => String(x || "").trim()).filter(Boolean) : item?.to ? [String(item.to).trim()] : [];
+      const recipientLabel = toList.length === 0 ? "Recipient" : toList.length === 1 ? toList[0] : `${toList[0]} +${toList.length - 1}`;
+      const rawStatus = String(item?.last_event || "sent").toLowerCase();
+      const status = rawStatus === "delivered" || rawStatus === "bounced" || rawStatus === "complained" || rawStatus === "delivery_delayed" || rawStatus === "failed" || rawStatus === "scheduled" ? rawStatus : "sent";
+      return {
+        id: `resend-api-${String(item?.id || idx)}`,
+        source: "resend_api",
+        from: String(item?.from || "onboarding@resend.dev"),
+        recipientLabel,
+        recipientCount: Math.max(1, toList.length || 1),
+        subject: String(item?.subject || "Resend Email"),
+        status,
+        sentAt: String(item?.created_at || (/* @__PURE__ */ new Date()).toISOString()),
+        provider: "Resend Email",
+        providerMessageId: item?.id ? String(item.id) : void 0
+      };
+    });
+    return { ok: true, emails, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      emails: [],
+      error: err?.name === "AbortError" ? "Resend email history request timed out." : err?.message || "Unable to reach Resend email history API."
+    };
+  }
+}
+function verifyResendWebhookSignature(params) {
+  const secret = String(params.webhookSecret || "").trim();
+  const svixId = String(params.svixId || "").trim();
+  const svixTimestamp = String(params.svixTimestamp || "").trim();
+  const svixSignature = String(params.svixSignature || "").trim();
+  if (!secret || !svixId || !svixTimestamp || !svixSignature) {
+    return false;
+  }
+  const tsNum = Number(svixTimestamp);
+  const tolerance = params.toleranceSeconds ?? 300;
+  const nowSec = Math.floor((params.nowMs ?? Date.now()) / 1e3);
+  if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > tolerance) {
+    return false;
+  }
+  const rawText = Buffer.isBuffer(params.rawBody) ? params.rawBody.toString("utf8") : String(params.rawBody || "");
+  const base64Secret = secret.startsWith("whsec_") ? secret.slice(6) : secret;
+  const keyBytes = Buffer.from(base64Secret, "base64");
+  if (keyBytes.length === 0) return false;
+  const expectedSig = (0, import_crypto3.createHmac)("sha256", keyBytes).update(`${svixId}.${svixTimestamp}.${rawText}`).digest("base64");
+  const expectedBuf = Buffer.from(expectedSig, "utf8");
+  const candidates = svixSignature.split(" ").map((part) => part.trim()).filter(Boolean);
+  for (const part of candidates) {
+    const [version, sigVal] = part.split(",", 2);
+    if (version !== "v1" || !sigVal) continue;
+    const candidateBuf = Buffer.from(sigVal, "utf8");
+    if (candidateBuf.length === expectedBuf.length && (0, import_crypto3.timingSafeEqual)(candidateBuf, expectedBuf)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // src/server/churchWallStore.ts
 var import_supabase_js = require("@supabase/supabase-js");
-var import_crypto3 = require("crypto");
+var import_crypto4 = require("crypto");
 function buildServiceClient() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
@@ -1514,7 +1725,7 @@ var ChurchWallStore = class {
     this.assertDatabaseReady();
     const cleanName = input.authorName.trim() || "Church Member";
     const post = {
-      id: (0, import_crypto3.randomUUID)(),
+      id: (0, import_crypto4.randomUUID)(),
       organizationId,
       authorId: input.authorId,
       authorName: cleanName,
@@ -2508,6 +2719,65 @@ function formatFollowupDueDateLabel(reason, firstTimerFollowupHours = 24, absent
   return "In 3 days";
 }
 
+// src/shared/messageTemplates.ts
+var DEFAULT_LEADER_CARE_REMINDER_TEMPLATE = "Pastoral Care Reminder ({{churchName}}): Dear {{leaderName}}, please follow up with {{memberCount}} member{{memberPlural}} needing care{{serviceContext}}: {{memberList}}. Due: {{dueOn}}.";
+var VALID_CATEGORIES = /* @__PURE__ */ new Set([
+  "announcement",
+  "service_reminder",
+  "visitor_followup",
+  "pastoral",
+  "event",
+  "giving"
+]);
+var VALID_CHANNELS = /* @__PURE__ */ new Set(["all", "push", "sms", "email"]);
+function sanitizeCustomMessageTemplates(input) {
+  if (!Array.isArray(input)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const result = [];
+  for (const raw of input) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw;
+    const name = String(item.name || "").trim().slice(0, 80);
+    const subject = String(item.subject || "").trim().slice(0, 160);
+    const body = String(item.body || "").trim().slice(0, 1500);
+    if (!name || !body) continue;
+    const rawId = String(item.id || "").trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 80);
+    const id = rawId || `tpl_${name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40)}_${result.length + 1}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const category = VALID_CATEGORIES.has(
+      item.category
+    ) ? item.category : "announcement";
+    const channel = VALID_CHANNELS.has(
+      item.channel
+    ) ? item.channel : "all";
+    const audience = typeof item.audience === "string" && item.audience.trim() ? item.audience.trim().slice(0, 120) : void 0;
+    result.push({
+      id,
+      name,
+      category,
+      channel,
+      ...audience ? { audience } : {},
+      subject: subject || name,
+      body,
+      updatedAt: typeof item.updatedAt === "string" && item.updatedAt.trim() ? item.updatedAt.trim() : (/* @__PURE__ */ new Date()).toISOString()
+    });
+    if (result.length >= 30) break;
+  }
+  return result;
+}
+function hasRecipientLevelPlaceholders(text) {
+  return /\{\{\s*(firstName|fullName)\s*\}\}/i.test(text || "");
+}
+function interpolateBroadcastTemplate(template, vars) {
+  let out = String(template || "");
+  out = out.replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName || "Your Church").replace(/\{\{\s*serviceTime\s*\}\}/gi, vars.serviceTime || "Sunday Service").replace(/\{\{\s*contactPhone\s*\}\}/gi, vars.contactPhone || "our church office");
+  if (!vars.preserveMemberPlaceholders) {
+    out = out.replace(/\{\{\s*firstName\s*\}\}/gi, vars.firstName || "Friend").replace(/\{\{\s*fullName\s*\}\}/gi, vars.fullName || vars.firstName || "Beloved Member");
+  }
+  return out;
+}
+
 // src/shared/memberImportValidation.ts
 function mapHeaderToMemberField(rawHeader) {
   const clean = rawHeader.trim().toUpperCase().replace(/[\s/._-]/g, "");
@@ -2938,7 +3208,7 @@ var TRIAL_DURATION_DAYS = 14;
 var DAY_MS = 24 * 60 * 60 * 1e3;
 function toDeterministicUuid(rawId) {
   if (UUID_REGEX2.test(rawId)) return rawId.toLowerCase();
-  const hex = (0, import_crypto4.createHash)("sha256").update(`ekklesphere:${rawId}`).digest("hex");
+  const hex = (0, import_crypto5.createHash)("sha256").update(`ekklesphere:${rawId}`).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 function normalizePhone(rawPhone) {
@@ -2953,14 +3223,14 @@ function normalizePhone(rawPhone) {
   return digits ? `+${digits}` : "";
 }
 function hashPassword(password, existingSalt) {
-  const salt = existingSalt || (0, import_crypto4.randomBytes)(16).toString("hex");
-  const hash = (0, import_crypto4.scryptSync)(password, salt, 64).toString("hex");
+  const salt = existingSalt || (0, import_crypto5.randomBytes)(16).toString("hex");
+  const hash = (0, import_crypto5.scryptSync)(password, salt, 64).toString("hex");
   return { hash, salt };
 }
 function verifyPassword(password, hash, salt) {
   try {
-    const calculated = (0, import_crypto4.scryptSync)(password, salt, 64).toString("hex");
-    return (0, import_crypto4.timingSafeEqual)(Buffer.from(calculated, "hex"), Buffer.from(hash, "hex"));
+    const calculated = (0, import_crypto5.scryptSync)(password, salt, 64).toString("hex");
+    return (0, import_crypto5.timingSafeEqual)(Buffer.from(calculated, "hex"), Buffer.from(hash, "hex"));
   } catch {
     return false;
   }
@@ -2984,6 +3254,8 @@ var DEFAULT_LANDING_CMS = {
   }
 };
 var DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE = "Hello {{firstName}}, we missed you at {{serviceName}} ({{churchName}}) today. You are dearly loved and prayed for. Need prayer or support? Reply or call {{contactPhone}}.";
+var DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE = "Shalom {{firstName}}, welcome to {{serviceName}} at {{churchName}}! Thank you for worshipping with us today. Need prayer or support? Contact {{contactPhone}}.";
+var DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE = "Welcome {{firstName}}! We are honored to host you at {{serviceName}} at {{churchName}} today. Our Welcome Team is happy to assist you anytime on {{contactPhone}}.";
 var DEFAULT_ORG_SYSTEM_SETTINGS = {
   churchName: "",
   churchLogoUrl: "",
@@ -3012,7 +3284,13 @@ var DEFAULT_ORG_SYSTEM_SETTINGS = {
   autoMessageAbsentMembers: true,
   absentMemberMessageChannel: "sms_and_email",
   absentMemberMessageTemplate: DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE,
+  autoMessageAttendedMembers: true,
+  checkinWelcomeChannel: "sms_and_email",
+  checkinWelcomeMemberTemplate: DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE,
+  checkinWelcomeVisitorTemplate: DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE,
   autoSendLeaderCareReminders: true,
+  leaderCareReminderTemplate: DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+  customMessageTemplates: [],
   requireExplicitConsent: true,
   auditLogRetentionDays: 90,
   sessionTimeoutMinutes: DEFAULT_IDLE_SESSION_TIMEOUT_MINUTES,
@@ -3104,7 +3382,7 @@ function enabledFeatureLabelsFromFlags(flags) {
 }
 function generateLicenseKey(orgName, prefixType = "LIC") {
   const prefix = orgName.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "EKKLE";
-  const rand = (0, import_crypto4.randomUUID)().replace(/-/g, "").slice(0, 8).toUpperCase();
+  const rand = (0, import_crypto5.randomUUID)().replace(/-/g, "").slice(0, 8).toUpperCase();
   return `${prefixType}-${prefix}-${rand}`;
 }
 function mapSupabaseRoleToChurchRole(rawRole) {
@@ -3665,8 +3943,8 @@ var PlatformStore = class {
     };
   }
   async recordAuthAuditEvent(params) {
-    const identifierHash = (0, import_crypto4.createHash)("sha256").update(params.identifier.trim().toLowerCase() || "anonymous").digest("hex").slice(0, 24);
-    const hashedIp = params.ipAddress ? `ip:${(0, import_crypto4.createHash)("sha256").update(params.ipAddress.trim()).digest("hex").slice(0, 16)}` : null;
+    const identifierHash = (0, import_crypto5.createHash)("sha256").update(params.identifier.trim().toLowerCase() || "anonymous").digest("hex").slice(0, 24);
+    const hashedIp = params.ipAddress ? `ip:${(0, import_crypto5.createHash)("sha256").update(params.ipAddress.trim()).digest("hex").slice(0, 16)}` : null;
     if (this.supabase) {
       await this.supabase.from("auth_audit_events").insert({
         organization_id: params.organizationId && UUID_REGEX2.test(params.organizationId) ? params.organizationId.toLowerCase() : null,
@@ -3914,7 +4192,7 @@ var PlatformStore = class {
   async provisionCredentialRecord(params) {
     this.assertDatabaseAvailable();
     const { hash, salt } = hashPassword(params.password);
-    const requestedId = params.id || (0, import_crypto4.randomUUID)();
+    const requestedId = params.id || (0, import_crypto5.randomUUID)();
     const normalizedEmail = params.email ? params.email.trim().toLowerCase() : void 0;
     const normalizedUsername = params.username ? params.username.trim().toLowerCase() : void 0;
     const normalizedPhone = params.phoneE164 ? normalizePhone(params.phoneE164) : void 0;
@@ -4130,7 +4408,7 @@ var PlatformStore = class {
     }
     const temporaryPassword = params.initialPassword && params.initialPassword.trim().length >= 8 ? params.initialPassword.trim() : this.getGenericOnboardingPassword();
     const fullName = `${params.firstName || ""} ${params.lastName || ""}`.trim() || "Congregation Member";
-    const credId = UUID_REGEX2.test(params.memberId) ? params.memberId : (0, import_crypto4.randomUUID)();
+    const credId = UUID_REGEX2.test(params.memberId) ? params.memberId : (0, import_crypto5.randomUUID)();
     try {
       const createdCred = await this.provisionCredentialRecord({
         id: credId,
@@ -4493,7 +4771,7 @@ var PlatformStore = class {
             email: email || void 0,
             phoneE164: phoneE164 || void 0,
             groupName: "Church Leadership",
-            autoCheckinOptedIn: false,
+            autoCheckinOptedIn: true,
             role,
             status: "active"
           },
@@ -4502,7 +4780,7 @@ var PlatformStore = class {
         targetMemberId = String(createdMember.id);
       }
     }
-    const credId = matchingSameOrg?.id || (UUID_REGEX2.test(targetMemberId) ? targetMemberId : (0, import_crypto4.randomUUID)());
+    const credId = matchingSameOrg?.id || (UUID_REGEX2.test(targetMemberId) ? targetMemberId : (0, import_crypto5.randomUUID)());
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const record = await this.provisionCredentialRecord({
       id: credId,
@@ -5165,7 +5443,7 @@ var PlatformStore = class {
       },
       { skipAutoCredentials: true }
     );
-    const memberId = String(member.id || (0, import_crypto4.randomUUID)());
+    const memberId = String(member.id || (0, import_crypto5.randomUUID)());
     const fullName = `${firstName} ${lastName}`.trim();
     const newCred = await this.provisionCredentialRecord({
       id: memberId,
@@ -5302,13 +5580,13 @@ var PlatformStore = class {
         email,
         phoneE164: normalizedPhone || rawPhone || void 0,
         groupName: "Church Leadership",
-        autoCheckinOptedIn: false,
+        autoCheckinOptedIn: true,
         role: "admin",
         status: "active"
       },
       { skipAutoCredentials: true }
     );
-    const memberId = String(adminMember.id || (0, import_crypto4.randomUUID)());
+    const memberId = String(adminMember.id || (0, import_crypto5.randomUUID)());
     const newCred = await this.provisionCredentialRecord({
       id: memberId,
       memberId,
@@ -5613,7 +5891,7 @@ var PlatformStore = class {
     const orgId = organizationId.toLowerCase();
     this.assertDatabaseAvailable();
     const existingSites = await this.getSitesForOrg(orgId);
-    const targetSiteId = params.siteId || existingSites[0]?.id || (0, import_crypto4.randomUUID)();
+    const targetSiteId = params.siteId || existingSites[0]?.id || (0, import_crypto5.randomUUID)();
     const isNewSite = !existingSites.some((s) => s.id === targetSiteId);
     if (isNewSite) {
       const evalRes = await this.evaluateOrganizationLicense(orgId);
@@ -5905,7 +6183,15 @@ var PlatformStore = class {
           autoMessageAbsentMembers: typeof raw.auto_message_absent_members === "boolean" ? raw.auto_message_absent_members : DEFAULT_ORG_SYSTEM_SETTINGS.autoMessageAbsentMembers,
           absentMemberMessageChannel: raw.absent_member_message_channel === "sms" || raw.absent_member_message_channel === "email" || raw.absent_member_message_channel === "sms_and_email" ? raw.absent_member_message_channel : DEFAULT_ORG_SYSTEM_SETTINGS.absentMemberMessageChannel,
           absentMemberMessageTemplate: typeof raw.absent_member_message_template === "string" && raw.absent_member_message_template.trim() ? raw.absent_member_message_template : DEFAULT_ORG_SYSTEM_SETTINGS.absentMemberMessageTemplate,
+          autoMessageAttendedMembers: typeof raw.auto_message_attended_members === "boolean" ? raw.auto_message_attended_members : DEFAULT_ORG_SYSTEM_SETTINGS.autoMessageAttendedMembers,
+          checkinWelcomeChannel: raw.checkin_welcome_channel === "sms" || raw.checkin_welcome_channel === "email" || raw.checkin_welcome_channel === "sms_and_email" ? raw.checkin_welcome_channel : DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeChannel,
+          checkinWelcomeMemberTemplate: typeof raw.checkin_welcome_member_template === "string" && raw.checkin_welcome_member_template.trim() ? raw.checkin_welcome_member_template : DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeMemberTemplate,
+          checkinWelcomeVisitorTemplate: typeof raw.checkin_welcome_visitor_template === "string" && raw.checkin_welcome_visitor_template.trim() ? raw.checkin_welcome_visitor_template : DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeVisitorTemplate,
           autoSendLeaderCareReminders: typeof raw.auto_send_leader_care_reminders === "boolean" ? raw.auto_send_leader_care_reminders : DEFAULT_ORG_SYSTEM_SETTINGS.autoSendLeaderCareReminders,
+          leaderCareReminderTemplate: typeof raw.leader_care_reminder_template === "string" && raw.leader_care_reminder_template.trim() ? raw.leader_care_reminder_template : DEFAULT_ORG_SYSTEM_SETTINGS.leaderCareReminderTemplate,
+          customMessageTemplates: sanitizeCustomMessageTemplates(
+            Array.isArray(raw.custom_message_templates) ? raw.custom_message_templates : Array.isArray(raw.customMessageTemplates) ? raw.customMessageTemplates : []
+          ),
           requireExplicitConsent: typeof raw.require_explicit_consent === "boolean" ? raw.require_explicit_consent : DEFAULT_ORG_SYSTEM_SETTINGS.requireExplicitConsent,
           auditLogRetentionDays: Number(
             raw.audit_log_retention_days ?? DEFAULT_ORG_SYSTEM_SETTINGS.auditLogRetentionDays
@@ -5968,7 +6254,8 @@ var PlatformStore = class {
         geofenceEnabled: typeof memPremise.geofenceEnabled === "boolean" ? memPremise.geofenceEnabled : true
       } : {},
       ...memSettings || {},
-      customGroupCategories: sanitizeCustomGroupCategories(memSettings?.customGroupCategories)
+      customGroupCategories: sanitizeCustomGroupCategories(memSettings?.customGroupCategories),
+      customMessageTemplates: sanitizeCustomMessageTemplates(memSettings?.customMessageTemplates)
     };
     if (activeSite && Number.isFinite(activeSite.lat) && Number.isFinite(activeSite.lng)) {
       settings.campusLatitude = activeSite.lat;
@@ -6074,9 +6361,23 @@ var PlatformStore = class {
       absentMemberMessageTemplate: String(
         patch.absentMemberMessageTemplate ?? current.absentMemberMessageTemplate ?? DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE
       ).trim() || DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE,
+      autoMessageAttendedMembers: Boolean(
+        patch.autoMessageAttendedMembers ?? current.autoMessageAttendedMembers ?? DEFAULT_ORG_SYSTEM_SETTINGS.autoMessageAttendedMembers
+      ),
+      checkinWelcomeChannel: patch.checkinWelcomeChannel === "sms" || patch.checkinWelcomeChannel === "email" || patch.checkinWelcomeChannel === "sms_and_email" ? patch.checkinWelcomeChannel : current.checkinWelcomeChannel || DEFAULT_ORG_SYSTEM_SETTINGS.checkinWelcomeChannel,
+      checkinWelcomeMemberTemplate: String(
+        patch.checkinWelcomeMemberTemplate ?? current.checkinWelcomeMemberTemplate ?? DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE
+      ).trim() || DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE,
+      checkinWelcomeVisitorTemplate: String(
+        patch.checkinWelcomeVisitorTemplate ?? current.checkinWelcomeVisitorTemplate ?? DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE
+      ).trim() || DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE,
       autoSendLeaderCareReminders: Boolean(
         patch.autoSendLeaderCareReminders ?? current.autoSendLeaderCareReminders ?? DEFAULT_ORG_SYSTEM_SETTINGS.autoSendLeaderCareReminders
       ),
+      leaderCareReminderTemplate: String(
+        patch.leaderCareReminderTemplate ?? current.leaderCareReminderTemplate ?? DEFAULT_LEADER_CARE_REMINDER_TEMPLATE
+      ).trim() || DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+      customMessageTemplates: patch.customMessageTemplates !== void 0 ? sanitizeCustomMessageTemplates(patch.customMessageTemplates) : sanitizeCustomMessageTemplates(current.customMessageTemplates),
       requireExplicitConsent: Boolean(patch.requireExplicitConsent ?? current.requireExplicitConsent),
       enablePushNotifications: Boolean(patch.enablePushNotifications ?? current.enablePushNotifications),
       customGroupCategories: patch.customGroupCategories !== void 0 ? sanitizeCustomGroupCategories(patch.customGroupCategories) : sanitizeCustomGroupCategories(current.customGroupCategories)
@@ -6138,7 +6439,13 @@ var PlatformStore = class {
         auto_message_absent_members: merged.autoMessageAbsentMembers,
         absent_member_message_channel: merged.absentMemberMessageChannel,
         absent_member_message_template: merged.absentMemberMessageTemplate,
+        auto_message_attended_members: merged.autoMessageAttendedMembers,
+        checkin_welcome_channel: merged.checkinWelcomeChannel,
+        checkin_welcome_member_template: merged.checkinWelcomeMemberTemplate,
+        checkin_welcome_visitor_template: merged.checkinWelcomeVisitorTemplate,
         auto_send_leader_care_reminders: merged.autoSendLeaderCareReminders,
+        leader_care_reminder_template: merged.leaderCareReminderTemplate,
+        custom_message_templates: merged.customMessageTemplates || [],
         require_explicit_consent: merged.requireExplicitConsent,
         audit_log_retention_days: merged.auditLogRetentionDays,
         session_timeout_minutes: merged.sessionTimeoutMinutes,
@@ -6637,7 +6944,7 @@ var PlatformStore = class {
   normalizeArkeselPurchasesList(raw, fallbackOrgId) {
     if (!Array.isArray(raw)) return [];
     const normalized = raw.filter((item) => Boolean(item && typeof item === "object")).map((item) => ({
-      id: String(item.id || `ark-pur-${(0, import_crypto4.randomUUID)().slice(0, 8)}`),
+      id: String(item.id || `ark-pur-${(0, import_crypto5.randomUUID)().slice(0, 8)}`),
       organizationId: String(item.organizationId || fallbackOrgId),
       purchasedAt: String(item.purchasedAt || item.createdAt || (/* @__PURE__ */ new Date()).toISOString()),
       packageName: String(item.packageName || "SMS Credit Bundle"),
@@ -6676,7 +6983,7 @@ var PlatformStore = class {
     const purchasedAtRaw = (input.purchasedAt || "").trim();
     const purchasedAt = purchasedAtRaw ? Number.isNaN(Date.parse(purchasedAtRaw)) ? nowIso : new Date(purchasedAtRaw).toISOString() : nowIso;
     const purchase = {
-      id: `ark-pur-${(0, import_crypto4.randomUUID)().slice(0, 8)}`,
+      id: `ark-pur-${(0, import_crypto5.randomUUID)().slice(0, 8)}`,
       organizationId: orgId,
       purchasedAt,
       packageName: input.packageName.trim(),
@@ -6877,7 +7184,7 @@ var PlatformStore = class {
         recipientCount: 1,
         creditsUsed: credits,
         status: isSent ? "sent" : "failed",
-        subject: d.dispatchType === "leader_reminder" ? "Leader Care Reminder" : d.dispatchType === "absent_member_alert" ? "Absentee Care Alert" : "Pastoral SMS",
+        subject: d.dispatchType === "leader_reminder" ? "Leader Care Reminder" : d.dispatchType === "checkin_welcome" ? "Service Check-In Welcome" : d.dispatchType === "absent_member_alert" ? "Absentee Care Alert" : "Pastoral SMS",
         messagePreview: String(d.messageBody || "").slice(0, 140),
         sentAt: d.createdAt,
         provider: d.provider || "Arkesel SMS",
@@ -6949,6 +7256,175 @@ var PlatformStore = class {
       purchases
     };
   }
+  async getResendOverview(organizationId) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    const [gatewaySummary, resolvedResend, settingsRes, auditLogs, pastoralDispatches] = await Promise.all([
+      this.getTenantGatewayConfigSummary(orgId),
+      this.getResolvedResendApiKey(orgId),
+      this.getSystemSettings(orgId).catch(() => null),
+      this.listAuditLogs({ organizationId: orgId, limit: 250 }).catch(() => []),
+      this.listPastoralCareDispatches(orgId, 250).catch(() => [])
+    ]);
+    const defaultFromEmail = (process.env.RESEND_FROM_EMAIL || "onboarding@resend.dev").trim() || "onboarding@resend.dev";
+    const fromEmail = (settingsRes?.settings?.emailFromAddress || "").trim() || defaultFromEmail;
+    const fromName = (settingsRes?.settings?.emailSenderName || settingsRes?.settings?.churchName || "").trim() || (process.env.RESEND_FROM_NAME || "Ekklesphere Church").trim() || "Ekklesphere Church";
+    const [connRes, apiEmailsRes] = resolvedResend.apiKey ? await Promise.all([
+      testResendConnection({ apiKey: resolvedResend.apiKey }),
+      resolvedResend.source === "tenant" ? fetchResendRecentEmails({ apiKey: resolvedResend.apiKey, limit: 30 }) : Promise.resolve({
+        ok: false,
+        emails: [],
+        error: null
+      })
+    ]) : [
+      {
+        ok: false,
+        configured: false,
+        permissionScope: "unknown",
+        domainsCount: 0,
+        verifiedDomains: [],
+        domains: [],
+        message: "",
+        error: void 0
+      },
+      { ok: false, emails: [], error: null }
+    ];
+    const webhookStatusByEmailId = /* @__PURE__ */ new Map();
+    let deliveredWebhookCount = 0;
+    let bouncedWebhookCount = 0;
+    for (const row of auditLogs) {
+      if (row.action !== "resend.webhook_event") continue;
+      const meta = row.metadata || {};
+      const eventStatus = String(meta.deliveryStatus || "").toLowerCase();
+      const emailId = String(meta.emailId || "").trim();
+      if (eventStatus === "delivered") deliveredWebhookCount += 1;
+      if (eventStatus === "bounced" || eventStatus === "complained") bouncedWebhookCount += 1;
+      if (emailId && (eventStatus === "delivered" || eventStatus === "bounced" || eventStatus === "complained" || eventStatus === "delivery_delayed" || eventStatus === "sent")) {
+        if (!webhookStatusByEmailId.has(emailId)) {
+          webhookStatusByEmailId.set(emailId, eventStatus);
+        }
+      }
+    }
+    const orgEmails = [];
+    let broadcastCount = 0;
+    let testEmailCount = 0;
+    let pastoralEmailCount = 0;
+    let totalRecipientsReached = 0;
+    for (const row of auditLogs) {
+      const meta = row.metadata || {};
+      if (row.action === "communication.broadcast_email") {
+        const sentCount = Math.max(0, Number(meta.sentCount || 0));
+        const failedCount = Math.max(0, Number(meta.failedCount || 0));
+        const emailIds = Array.isArray(meta.emailIds) ? meta.emailIds.map(String) : [];
+        const firstId = emailIds[0];
+        const statusOverride = firstId ? webhookStatusByEmailId.get(firstId) : void 0;
+        broadcastCount += 1;
+        totalRecipientsReached += sentCount;
+        orgEmails.push({
+          id: `audit-${row.id}`,
+          source: "broadcast",
+          from: String(meta.from || fromEmail),
+          recipientLabel: meta.audience ? `Audience: ${String(meta.audience)} (${sentCount})` : `${sentCount} recipient(s)`,
+          recipientCount: sentCount,
+          subject: String(meta.subject || "Congregational Email Broadcast"),
+          status: statusOverride || (sentCount === 0 && failedCount > 0 ? "failed" : "sent"),
+          sentAt: row.createdAt,
+          provider: String(meta.provider || "Resend Email"),
+          providerMessageId: firstId
+        });
+      } else if (row.action === "email.test_sent_live") {
+        const emailIds = Array.isArray(meta.emailIds) ? meta.emailIds.map(String) : [];
+        const firstId = emailIds[0];
+        const statusOverride = firstId ? webhookStatusByEmailId.get(firstId) : void 0;
+        testEmailCount += 1;
+        totalRecipientsReached += 1;
+        orgEmails.push({
+          id: `audit-${row.id}`,
+          source: "test",
+          from: String(meta.from || fromEmail),
+          recipientLabel: String(meta.recipient || "Test recipient"),
+          recipientCount: 1,
+          subject: String(meta.subject || "Resend Email Gateway Verification"),
+          status: statusOverride || "sent",
+          sentAt: row.createdAt,
+          provider: String(meta.provider || "Resend Email"),
+          providerMessageId: firstId
+        });
+      }
+    }
+    for (const d of pastoralDispatches) {
+      if (d.channel !== "email") continue;
+      const isSent = d.status === "sent";
+      if (isSent) {
+        pastoralEmailCount += 1;
+        totalRecipientsReached += 1;
+      }
+      orgEmails.push({
+        id: `disp-${d.id}`,
+        source: "pastoral",
+        from: fromEmail,
+        recipientLabel: d.recipientName ? `${d.recipientName}${d.recipientEmail ? ` \xB7 ${d.recipientEmail}` : ""}` : d.recipientEmail || "Member",
+        recipientCount: 1,
+        subject: d.dispatchType === "leader_reminder" ? "Leader Care Reminder" : d.dispatchType === "checkin_welcome" ? "Service Check-In Welcome" : d.dispatchType === "absent_member_alert" ? "Absentee Care Alert" : "Pastoral Care Email",
+        status: isSent ? "sent" : "failed",
+        sentAt: d.createdAt,
+        provider: d.provider || "Resend Email",
+        errorMessage: d.errorMessage
+      });
+    }
+    const includeProviderLogs = resolvedResend.source === "tenant" && apiEmailsRes.ok;
+    const resendApiLogs = includeProviderLogs ? apiEmailsRes.emails : [];
+    const mergedEmails = [...orgEmails];
+    if (includeProviderLogs) {
+      for (const apiLog of resendApiLogs) {
+        const apiTime = new Date(apiLog.sentAt).getTime();
+        const isDuplicate = orgEmails.some((localLog) => {
+          if (apiLog.providerMessageId && localLog.providerMessageId && apiLog.providerMessageId === localLog.providerMessageId) {
+            return true;
+          }
+          const localTime = new Date(localLog.sentAt).getTime();
+          const closeInTime = Number.isFinite(apiTime) && Number.isFinite(localTime) && Math.abs(apiTime - localTime) <= 12e4;
+          return closeInTime && apiLog.subject && localLog.subject && apiLog.subject.toLowerCase() === localLog.subject.toLowerCase();
+        });
+        if (!isDuplicate) {
+          mergedEmails.push(apiLog);
+        }
+      }
+    }
+    mergedEmails.sort((a, b) => new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime());
+    const orgSentDispatches = broadcastCount + testEmailCount + pastoralEmailCount;
+    const totalEmailsSent = resolvedResend.source === "tenant" ? Math.max(orgSentDispatches, resendApiLogs.length) : orgSentDispatches;
+    const deliveredApiCount = mergedEmails.filter((e) => e.status === "delivered").length;
+    const bouncedApiCount = mergedEmails.filter(
+      (e) => e.status === "bounced" || e.status === "complained" || e.status === "failed"
+    ).length;
+    return {
+      configured: gatewaySummary.resendConfigured,
+      source: gatewaySummary.resendSource,
+      keyMasked: gatewaySummary.resendKeyMasked,
+      permissionScope: connRes.permissionScope || "unknown",
+      fromEmail,
+      fromName,
+      defaultFromEmail,
+      webhookConfigured: Boolean((process.env.RESEND_WEBHOOK_SECRET || "").trim()),
+      domainsCount: connRes.domainsCount || 0,
+      verifiedDomains: connRes.verifiedDomains || [],
+      domains: connRes.domains || [],
+      domainsError: resolvedResend.apiKey && !connRes.ok ? connRes.message || "Unable to inspect domains" : null,
+      usage: {
+        totalEmailsSent,
+        totalRecipientsReached,
+        broadcastCount,
+        pastoralEmailCount,
+        testEmailCount,
+        deliveredCount: Math.max(deliveredWebhookCount, deliveredApiCount),
+        bouncedCount: Math.max(bouncedWebhookCount, bouncedApiCount),
+        resendApiLogsCount: resendApiLogs.length,
+        lastSentAt: mergedEmails[0]?.sentAt || null
+      },
+      recentEmails: mergedEmails.slice(0, 50)
+    };
+  }
   mapSupabaseChurchGroupRow(row) {
     return {
       id: String(row.id),
@@ -6997,7 +7473,7 @@ var PlatformStore = class {
     const groupName = meta.groupName;
     if (!groupId || !groupName) return null;
     return {
-      id: String(row.id || (0, import_crypto4.randomUUID)()),
+      id: String(row.id || (0, import_crypto5.randomUUID)()),
       organizationId: row.organization_id ? String(row.organization_id) : void 0,
       groupId: String(groupId),
       groupName: String(groupName),
@@ -7128,7 +7604,7 @@ var PlatformStore = class {
     const baseMs = Date.now();
     const sb = this.activeSupabase;
     const normalizedEntries = entries.map((e, index) => ({
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       organizationId: orgId,
       groupId: String(e.groupId),
       groupName: String(e.groupName),
@@ -7338,7 +7814,7 @@ var PlatformStore = class {
       }
     } else {
       created = {
-        id: (0, import_crypto4.randomUUID)(),
+        id: (0, import_crypto5.randomUUID)(),
         name: payload.name.trim(),
         category: normalizedCategory,
         leaderName: payload.leaderName.trim(),
@@ -7825,6 +8301,10 @@ var PlatformStore = class {
         }
       }
       const mappedDbMethod = fullRecord.method === "posted_qr" ? "qr_scan" : fullRecord.method === "email_link" ? "web_link" : fullRecord.method;
+      const existingCheckins = await this.getLiveCheckins(orgId, resolvedEventId).catch(() => []);
+      const wasAlreadyCheckedIn2 = existingCheckins.some(
+        (r) => String(r.personId) === String(fullRecord.personId)
+      );
       const attendancePayload = {
         organization_id: orgId,
         event_id: resolvedEventId,
@@ -7842,6 +8322,20 @@ var PlatformStore = class {
       }
       await this.resetMemberAbsenceStreakOnCheckin(orgId, fullRecord.personId).catch(() => {
       });
+      if (!wasAlreadyCheckedIn2) {
+        await this.dispatchCheckinWelcomeMessage(orgId, {
+          personId: fullRecord.personId,
+          personName: fullRecord.personName,
+          serviceEventId: resolvedEventId,
+          serviceName: String(matchedEvent.name || "Worship Service"),
+          checkedInAt: fullRecord.checkedInAt
+        }).catch((welcomeErr) => {
+          console.warn(
+            "[Ekklesphere Pastoral Care] Check-in welcome dispatch warning:",
+            welcomeErr?.message || welcomeErr
+          );
+        });
+      }
       return { record: fullRecord, liveCheckins: await this.getLiveCheckins(orgId) };
     }
     const orgEvents = this.eventsByOrg.get(orgId) || [];
@@ -7887,6 +8381,7 @@ var PlatformStore = class {
     const idx = list.findIndex(
       (r) => r.personId === fullRecord.personId && r.serviceInstanceId === fullRecord.serviceInstanceId
     );
+    const wasAlreadyCheckedIn = idx >= 0;
     if (idx >= 0) {
       list[idx] = fullRecord;
     } else {
@@ -7899,6 +8394,20 @@ var PlatformStore = class {
     }
     await this.resetMemberAbsenceStreakOnCheckin(orgId, fullRecord.personId).catch(() => {
     });
+    if (!wasAlreadyCheckedIn) {
+      await this.dispatchCheckinWelcomeMessage(orgId, {
+        personId: fullRecord.personId,
+        personName: fullRecord.personName,
+        serviceEventId: fullRecord.serviceInstanceId,
+        serviceName: String(matchedMemEvent.name || "Worship Service"),
+        checkedInAt: fullRecord.checkedInAt
+      }).catch((welcomeErr) => {
+        console.warn(
+          "[Ekklesphere Pastoral Care] Check-in welcome dispatch warning:",
+          welcomeErr?.message || welcomeErr
+        );
+      });
+    }
     return { record: fullRecord, liveCheckins: await this.getLiveCheckins(orgId) };
   }
   async deleteLiveCheckin(organizationId, personId, serviceId) {
@@ -8353,7 +8862,7 @@ var PlatformStore = class {
     } else {
       const newMember = {
         ...normalizedCreatePayload,
-        id: payload.id || (0, import_crypto4.randomUUID)(),
+        id: payload.id || (0, import_crypto5.randomUUID)(),
         tenantId: orgId,
         firstName,
         lastName,
@@ -9091,7 +9600,7 @@ var PlatformStore = class {
       }
     }
     const created = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       organization_id: orgId,
       name: eventData.name,
       date: eventData.date,
@@ -9513,7 +10022,7 @@ var PlatformStore = class {
   // ===========================================================================
   async appendAuditLog(entry) {
     const record = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       actorId: entry.actorId || null,
       actorEmail: entry.actorEmail,
       actorRole: entry.actorRole,
@@ -9769,7 +10278,7 @@ var PlatformStore = class {
   }
   async createOrganisation(params) {
     this.assertDatabaseAvailable();
-    const id = (params.id && UUID_REGEX2.test(params.id) ? params.id : (0, import_crypto4.randomUUID)()).toLowerCase();
+    const id = (params.id && UUID_REGEX2.test(params.id) ? params.id : (0, import_crypto5.randomUUID)()).toLowerCase();
     let baseSlug = (params.slug || params.name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "") || `org-${id.slice(0, 6)}`;
     const planTier = params.initialPlan || "grace_starter";
     const plan = await this.getPlan(planTier) || DEFAULT_PLANS.grace_starter;
@@ -10302,7 +10811,7 @@ var PlatformStore = class {
       }
     }
     const newLic = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       key,
       tier: params.tier,
       tenantId: orgId,
@@ -10561,7 +11070,7 @@ var PlatformStore = class {
       };
     }
     const payment = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       licenseId: params.licenseId,
       organizationId: orgId,
       organizationName: lic.tenantName,
@@ -10742,7 +11251,7 @@ var PlatformStore = class {
     const existing = this.alerts.get(params.dedupeKey);
     if (existing && existing.status === "resolved") return;
     this.alerts.set(params.dedupeKey, {
-      id: existing?.id || (0, import_crypto4.randomUUID)(),
+      id: existing?.id || (0, import_crypto5.randomUUID)(),
       organizationId: params.organizationId,
       organizationName: params.organizationName,
       alertType: params.alertType,
@@ -10907,7 +11416,7 @@ var PlatformStore = class {
       };
     }
     const item = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       title: params.title,
       body: params.body,
       severity: params.severity,
@@ -11059,7 +11568,7 @@ var PlatformStore = class {
       };
     }
     const reqItem = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       organizationId: orgId,
       organizationName: org.name,
       requestType: params.requestType,
@@ -11137,7 +11646,7 @@ var PlatformStore = class {
       };
     }
     const grant = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       organizationId: orgId,
       organizationName: org.name,
       creatorUserId: params.creatorUserId,
@@ -11294,7 +11803,7 @@ var PlatformStore = class {
   async createLandingLead(input) {
     this.assertDatabaseAvailable();
     const now = (/* @__PURE__ */ new Date()).toISOString();
-    const id = (0, import_crypto4.randomUUID)();
+    const id = (0, import_crypto5.randomUUID)();
     const cleanEmail = input.email.trim().toLowerCase();
     const cleanChurch = input.churchName.trim() || "Prospective Church";
     const record = {
@@ -11807,7 +12316,7 @@ var PlatformStore = class {
       }
       const memberUuid = input.personId && UUID_REGEX2.test(input.personId) ? input.personId : null;
       const insertRow = {
-        id: (0, import_crypto4.randomUUID)(),
+        id: (0, import_crypto5.randomUUID)(),
         organization_id: orgId,
         member_id: memberUuid,
         person_name: input.personName || "Member",
@@ -11841,7 +12350,7 @@ var PlatformStore = class {
       return this.mapSupabaseDonationRow(data);
     }
     const created = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       personId: input.personId,
       personName: input.personName || "Member",
       fundId: cleanFundKey,
@@ -11998,7 +12507,7 @@ var PlatformStore = class {
       const assigneeMemberUuid = input.assignedToMemberId && UUID_REGEX2.test(input.assignedToMemberId) ? input.assignedToMemberId : null;
       const serviceEventUuid = input.serviceEventId && UUID_REGEX2.test(input.serviceEventId) ? input.serviceEventId : null;
       let insertRow = {
-        id: (0, import_crypto4.randomUUID)(),
+        id: (0, import_crypto5.randomUUID)(),
         organization_id: orgId,
         member_id: memberUuid,
         person_name: resolvedPersonName,
@@ -12055,7 +12564,7 @@ var PlatformStore = class {
       )[0];
     }
     const created = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       personId: input.personId,
       personName: resolvedPersonName,
       personPhone: resolvedPersonPhone,
@@ -12346,11 +12855,22 @@ var PlatformStore = class {
     const base = (template || DEFAULT_ABSENT_MEMBER_MESSAGE_TEMPLATE).trim();
     return base.replace(/\{\{\s*firstName\s*\}\}/gi, vars.firstName || "Friend").replace(/\{\{\s*fullName\s*\}\}/gi, vars.fullName || "Beloved Member").replace(/\{\{\s*serviceName\s*\}\}/gi, vars.serviceName || "today\u2019s service").replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName || "your church family").replace(/\{\{\s*missedCount\s*\}\}/gi, String(vars.missedCount || 1)).replace(/\{\{\s*contactPhone\s*\}\}/gi, vars.contactPhone || "our church office");
   }
+  renderCheckinWelcomeMessage(template, vars, isVisitor) {
+    const fallbackTemplate = isVisitor ? DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE : DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE;
+    const base = (template || fallbackTemplate).trim();
+    return base.replace(/\{\{\s*firstName\s*\}\}/gi, vars.firstName || (isVisitor ? "Guest" : "Friend")).replace(/\{\{\s*fullName\s*\}\}/gi, vars.fullName || (isVisitor ? "Honored Guest" : "Beloved Member")).replace(/\{\{\s*serviceName\s*\}\}/gi, vars.serviceName || "today\u2019s service").replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName || "your church family").replace(/\{\{\s*contactPhone\s*\}\}/gi, vars.contactPhone || "our church office").replace(/\{\{\s*checkedInAt\s*\}\}/gi, vars.checkedInAt || "today");
+  }
+  renderLeaderCareReminderMessage(template, vars) {
+    const base = (template || DEFAULT_LEADER_CARE_REMINDER_TEMPLATE).trim();
+    const plural = vars.memberCount === 1 ? "" : "s";
+    const serviceContext = vars.serviceName ? ` after ${vars.serviceName}` : "";
+    return base.replace(/\{\{\s*churchName\s*\}\}/gi, vars.churchName || "Ekklesphere Church").replace(/\{\{\s*leaderName\s*\}\}/gi, vars.leaderName || "Pastoral Care Leader").replace(/\{\{\s*memberCount\s*\}\}/gi, String(vars.memberCount || 1)).replace(/\{\{\s*memberPlural\s*\}\}/gi, plural).replace(/\{\{\s*serviceContext\s*\}\}/gi, serviceContext).replace(/\{\{\s*serviceName\s*\}\}/gi, vars.serviceName || "recent service").replace(/\{\{\s*memberList\s*\}\}/gi, vars.memberList || "assigned member").replace(/\{\{\s*dueOn\s*\}\}/gi, vars.dueOn || "Soon");
+  }
   isMissingPastoralAutomationTableError(error) {
     if (!error) return false;
     const code = String(error.code || "").toUpperCase();
     const msg = String(error.message || "");
-    return code === "PGRST205" || code === "42P01" || /pastoral_care_dispatches|service_absence_runs|schema cache|does not exist|could not find the table/i.test(
+    return code === "PGRST205" || code === "42P01" || code === "23514" || /pastoral_care_dispatches|service_absence_runs|schema cache|does not exist|could not find the table|violates check constraint/i.test(
       msg
     );
   }
@@ -12358,7 +12878,7 @@ var PlatformStore = class {
     return {
       id: String(row.id),
       organizationId: String(row.organization_id || "").toLowerCase(),
-      dispatchType: row.dispatch_type === "leader_reminder" ? "leader_reminder" : "absent_member_alert",
+      dispatchType: row.dispatch_type === "leader_reminder" ? "leader_reminder" : row.dispatch_type === "checkin_welcome" ? "checkin_welcome" : "absent_member_alert",
       serviceEventId: row.service_event_id ? String(row.service_event_id) : void 0,
       serviceName: row.service_name ? String(row.service_name) : void 0,
       followupTaskId: row.followup_task_id ? String(row.followup_task_id) : void 0,
@@ -12381,7 +12901,7 @@ var PlatformStore = class {
     const orgId = (organizationId || "").trim().toLowerCase();
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const record = {
-      id: (0, import_crypto4.randomUUID)(),
+      id: (0, import_crypto5.randomUUID)(),
       organizationId: orgId,
       dispatchType: input.dispatchType,
       serviceEventId: input.serviceEventId,
@@ -12448,18 +12968,244 @@ var PlatformStore = class {
     if (!orgId) return [];
     const sb = this.activeSupabase;
     if (sb && UUID_REGEX2.test(orgId)) {
-      const { data, error } = await sb.from("pastoral_care_dispatches").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(limit);
+      const [{ data, error }, { data: orgRow }] = await Promise.all([
+        sb.from("pastoral_care_dispatches").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(limit),
+        sb.from("organizations").select("settings").eq("id", orgId).maybeSingle()
+      ]);
+      const rawSettings = orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
+      const fallbackList = Array.isArray(rawSettings._pastoral_dispatches) ? rawSettings._pastoral_dispatches : [];
       if (!error && Array.isArray(data)) {
-        return data.map((r) => this.mapSupabaseDispatchRow(r));
+        const mapped = data.map((r) => this.mapSupabaseDispatchRow(r));
+        if (fallbackList.length === 0) return mapped;
+        const seen = new Set(mapped.map((d) => d.id));
+        const merged = [...mapped, ...fallbackList.filter((d) => !seen.has(d.id))];
+        merged.sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+        return merged.slice(0, limit);
       }
       if (error && this.isMissingPastoralAutomationTableError(error)) {
-        const { data: orgRow } = await sb.from("organizations").select("settings").eq("id", orgId).maybeSingle();
-        const raw = orgRow?.settings && typeof orgRow.settings === "object" ? orgRow.settings : {};
-        const list = Array.isArray(raw._pastoral_dispatches) ? raw._pastoral_dispatches : [];
-        return list.slice(0, limit);
+        return fallbackList.slice(0, limit);
       }
     }
     return (this.dispatchesByOrg.get(orgId) || []).slice(0, limit);
+  }
+  async dispatchCheckinWelcomeMessage(organizationId, input) {
+    const orgId = (organizationId || "").trim().toLowerCase();
+    if (!orgId || !input.personId || !input.serviceEventId) {
+      return { sentCount: 0, dispatches: [] };
+    }
+    const [settingsRes, orgMembers, existingDispatches, arkeselResolved, resendResolved] = await Promise.all([
+      this.getSystemSettings(orgId),
+      this.getMembers(orgId),
+      this.listPastoralCareDispatches(orgId, 200),
+      this.getResolvedArkeselApiKey(orgId),
+      this.getResolvedResendApiKey(orgId)
+    ]);
+    const settings = settingsRes.settings;
+    if (settings.autoMessageAttendedMembers === false) {
+      return { sentCount: 0, dispatches: [] };
+    }
+    const member = orgMembers.find(
+      (m) => String(m.id) === String(input.personId)
+    );
+    if (!member) {
+      return { sentCount: 0, dispatches: [] };
+    }
+    const alreadyDispatched = existingDispatches.some(
+      (d) => d.dispatchType === "checkin_welcome" && String(d.serviceEventId || "") === String(input.serviceEventId) && String(d.memberId || "") === String(member.id) && (d.status === "sent" || d.status === "queued")
+    );
+    if (alreadyDispatched) {
+      return { sentCount: 0, dispatches: [] };
+    }
+    const isVisitor = member.status === "visitor";
+    const recipientRole = isVisitor ? "Visitor" : "Member";
+    const fullName = getMemberFullName(member) || (input.personName || "").trim() || (isVisitor ? "Honored Guest" : "Beloved Member");
+    const firstName = (member.firstName || "").trim() || fullName.split(/\s+/)[0] || (isVisitor ? "Guest" : "Friend");
+    const churchDisplay = settings.churchName || "Your Church Family";
+    const churchContactPhone = settings.contactPhone || "our pastoral desk";
+    const checkedInAt = input.checkedInAt || (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const template = isVisitor ? settings.checkinWelcomeVisitorTemplate || DEFAULT_CHECKIN_WELCOME_VISITOR_TEMPLATE : settings.checkinWelcomeMemberTemplate || DEFAULT_CHECKIN_WELCOME_MEMBER_TEMPLATE;
+    const messageBody = this.renderCheckinWelcomeMessage(
+      template,
+      {
+        firstName,
+        fullName,
+        serviceName: input.serviceName || "Worship Service",
+        churchName: churchDisplay,
+        contactPhone: churchContactPhone,
+        checkedInAt
+      },
+      isVisitor
+    );
+    const explicitConsent = await this.getExplicitMemberConsentRecord(
+      orgId,
+      String(member.id),
+      member.email
+    );
+    const channelPref = settings.checkinWelcomeChannel || "sms_and_email";
+    const wantsSms = channelPref === "sms" || channelPref === "sms_and_email";
+    const wantsEmail = channelPref === "email" || channelPref === "sms_and_email";
+    const phone = member.phoneE164 || member.phoneNumber || "";
+    const normalizedMsisdn = normalizeArkeselPhone(phone);
+    const email = (member.email || "").trim().toLowerCase();
+    const arkeselConfigured = Boolean(arkeselResolved.apiKey);
+    const resendConfigured = Boolean(resendResolved.apiKey);
+    const dispatches = [];
+    let sentCount = 0;
+    if (wantsSms) {
+      if (explicitConsent && explicitConsent.sms === false) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: "checkin_welcome",
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientPhone: phone || void 0,
+            channel: "sms",
+            status: "skipped_opt_out",
+            messageBody,
+            provider: "Arkesel SMS",
+            errorMessage: `${recipientRole} opted out of SMS notifications.`
+          })
+        );
+      } else if (!normalizedMsisdn) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: "checkin_welcome",
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            channel: "sms",
+            status: "skipped_no_contact",
+            messageBody,
+            provider: "Arkesel SMS",
+            errorMessage: `No valid mobile phone number on ${recipientRole.toLowerCase()} profile.`
+          })
+        );
+      } else if (!arkeselConfigured) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: "checkin_welcome",
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientPhone: phone,
+            channel: "sms",
+            status: "skipped_unconfigured",
+            messageBody,
+            provider: "Arkesel SMS",
+            errorMessage: "Tenant Arkesel API key not configured yet."
+          })
+        );
+      } else {
+        const smsRes = await sendArkeselSms({
+          apiKey: arkeselResolved.apiKey,
+          senderId: settings.smsSenderId,
+          recipients: [normalizedMsisdn],
+          message: messageBody
+        });
+        if (smsRes.ok) sentCount += 1;
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: "checkin_welcome",
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientPhone: phone,
+            channel: "sms",
+            status: smsRes.ok ? "sent" : "failed",
+            messageBody,
+            provider: "Arkesel SMS",
+            errorMessage: smsRes.ok ? void 0 : smsRes.message
+          })
+        );
+      }
+    }
+    if (wantsEmail && email) {
+      if (explicitConsent && explicitConsent.email === false) {
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: "checkin_welcome",
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientEmail: email,
+            channel: "email",
+            status: "skipped_opt_out",
+            messageBody,
+            provider: "Resend Email",
+            errorMessage: `${recipientRole} opted out of Email notifications.`
+          })
+        );
+      } else if (!resendConfigured) {
+        if (!wantsSms) {
+          dispatches.push(
+            await this.recordPastoralCareDispatch(orgId, {
+              dispatchType: "checkin_welcome",
+              serviceEventId: input.serviceEventId,
+              serviceName: input.serviceName,
+              memberId: String(member.id),
+              memberName: fullName,
+              recipientName: fullName,
+              recipientRole,
+              recipientEmail: email,
+              channel: "email",
+              status: "skipped_unconfigured",
+              messageBody,
+              provider: "Resend Email",
+              errorMessage: "Email gateway API key not configured."
+            })
+          );
+        }
+      } else {
+        const emailSubject = isVisitor ? `Welcome to ${input.serviceName || "Worship Service"} \xB7 ${churchDisplay}` : `Thank you for worshipping with us at ${input.serviceName || "Worship Service"} \xB7 ${churchDisplay}`;
+        const emailRes = await sendResendEmail({
+          apiKey: resendResolved.apiKey,
+          fromEmail: settings.emailFromAddress || void 0,
+          fromName: settings.emailSenderName || settings.churchName || void 0,
+          organizationName: settings.churchName || void 0,
+          to: [email],
+          subject: emailSubject,
+          text: messageBody,
+          replyTo: settings.contactEmail || void 0
+        });
+        if (emailRes.ok) sentCount += 1;
+        dispatches.push(
+          await this.recordPastoralCareDispatch(orgId, {
+            dispatchType: "checkin_welcome",
+            serviceEventId: input.serviceEventId,
+            serviceName: input.serviceName,
+            memberId: String(member.id),
+            memberName: fullName,
+            recipientName: fullName,
+            recipientRole,
+            recipientEmail: email,
+            channel: "email",
+            status: emailRes.ok ? "sent" : "failed",
+            messageBody,
+            provider: "Resend Email",
+            errorMessage: emailRes.ok ? void 0 : emailRes.message
+          })
+        );
+      }
+    }
+    return { sentCount, dispatches };
   }
   async getProcessedAbsenceEventIds(orgId) {
     const sb = this.activeSupabase;
@@ -12926,8 +13672,18 @@ var PlatformStore = class {
       const memberSummaries = groupTasks.slice(0, 5).map((t) => `${t.personName}${t.personPhone ? ` (${t.personPhone})` : ""}`).join(", ");
       const extraCount = groupTasks.length > 5 ? ` +${groupTasks.length - 5} more` : "";
       const churchLabel = settings.churchName || "Ekklesphere Church";
-      const serviceCtx = opts?.serviceName || primaryTask.serviceName ? ` after ${opts?.serviceName || primaryTask.serviceName}` : "";
-      const reminderMessage = `Pastoral Care Reminder (${churchLabel}): Dear ${leaderName}, please follow up with ${groupTasks.length} member${groupTasks.length === 1 ? "" : "s"} needing care${serviceCtx}: ${memberSummaries}${extraCount}. Due: ${primaryTask.dueOn}.`;
+      const serviceLabel = opts?.serviceName || primaryTask.serviceName || void 0;
+      const reminderMessage = this.renderLeaderCareReminderMessage(
+        settings.leaderCareReminderTemplate || DEFAULT_LEADER_CARE_REMINDER_TEMPLATE,
+        {
+          churchName: churchLabel,
+          leaderName,
+          memberCount: groupTasks.length,
+          serviceName: serviceLabel,
+          memberList: `${memberSummaries}${extraCount}`,
+          dueOn: primaryTask.dueOn
+        }
+      );
       attemptedCount++;
       let deliveredExternally = false;
       const normalizedPhone = normalizeArkeselPhone(leaderPhone);
@@ -13081,6 +13837,9 @@ var PlatformStore = class {
     const absentMemberMessagesSent = dispatches.filter(
       (d) => d.dispatchType === "absent_member_alert" && d.status === "sent"
     ).length;
+    const checkinWelcomeMessagesSent = dispatches.filter(
+      (d) => d.dispatchType === "checkin_welcome" && d.status === "sent"
+    ).length;
     const leaderRemindersSent = dispatches.filter(
       (d) => d.dispatchType === "leader_reminder" && d.status === "sent"
     ).length;
@@ -13131,6 +13890,7 @@ var PlatformStore = class {
         resolvedTasksCount,
         resolutionRatePct,
         absentMemberMessagesSent,
+        checkinWelcomeMessagesSent,
         leaderRemindersSent,
         totalDispatches: dispatches.length
       },
@@ -13420,7 +14180,7 @@ var PlatformStore = class {
       err.status = 400;
       throw err;
     }
-    const generatedTempPassword = suppliedPassword ? void 0 : `Ek!${(0, import_crypto4.randomBytes)(6).toString("base64url")}9`;
+    const generatedTempPassword = suppliedPassword ? void 0 : `Ek!${(0, import_crypto5.randomBytes)(6).toString("base64url")}9`;
     const effectivePassword = suppliedPassword || generatedTempPassword;
     let existingSameOrg;
     const sb = this.activeSupabase;
@@ -13503,7 +14263,7 @@ var PlatformStore = class {
             email,
             phoneE164: phoneE164 || void 0,
             groupName: "Church Leadership",
-            autoCheckinOptedIn: false,
+            autoCheckinOptedIn: true,
             role: params.role === "super_admin" ? "admin" : params.role,
             status: "active",
             ...params.designation ? { officerName: params.designation, designation: params.designation } : {}
@@ -13519,7 +14279,7 @@ var PlatformStore = class {
       }).catch(() => {
       });
     }
-    const credId = existingSameOrg?.id || (UUID_REGEX2.test(targetMemberId) ? targetMemberId : (0, import_crypto4.randomUUID)());
+    const credId = existingSameOrg?.id || (UUID_REGEX2.test(targetMemberId) ? targetMemberId : (0, import_crypto5.randomUUID)());
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const record = await this.provisionCredentialRecord({
       id: credId,
@@ -13775,7 +14535,7 @@ var PlatformStore = class {
       err.status = 400;
       throw err;
     }
-    const generatedTempPassword = suppliedPassword ? void 0 : `Ek!${(0, import_crypto4.randomBytes)(6).toString("base64url")}9`;
+    const generatedTempPassword = suppliedPassword ? void 0 : `Ek!${(0, import_crypto5.randomBytes)(6).toString("base64url")}9`;
     const effectivePassword = suppliedPassword || generatedTempPassword;
     const mustChangePassword = suppliedPassword ? Boolean(params.requirePasswordChange) : params.requirePasswordChange !== false;
     const sb = this.activeSupabase;
@@ -13871,7 +14631,7 @@ var PlatformStore = class {
           email: email || void 0,
           phoneE164: phoneE164 || void 0,
           groupName: params.role === "member" ? "General Congregation" : "Church Leadership",
-          autoCheckinOptedIn: params.role === "member",
+          autoCheckinOptedIn: true,
           role: mappedMemberRole,
           status: params.role === "member" ? "member" : "active",
           ...cleanDesignation ? { officerName: cleanDesignation, designation: cleanDesignation } : {}
@@ -13881,7 +14641,7 @@ var PlatformStore = class {
       targetMember = createdMember;
       targetMemberId = String(createdMember.id);
     }
-    const credId = existingSameOrg?.id || (resolvedCredFromLookup?.id ? String(resolvedCredFromLookup.id) : void 0) || (targetMemberId && UUID_REGEX2.test(targetMemberId) ? targetMemberId : (0, import_crypto4.randomUUID)());
+    const credId = existingSameOrg?.id || (resolvedCredFromLookup?.id ? String(resolvedCredFromLookup.id) : void 0) || (targetMemberId && UUID_REGEX2.test(targetMemberId) ? targetMemberId : (0, import_crypto5.randomUUID)());
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const record = await this.provisionCredentialRecord({
       id: credId,
@@ -15599,8 +16359,440 @@ consoleRouter.patch("/profile/credentials", async (req, res) => {
   }
 });
 
+// src/types/ekklesphere.ts
+var MEMBERSHIP_TABLE_HEADERS = [
+  { header: "FIRST NAME", key: "firstName", label: "First Name" },
+  { header: "MIDDLE NAME", key: "middleName", label: "Middle Name" },
+  { header: "LASTNAME", key: "lastName", label: "Last Name" },
+  { header: "SPECIFIC LOCATION", key: "specificLocation", label: "Specific Location" },
+  { header: "REMARKS", key: "remarks", label: "Remarks" },
+  { header: "ID", key: "memberId", label: "Member ID" },
+  { header: "SQUADS", key: "squads", label: "Squads" },
+  { header: "DEPARTMENT", key: "department", label: "Department" },
+  { header: "MEMBERS/OFFICERS NAME", key: "officerName", label: "Members/Officers Name" },
+  { header: "GENDER", key: "gender", label: "Gender" },
+  { header: "DATE OF BIRTH", key: "dateOfBirth", label: "Date of Birth" },
+  { header: "PHONE NUMBER", key: "phoneE164", label: "Phone Number" },
+  { header: "PLACE OF RESIDENCE", key: "placeOfResidence", label: "Place of Residence" },
+  { header: "RESIDENTIAL/DIGITAL ADDRESS", key: "residentialDigitalAddress", label: "Residential/Digital Address" },
+  { header: "HOMETOWN", key: "hometown", label: "Hometown" },
+  { header: "OCCUPATION", key: "occupation", label: "Occupation" },
+  { header: "HOME CELL GROUP", key: "homeCellGroup", label: "Home Cell Group" },
+  { header: "MONTH OF BIRTH", key: "monthOfBirth", label: "Month of Birth" },
+  { header: "MARITAL STATUS", key: "maritalStatus", label: "Marital Status" },
+  { header: "NAME OF SPOUSE", key: "spouseName", label: "Name of Spouse" },
+  { header: "NUMBER OF CHILDREN", key: "numberOfChildren", label: "Number of Children" },
+  { header: "NAME OF PERSON TO CONTACT IN CASE OF EMERGENCY", key: "emergencyContactPerson", label: "Emergency Contact Person" },
+  { header: "EMERGENCY", key: "emergencyContactPhone", label: "Emergency Contact Phone" },
+  { header: "IMAGE", key: "imageUrl", label: "Image" },
+  { header: "date of baptism", key: "dateOfBaptism", label: "Date of Baptism" },
+  { header: "date of marriage", key: "dateOfMarriage", label: "Date of Marriage" },
+  { header: "date of salvation", key: "dateOfSalvation", label: "Date of Salvation" },
+  { header: "date of membership", key: "dateOfMembership", label: "Date of Membership" }
+];
+
+// src/shared/memberImportTemplate.ts
+var COLUMN_METADATA = {
+  "FIRST NAME": {
+    required: true,
+    essential: true,
+    category: "identity",
+    formatHint: "Minimum 2 characters",
+    example: "Kofi"
+  },
+  "MIDDLE NAME": {
+    required: false,
+    essential: false,
+    category: "identity",
+    formatHint: "Optional given middle name",
+    example: "Kwabena"
+  },
+  LASTNAME: {
+    required: true,
+    essential: true,
+    category: "identity",
+    formatHint: "Minimum 2 characters",
+    example: "Mensah"
+  },
+  "PHONE NUMBER": {
+    required: true,
+    essential: true,
+    category: "contact",
+    formatHint: "E.164 (+233241234567) or 10-digit local (0241234567)",
+    example: "+233241110101"
+  },
+  EMAIL: {
+    required: false,
+    essential: true,
+    category: "contact",
+    formatHint: "Valid email for portal login & Resend alerts",
+    example: "kofi.mensah@example.org"
+  },
+  STATUS: {
+    required: false,
+    essential: true,
+    category: "church",
+    formatHint: "Active Member, Visitor, Inactive, Backslider, Stopped Church, Transferred, Deceased",
+    example: "Active Member"
+  },
+  ID: {
+    required: false,
+    essential: false,
+    category: "identity",
+    formatHint: "Unique church card/member ID (auto-generated if blank)",
+    example: "MEM-2026-101"
+  },
+  GENDER: {
+    required: false,
+    essential: true,
+    category: "identity",
+    formatHint: "Male, Female, or Other (M / F / O accepted)",
+    example: "Male"
+  },
+  "DATE OF BIRTH": {
+    required: false,
+    essential: true,
+    category: "personal",
+    formatHint: "YYYY-MM-DD or DD/MM/YYYY (not in the future)",
+    example: "1992-05-14"
+  },
+  "MONTH OF BIRTH": {
+    required: false,
+    essential: false,
+    category: "personal",
+    formatHint: "Full month name (auto-synced from Date of Birth)",
+    example: "May"
+  },
+  DEPARTMENT: {
+    required: false,
+    essential: true,
+    category: "church",
+    formatHint: "Single or comma-separated ministries (e.g. Choir, Media)",
+    example: "Choir"
+  },
+  "HOME CELL GROUP": {
+    required: false,
+    essential: true,
+    category: "church",
+    formatHint: "Home cell or fellowship group name",
+    example: "Grace Cell"
+  },
+  "MEMBERS/OFFICERS NAME": {
+    required: false,
+    essential: true,
+    category: "church",
+    formatHint: "Member, Deacon, Deaconess, Elder, Pastor, Cell Leader, Usher Captain",
+    example: "Member"
+  },
+  SQUADS: {
+    required: false,
+    essential: false,
+    category: "church",
+    formatHint: "Service squad or outreach unit",
+    example: "Hospitality Squad"
+  },
+  "SPECIFIC LOCATION": {
+    required: false,
+    essential: false,
+    category: "location",
+    formatHint: "Nearest landmark or neighborhood junction",
+    example: "Near Spintex Shell"
+  },
+  "PLACE OF RESIDENCE": {
+    required: false,
+    essential: false,
+    category: "location",
+    formatHint: "City, suburb, or town of residence",
+    example: "East Legon, Accra"
+  },
+  "RESIDENTIAL/DIGITAL ADDRESS": {
+    required: false,
+    essential: false,
+    category: "location",
+    formatHint: "GhanaPost GPS or digital address code",
+    example: "GA-184-2291"
+  },
+  HOMETOWN: {
+    required: false,
+    essential: false,
+    category: "personal",
+    formatHint: "Family hometown or region",
+    example: "Kumasi"
+  },
+  OCCUPATION: {
+    required: false,
+    essential: false,
+    category: "personal",
+    formatHint: "Profession or trade",
+    example: "Civil Engineer"
+  },
+  "MARITAL STATUS": {
+    required: false,
+    essential: false,
+    category: "personal",
+    formatHint: "Single, Married, Widowed, or Divorced",
+    example: "Married"
+  },
+  "NAME OF SPOUSE": {
+    required: false,
+    essential: false,
+    category: "personal",
+    formatHint: "Full name of spouse (if married)",
+    example: "Akosua Mensah"
+  },
+  "NUMBER OF CHILDREN": {
+    required: false,
+    essential: false,
+    category: "personal",
+    formatHint: "Non-negative whole number (0, 1, 2...)",
+    example: "2"
+  },
+  "NAME OF PERSON TO CONTACT IN CASE OF EMERGENCY": {
+    required: false,
+    essential: false,
+    category: "emergency",
+    formatHint: "Full name of emergency contact",
+    example: "Akosua Mensah"
+  },
+  EMERGENCY: {
+    required: false,
+    essential: false,
+    category: "emergency",
+    formatHint: "Emergency contact phone (E.164 or 10-digit local)",
+    example: "+233242220102"
+  },
+  IMAGE: {
+    required: false,
+    essential: false,
+    category: "identity",
+    formatHint: "Optional HTTPS portrait photo URL",
+    example: ""
+  },
+  "date of baptism": {
+    required: false,
+    essential: false,
+    category: "spiritual",
+    formatHint: "YYYY-MM-DD or DD/MM/YYYY",
+    example: "2016-04-10"
+  },
+  "date of marriage": {
+    required: false,
+    essential: false,
+    category: "spiritual",
+    formatHint: "YYYY-MM-DD or DD/MM/YYYY",
+    example: "2019-11-02"
+  },
+  "date of salvation": {
+    required: false,
+    essential: false,
+    category: "spiritual",
+    formatHint: "YYYY-MM-DD or DD/MM/YYYY",
+    example: "2014-08-18"
+  },
+  "date of membership": {
+    required: false,
+    essential: false,
+    category: "spiritual",
+    formatHint: "YYYY-MM-DD or DD/MM/YYYY (defaults to today)",
+    example: "2020-01-12"
+  },
+  REMARKS: {
+    required: false,
+    essential: false,
+    category: "church",
+    formatHint: "Pastoral notes or onboarding context",
+    example: "Active choir tenor"
+  }
+};
+var MEMBER_IMPORT_TEMPLATE_COLUMNS = [
+  ...MEMBERSHIP_TABLE_HEADERS.map((h) => {
+    const meta = COLUMN_METADATA[h.header];
+    return {
+      header: h.header,
+      field: mapHeaderToMemberField(h.header) || h.key,
+      label: h.label,
+      required: meta?.required ?? false,
+      essential: meta?.essential ?? false,
+      category: meta?.category ?? "personal",
+      formatHint: meta?.formatHint ?? "Text value",
+      example: meta?.example ?? ""
+    };
+  }),
+  {
+    header: "EMAIL",
+    field: "email",
+    label: "Email Address",
+    ...COLUMN_METADATA.EMAIL
+  },
+  {
+    header: "STATUS",
+    field: "status",
+    label: "Membership Status",
+    ...COLUMN_METADATA.STATUS
+  }
+];
+function getTemplateColumns(variant = "full") {
+  if (variant === "essential") {
+    const essentialOrder = [
+      "FIRST NAME",
+      "LASTNAME",
+      "PHONE NUMBER",
+      "EMAIL",
+      "GENDER",
+      "DATE OF BIRTH",
+      "DEPARTMENT",
+      "HOME CELL GROUP",
+      "MEMBERS/OFFICERS NAME",
+      "STATUS"
+    ];
+    return essentialOrder.map((header) => MEMBER_IMPORT_TEMPLATE_COLUMNS.find((c) => c.header === header)).filter((c) => Boolean(c));
+  }
+  return [...MEMBER_IMPORT_TEMPLATE_COLUMNS];
+}
+function getTemplateHeaders(variant = "full") {
+  return getTemplateColumns(variant).map((c) => c.header);
+}
+function sanitizeSafeLabel(raw, fallback) {
+  if (!raw || typeof raw !== "string") return fallback;
+  const cleaned = raw.replace(/[\r\n]+/g, " ").replace(/^[=+\-@\t]+/, "").trim();
+  return cleaned || fallback;
+}
+function buildMemberImportSampleRows(options) {
+  const activeGroups = (options?.churchGroups || []).filter((g) => g.active !== false);
+  const derivedDepartments = options?.departmentNames && options.departmentNames.length > 0 ? options.departmentNames : activeGroups.filter((g) => g.category === "ministry").map((g) => g.name);
+  const derivedCells = options?.groupNames && options.groupNames.length > 0 ? options.groupNames : activeGroups.filter((g) => g.category === "cell_group").map((g) => g.name);
+  const primaryDept = sanitizeSafeLabel(derivedDepartments[0], "Choir");
+  const secondaryDept = sanitizeSafeLabel(derivedDepartments[1] || derivedDepartments[0], "Media");
+  const primaryCell = sanitizeSafeLabel(derivedCells[0], "Grace Cell");
+  const secondaryCell = sanitizeSafeLabel(derivedCells[1] || derivedCells[0], "Covenant Cell");
+  return [
+    {
+      "FIRST NAME": "Kofi",
+      "MIDDLE NAME": "Kwabena",
+      LASTNAME: "Mensah",
+      "SPECIFIC LOCATION": "Near Spintex Shell",
+      REMARKS: "Active choir tenor",
+      ID: "MEM-2026-101",
+      SQUADS: "Hospitality Squad",
+      DEPARTMENT: primaryDept,
+      "MEMBERS/OFFICERS NAME": "Member",
+      GENDER: "Male",
+      "DATE OF BIRTH": "1992-05-14",
+      "PHONE NUMBER": "+233241110101",
+      "PLACE OF RESIDENCE": "East Legon, Accra",
+      "RESIDENTIAL/DIGITAL ADDRESS": "GA-184-2291",
+      HOMETOWN: "Kumasi",
+      OCCUPATION: "Civil Engineer",
+      "HOME CELL GROUP": primaryCell,
+      "MONTH OF BIRTH": "May",
+      "MARITAL STATUS": "Married",
+      "NAME OF SPOUSE": "Akosua Mensah",
+      "NUMBER OF CHILDREN": "2",
+      "NAME OF PERSON TO CONTACT IN CASE OF EMERGENCY": "Akosua Mensah",
+      EMERGENCY: "+233242220102",
+      IMAGE: "",
+      "date of baptism": "2016-04-10",
+      "date of marriage": "2019-11-02",
+      "date of salvation": "2014-08-18",
+      "date of membership": "2020-01-12",
+      EMAIL: "kofi.mensah.sample@example.org",
+      STATUS: "Active Member"
+    },
+    {
+      "FIRST NAME": "Abena",
+      "MIDDLE NAME": "",
+      LASTNAME: "Osei",
+      "SPECIFIC LOCATION": "Madina Zongo Junction",
+      REMARKS: "First-time guest welcome packet sent",
+      ID: "MEM-2026-102",
+      SQUADS: "Outreach Team",
+      DEPARTMENT: secondaryDept,
+      "MEMBERS/OFFICERS NAME": "Member",
+      GENDER: "Female",
+      "DATE OF BIRTH": "1996-11-22",
+      "PHONE NUMBER": "0241110102",
+      "PLACE OF RESIDENCE": "Adenta, Accra",
+      "RESIDENTIAL/DIGITAL ADDRESS": "GD-092-4410",
+      HOMETOWN: "Cape Coast",
+      OCCUPATION: "Pharmacist",
+      "HOME CELL GROUP": secondaryCell,
+      "MONTH OF BIRTH": "November",
+      "MARITAL STATUS": "Single",
+      "NAME OF SPOUSE": "",
+      "NUMBER OF CHILDREN": "0",
+      "NAME OF PERSON TO CONTACT IN CASE OF EMERGENCY": "Yaw Osei",
+      EMERGENCY: "0243330103",
+      IMAGE: "",
+      "date of baptism": "",
+      "date of marriage": "",
+      "date of salvation": "2025-03-09",
+      "date of membership": "2026-02-01",
+      EMAIL: "abena.osei.sample@example.org",
+      STATUS: "Visitor"
+    }
+  ];
+}
+function escapeTabularCell(value, delimiter) {
+  const normalized = value.replace(/\r\n/g, " ").replace(/[\r\n]/g, " ");
+  if (delimiter === "	") {
+    const tabSafe = normalized.replace(/\t/g, " ");
+    if (tabSafe.includes('"')) {
+      return `"${tabSafe.replace(/"/g, '""')}"`;
+    }
+    return tabSafe;
+  }
+  if (normalized.includes(",") || normalized.includes('"')) {
+    return `"${normalized.replace(/"/g, '""')}"`;
+  }
+  return normalized;
+}
+function generateMemberImportTemplate(options) {
+  const variant = options?.variant === "essential" ? "essential" : "full";
+  const format = options?.format === "tsv" ? "tsv" : "csv";
+  const includeSamples = Boolean(options?.includeSamples);
+  const includeBom = options?.includeBom ?? format === "csv";
+  const delimiter = format === "tsv" ? "	" : ",";
+  const headers = getTemplateHeaders(variant);
+  const lines = [
+    headers.map((header) => escapeTabularCell(header, delimiter)).join(delimiter)
+  ];
+  let rowCount = 0;
+  if (includeSamples) {
+    const sampleRows = buildMemberImportSampleRows({
+      churchGroups: options?.churchGroups,
+      groupNames: options?.groupNames,
+      departmentNames: options?.departmentNames
+    });
+    rowCount = sampleRows.length;
+    for (const row of sampleRows) {
+      lines.push(
+        headers.map((header) => escapeTabularCell(row[header] ?? "", delimiter)).join(delimiter)
+      );
+    }
+  } else {
+    lines.push("");
+  }
+  const rawText = lines.join("\n");
+  const content = includeBom ? `\uFEFF${rawText}` : rawText;
+  const suffix = [
+    variant === "essential" ? "essential" : "full",
+    includeSamples ? "with_samples" : "blank"
+  ].join("_");
+  return {
+    variant,
+    format,
+    includeSamples,
+    headers,
+    rowCount,
+    filename: `ekklesphere_member_import_template_${suffix}.${format}`,
+    mimeType: format === "tsv" ? "text/tab-separated-values;charset=utf-8" : "text/csv;charset=utf-8",
+    content,
+    rawText
+  };
+}
+
 // src/server/mediaProxy.ts
-var import_crypto5 = require("crypto");
+var import_crypto6 = require("crypto");
 var import_promises = __toESM(require("dns/promises"), 1);
 var import_net = __toESM(require("net"), 1);
 
@@ -15997,7 +17189,7 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
   }
 }
 function computeEtag(buffer) {
-  const hash = (0, import_crypto5.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
+  const hash = (0, import_crypto6.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
   return `"${hash}"`;
 }
 async function proxyExternalImage(rawUrl, options = {}) {
@@ -16838,7 +18030,7 @@ app.post(
     const providedSecret = ((typeof headerSecretRaw === "string" ? headerSecretRaw : "") || parsed.data.bootstrapSecret || "").trim();
     const expectedBuf = Buffer.from(expectedSecret, "utf8");
     const providedBuf = Buffer.from(providedSecret, "utf8");
-    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto6.timingSafeEqual)(providedBuf, expectedBuf);
+    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto7.timingSafeEqual)(providedBuf, expectedBuf);
     if (!matches) {
       return res.status(403).json({
         error: "forbidden",
@@ -16994,7 +18186,8 @@ ${lead.message}` : null,
           to: [landingCfg.contactSalesEmail],
           subject,
           text: body,
-          html: buildHtmlFromPlainText(subject, body, "Ekklesphere Platform")
+          html: buildHtmlFromPlainText(subject, body, "Ekklesphere Platform"),
+          replyTo: lead.email
         }).catch(() => {
         });
       }
@@ -17383,7 +18576,24 @@ var SystemSettingsPatchSchema = import_zod2.z.object({
   autoMessageAbsentMembers: import_zod2.z.boolean().optional(),
   absentMemberMessageChannel: import_zod2.z.enum(["sms", "email", "sms_and_email"]).optional(),
   absentMemberMessageTemplate: import_zod2.z.string().trim().max(1e3).optional(),
+  autoMessageAttendedMembers: import_zod2.z.boolean().optional(),
+  checkinWelcomeChannel: import_zod2.z.enum(["sms", "email", "sms_and_email"]).optional(),
+  checkinWelcomeMemberTemplate: import_zod2.z.string().trim().max(1e3).optional(),
+  checkinWelcomeVisitorTemplate: import_zod2.z.string().trim().max(1e3).optional(),
   autoSendLeaderCareReminders: import_zod2.z.boolean().optional(),
+  leaderCareReminderTemplate: import_zod2.z.string().trim().max(1e3).optional(),
+  customMessageTemplates: import_zod2.z.array(
+    import_zod2.z.object({
+      id: import_zod2.z.string().trim().min(1).max(80),
+      name: import_zod2.z.string().trim().min(1).max(80),
+      category: import_zod2.z.enum(["announcement", "service_reminder", "visitor_followup", "pastoral", "event", "giving"]).optional(),
+      channel: import_zod2.z.enum(["all", "push", "sms", "email"]).optional(),
+      audience: import_zod2.z.string().trim().max(120).optional(),
+      subject: import_zod2.z.string().trim().min(1).max(160),
+      body: import_zod2.z.string().trim().min(1).max(1500),
+      updatedAt: import_zod2.z.string().trim().max(40).optional()
+    })
+  ).max(30).optional(),
   requireExplicitConsent: import_zod2.z.boolean().optional(),
   auditLogRetentionDays: import_zod2.z.number().min(7).max(3650).optional(),
   sessionTimeoutMinutes: import_zod2.z.number().min(0).max(480).optional(),
@@ -17585,8 +18795,8 @@ var TenantGatewayKeysPatchSchema = import_zod2.z.object({
   arkeselApiKey: import_zod2.z.string().trim().max(300).optional(),
   clearArkeselApiKey: import_zod2.z.boolean().optional(),
   resendApiKey: import_zod2.z.string().trim().max(300).refine(
-    (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val) || val.length >= 10,
-    "Resend API Key should start with re_."
+    (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val),
+    "Resend API Key must start with re_ followed by your Resend key characters."
   ).optional(),
   clearResendApiKey: import_zod2.z.boolean().optional(),
   paystackPublicKey: import_zod2.z.string().trim().max(300).refine(
@@ -17798,6 +19008,7 @@ app.post(
         metadata: {
           source: resolved.source,
           ok: result.ok,
+          permissionScope: result.permissionScope || "unknown",
           domainsCount: result.domainsCount,
           verifiedDomains: result.verifiedDomains
         },
@@ -17808,8 +19019,10 @@ app.post(
           success: false,
           configured: result.configured,
           source: resolved.source,
+          permissionScope: result.permissionScope || "unknown",
           domainsCount: result.domainsCount,
           verifiedDomains: result.verifiedDomains,
+          domains: result.domains || [],
           error: result.error || "resend_test_failed",
           message: result.message
         });
@@ -17818,8 +19031,10 @@ app.post(
         success: true,
         configured: true,
         source: resolved.source,
+        permissionScope: result.permissionScope || "full_access",
         domainsCount: result.domainsCount,
         verifiedDomains: result.verifiedDomains,
+        domains: result.domains || [],
         message: result.message
       });
     } catch (err) {
@@ -17850,6 +19065,7 @@ app.post(
     const churchName = settingsRes?.settings?.churchName || "Ekklesphere Church";
     const fromEmail = parsed.data.fromEmail || settingsRes?.settings?.emailFromAddress || void 0;
     const fromName = parsed.data.fromName || settingsRes?.settings?.emailSenderName || churchName;
+    const replyTo = settingsRes?.settings?.contactEmail || req.user?.email || void 0;
     const subject = parsed.data.subject || `${churchName} \u2014 Resend Email Gateway Verification`;
     const text = parsed.data.message || `Hello,
 
@@ -17864,7 +19080,12 @@ ${churchName}`;
       organizationName: churchName,
       to: [parsed.data.recipientEmail],
       subject,
-      text
+      text,
+      replyTo,
+      tags: [
+        { name: "type", value: "test_email" },
+        { name: "org", value: req.organizationId }
+      ]
     });
     if (!result.ok) {
       return res.status(result.configured ? 502 : 400).json({
@@ -17889,6 +19110,7 @@ ${churchName}`;
         keySource: resolvedResend.source,
         from: result.from,
         recipient: parsed.data.recipientEmail,
+        subject,
         emailIds: result.emailIds
       },
       ipAddress: getClientIpKey(req)
@@ -17968,9 +19190,112 @@ app.post(
         );
       });
       const { channel, subject, body } = parsed.data;
+      const orgDisplayName = settings.churchName || "Your Church";
+      const orgContactPhone = settings.contactPhone || "our church office";
+      const orgSubject = interpolateBroadcastTemplate(subject, {
+        churchName: orgDisplayName,
+        contactPhone: orgContactPhone,
+        preserveMemberPlaceholders: true
+      });
+      const orgBody = interpolateBroadcastTemplate(body, {
+        churchName: orgDisplayName,
+        contactPhone: orgContactPhone,
+        preserveMemberPlaceholders: true
+      });
+      const needsPerRecipientPersonalization = hasRecipientLevelPlaceholders(orgSubject) || hasRecipientLevelPlaceholders(orgBody);
       if (channel === "sms") {
-        const phones = targetMembers.map((m) => String(m.phoneE164 || m.phoneNumber || "").trim()).filter(Boolean);
-        const smsText = subject && !body.startsWith(subject) ? `${subject}: ${body}` : body;
+        const recipientsWithPhones = targetMembers.map((m) => ({
+          member: m,
+          phone: String(m.phoneE164 || m.phoneNumber || "").trim()
+        })).filter((item) => Boolean(item.phone));
+        if (needsPerRecipientPersonalization && recipientsWithPhones.length > 0) {
+          let totalSent = 0;
+          let totalInvalid = 0;
+          let totalCredits = 0;
+          let lastMessage = "";
+          let anyOk = false;
+          let firstFailureStatus = 502;
+          let firstFailureConfigured = true;
+          let firstFailureMsg = "";
+          let effectiveSenderId = settings.smsSenderId || "EKKLESPHERE";
+          for (const { member, phone } of recipientsWithPhones) {
+            const firstName = String(member.firstName || "").trim() || String(member.lastName || "").trim() || "Friend";
+            const fullName = `${String(member.firstName || "").trim()} ${String(member.lastName || "").trim()}`.trim() || firstName;
+            const pSubj = interpolateBroadcastTemplate(orgSubject, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName
+            });
+            const pBody = interpolateBroadcastTemplate(orgBody, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName
+            });
+            const smsText2 = pSubj && !pBody.startsWith(pSubj) ? `${pSubj}: ${pBody}` : pBody;
+            const smsResult2 = await sendArkeselSms({
+              apiKey: resolvedArkesel.apiKey,
+              senderId: settings.smsSenderId || "EKKLESPHERE",
+              recipients: [phone],
+              message: smsText2
+            });
+            effectiveSenderId = smsResult2.senderId || effectiveSenderId;
+            if (smsResult2.ok) {
+              anyOk = true;
+              totalSent += smsResult2.sentCount;
+              totalInvalid += smsResult2.invalidCount;
+              totalCredits += estimateSmsCredits(smsText2, smsResult2.sentCount);
+              lastMessage = smsResult2.message;
+            } else {
+              firstFailureConfigured = smsResult2.configured;
+              firstFailureStatus = smsResult2.configured ? 502 : 400;
+              if (!firstFailureMsg) firstFailureMsg = smsResult2.message;
+              if (!smsResult2.configured) break;
+            }
+          }
+          if (!anyOk) {
+            return res.status(firstFailureStatus).json({
+              success: false,
+              configured: firstFailureConfigured,
+              channel: "sms",
+              provider: "Arkesel SMS",
+              matchedMembersCount: targetMembers.length,
+              message: firstFailureMsg || "SMS delivery failed."
+            });
+          }
+          await platformStore.appendAuditLog({
+            organizationId: orgId,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || "admin@ekklesphere.church",
+            actorRole: req.user?.role || "admin",
+            action: "communication.broadcast_sms",
+            targetType: "communications",
+            targetId: orgId,
+            metadata: {
+              provider: "Arkesel SMS",
+              senderId: effectiveSenderId,
+              keySource: resolvedArkesel.source,
+              audience,
+              subject: orgSubject,
+              messagePreview: orgBody.slice(0, 140),
+              creditsUsed: totalCredits,
+              sentCount: totalSent,
+              invalidCount: totalInvalid
+            },
+            ipAddress: getClientIpKey(req)
+          });
+          return res.status(200).json({
+            success: true,
+            channel: "sms",
+            provider: "Arkesel SMS",
+            sentCount: totalSent,
+            matchedMembersCount: targetMembers.length,
+            message: lastMessage || `Sent personalized SMS to ${totalSent} recipient(s).`
+          });
+        }
+        const phones = recipientsWithPhones.map((item) => item.phone);
+        const smsText = orgSubject && !orgBody.startsWith(orgSubject) ? `${orgSubject}: ${orgBody}` : orgBody;
         const smsResult = await sendArkeselSms({
           apiKey: resolvedArkesel.apiKey,
           senderId: settings.smsSenderId || "EKKLESPHERE",
@@ -18000,7 +19325,7 @@ app.post(
             senderId: smsResult.senderId,
             keySource: resolvedArkesel.source,
             audience,
-            subject,
+            subject: orgSubject,
             messagePreview: smsText.slice(0, 140),
             creditsUsed: estimateSmsCredits(smsText, smsResult.sentCount),
             sentCount: smsResult.sentCount,
@@ -18018,15 +19343,118 @@ app.post(
         });
       }
       if (channel === "email") {
-        const emails = targetMembers.map((m) => String(m.email || "").trim().toLowerCase()).filter(Boolean);
+        const recipientsWithEmails = targetMembers.map((m) => ({
+          member: m,
+          email: String(m.email || "").trim().toLowerCase()
+        })).filter((item) => Boolean(item.email));
+        if (needsPerRecipientPersonalization && recipientsWithEmails.length > 0) {
+          let totalSent = 0;
+          let totalFailed = 0;
+          const allEmailIds = [];
+          let lastFrom = "";
+          let lastMessage = "";
+          let anyOk = false;
+          let firstFailureConfigured = true;
+          let firstFailureStatus = 502;
+          let firstFailureMsg = "";
+          for (const { member, email } of recipientsWithEmails) {
+            const firstName = String(member.firstName || "").trim() || String(member.lastName || "").trim() || "Friend";
+            const fullName = `${String(member.firstName || "").trim()} ${String(member.lastName || "").trim()}`.trim() || firstName;
+            const pSubj = interpolateBroadcastTemplate(orgSubject, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName
+            });
+            const pBody = interpolateBroadcastTemplate(orgBody, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName
+            });
+            const emailResult2 = await sendResendEmail({
+              apiKey: resolvedResend.apiKey,
+              fromEmail: settings.emailFromAddress || void 0,
+              fromName: settings.emailSenderName || settings.churchName || void 0,
+              organizationName: settings.churchName || "Ekklesphere Church",
+              to: [email],
+              subject: pSubj,
+              text: pBody,
+              replyTo: settings.contactEmail || void 0,
+              tags: [
+                { name: "type", value: "broadcast" },
+                { name: "org", value: orgId }
+              ]
+            });
+            if (emailResult2.ok) {
+              anyOk = true;
+              totalSent += emailResult2.sentCount;
+              totalFailed += emailResult2.failedCount;
+              allEmailIds.push(...emailResult2.emailIds);
+              lastFrom = emailResult2.from;
+              lastMessage = emailResult2.message;
+            } else {
+              totalFailed += 1;
+              firstFailureConfigured = emailResult2.configured;
+              firstFailureStatus = emailResult2.configured ? 502 : 400;
+              if (!firstFailureMsg) firstFailureMsg = emailResult2.message;
+              if (!emailResult2.configured) break;
+            }
+          }
+          if (!anyOk) {
+            return res.status(firstFailureStatus).json({
+              success: false,
+              configured: firstFailureConfigured,
+              channel: "email",
+              provider: "Resend Email",
+              matchedMembersCount: targetMembers.length,
+              message: firstFailureMsg || "Email broadcast delivery failed."
+            });
+          }
+          await platformStore.appendAuditLog({
+            organizationId: orgId,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || "admin@ekklesphere.church",
+            actorRole: req.user?.role || "admin",
+            action: "communication.broadcast_email",
+            targetType: "communications",
+            targetId: orgId,
+            metadata: {
+              provider: "Resend Email",
+              keySource: resolvedResend.source,
+              from: lastFrom,
+              audience,
+              subject: orgSubject,
+              emailIds: allEmailIds.slice(0, 20),
+              sentCount: totalSent,
+              failedCount: totalFailed
+            },
+            ipAddress: getClientIpKey(req)
+          });
+          return res.status(200).json({
+            success: true,
+            channel: "email",
+            provider: "Resend Email",
+            sentCount: totalSent,
+            matchedMembersCount: targetMembers.length,
+            emailIds: allEmailIds,
+            message: lastMessage || `Sent personalized email to ${totalSent} recipient(s).`
+          });
+        }
+        const emails = recipientsWithEmails.map((item) => item.email);
         const emailResult = await sendResendEmail({
           apiKey: resolvedResend.apiKey,
           fromEmail: settings.emailFromAddress || void 0,
           fromName: settings.emailSenderName || settings.churchName || void 0,
           organizationName: settings.churchName || "Ekklesphere Church",
           to: emails,
-          subject,
-          text: body
+          subject: orgSubject,
+          text: orgBody,
+          replyTo: settings.contactEmail || void 0,
+          tags: [
+            { name: "type", value: "broadcast" },
+            { name: "org", value: orgId }
+          ]
         });
         if (!emailResult.ok) {
           return res.status(emailResult.configured ? 502 : 400).json({
@@ -18051,6 +19479,8 @@ app.post(
             keySource: resolvedResend.source,
             from: emailResult.from,
             audience,
+            subject: orgSubject,
+            emailIds: emailResult.emailIds.slice(0, 20),
             sentCount: emailResult.sentCount,
             failedCount: emailResult.failedCount
           },
@@ -18062,6 +19492,7 @@ app.post(
           provider: "Resend Email",
           sentCount: emailResult.sentCount,
           matchedMembersCount: targetMembers.length,
+          emailIds: emailResult.emailIds,
           message: emailResult.message
         });
       }
@@ -18128,6 +19559,95 @@ app.get(
       return res.status(500).json({
         error: "arkesel_overview_failed",
         message: err?.message || "Unable to load Arkesel SMS credits and usage overview."
+      });
+    }
+  }
+);
+app.get(
+  "/api/communications/resend/overview",
+  requireAuthRole("admin", "pastor", "finance", "super_admin", "creator"),
+  requireActiveLicense,
+  async (req, res) => {
+    try {
+      const overview = await platformStore.getResendOverview(req.organizationId);
+      return res.status(200).json({
+        success: true,
+        overview
+      });
+    } catch (err) {
+      return res.status(500).json({
+        error: "resend_overview_failed",
+        message: err?.message || "Unable to load Resend email domain & delivery overview."
+      });
+    }
+  }
+);
+app.post(
+  "/api/communications/webhooks/resend/:organizationId?",
+  async (req, res) => {
+    try {
+      const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || "").trim();
+      if (!webhookSecret) {
+        return res.status(503).json({
+          error: "resend_webhook_unconfigured",
+          message: "RESEND_WEBHOOK_SECRET is not configured on the server."
+        });
+      }
+      const rawBody = req.rawBody || JSON.stringify(req.body || {});
+      const svixId = Array.isArray(req.headers["svix-id"]) ? req.headers["svix-id"][0] : req.headers["svix-id"];
+      const svixTimestamp = Array.isArray(req.headers["svix-timestamp"]) ? req.headers["svix-timestamp"][0] : req.headers["svix-timestamp"];
+      const svixSignature = Array.isArray(req.headers["svix-signature"]) ? req.headers["svix-signature"][0] : req.headers["svix-signature"];
+      const valid = verifyResendWebhookSignature({
+        webhookSecret,
+        rawBody,
+        svixId,
+        svixTimestamp,
+        svixSignature
+      });
+      if (!valid) {
+        return res.status(401).json({
+          error: "invalid_webhook_signature",
+          message: "Invalid Resend webhook signature."
+        });
+      }
+      const eventType = String(req.body?.type || "").trim().toLowerCase();
+      const data = req.body?.data || {};
+      const paramOrg = req.params.organizationId?.trim().toLowerCase() || "";
+      const tagOrg = Array.isArray(data?.tags) ? String(data.tags.find((t) => String(t?.name || "") === "org")?.value || "").trim().toLowerCase() : data?.tags && typeof data.tags === "object" && typeof data.tags.org === "string" ? data.tags.org.trim().toLowerCase() : "";
+      const orgId = paramOrg || tagOrg;
+      const statusMap = {
+        "email.sent": "sent",
+        "email.delivered": "delivered",
+        "email.delivery_delayed": "delivery_delayed",
+        "email.bounced": "bounced",
+        "email.complained": "complained"
+      };
+      const deliveryStatus = statusMap[eventType] || "sent";
+      const emailId = String(data?.email_id || "").trim();
+      const toList = Array.isArray(data?.to) ? data.to.map((v) => String(v || "").trim()).filter(Boolean) : [];
+      if (orgId && /^[0-9a-f-]{8,64}$/i.test(orgId)) {
+        await platformStore.appendAuditLog({
+          organizationId: orgId,
+          actorEmail: "resend-webhook@ekklesphere.church",
+          actorRole: "system",
+          action: "resend.webhook_event",
+          targetType: "email_gateway",
+          targetId: emailId || orgId,
+          metadata: {
+            eventType,
+            deliveryStatus,
+            emailId: emailId || null,
+            recipientCount: toList.length,
+            subject: data?.subject ? String(data.subject).slice(0, 140) : null
+          },
+          ipAddress: getClientIpKey(req)
+        });
+      }
+      return res.status(200).json({ received: true, eventType, deliveryStatus });
+    } catch (err) {
+      return res.status(500).json({
+        error: "resend_webhook_error",
+        message: err?.message || "Error processing Resend webhook."
       });
     }
   }
@@ -19802,6 +21322,55 @@ var normalizeImportDuplicateMode = (raw) => {
   }
   return null;
 };
+app.get(
+  "/api/members/import/template",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    const rawVariant = typeof req.query.variant === "string" ? req.query.variant.trim().toLowerCase() : "full";
+    if (rawVariant !== "full" && rawVariant !== "essential") {
+      return res.status(400).json({
+        error: "validation_error",
+        message: "variant must be one of: full, essential"
+      });
+    }
+    const rawFormat = typeof req.query.format === "string" ? req.query.format.trim().toLowerCase() : "csv";
+    if (rawFormat !== "csv" && rawFormat !== "tsv") {
+      return res.status(400).json({
+        error: "validation_error",
+        message: "format must be one of: csv, tsv"
+      });
+    }
+    const rawSamples = typeof req.query.samples === "string" ? req.query.samples.trim().toLowerCase() : "false";
+    if (!["true", "false", "1", "0", ""].includes(rawSamples)) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: "samples must be true or false"
+      });
+    }
+    const variant = rawVariant === "essential" ? "essential" : "full";
+    const format = rawFormat === "tsv" ? "tsv" : "csv";
+    const includeSamples = rawSamples === "true" || rawSamples === "1";
+    let churchGroups = [];
+    if (includeSamples && req.organizationId) {
+      try {
+        churchGroups = await platformStore.listChurchGroups(req.organizationId);
+      } catch {
+        churchGroups = [];
+      }
+    }
+    const template = generateMemberImportTemplate({
+      variant,
+      format,
+      includeSamples,
+      includeBom: format === "csv",
+      churchGroups
+    });
+    res.setHeader("Content-Type", template.mimeType);
+    res.setHeader("Content-Disposition", `attachment; filename="${template.filename}"`);
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(200).send(template.content);
+  }
+);
 app.post(
   "/api/members/import/validate",
   requireAuthRole("admin", "pastor", "super_admin", "creator"),

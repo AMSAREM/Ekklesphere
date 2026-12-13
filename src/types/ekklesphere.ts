@@ -500,6 +500,8 @@ export interface SystemSettings {
   checkinWelcomeMemberTemplate?: string;
   checkinWelcomeVisitorTemplate?: string;
   autoSendLeaderCareReminders?: boolean;
+  leaderCareReminderTemplate?: string;
+  customMessageTemplates?: ChurchMessageTemplate[];
   requireExplicitConsent: boolean;
   auditLogRetentionDays: number;
   sessionTimeoutMinutes?: number;
@@ -510,6 +512,27 @@ export interface SystemSettings {
   emailSenderName?: string;
   enablePushNotifications: boolean;
   customGroupCategories?: ChurchGroupCategoryDefinition[];
+}
+
+export type ChurchMessageTemplateCategory =
+  | 'announcement'
+  | 'service_reminder'
+  | 'visitor_followup'
+  | 'pastoral'
+  | 'event'
+  | 'giving';
+
+export type ChurchMessageTemplateChannel = 'all' | 'push' | 'sms' | 'email';
+
+export interface ChurchMessageTemplate {
+  id: string;
+  name: string;
+  category?: ChurchMessageTemplateCategory;
+  channel?: ChurchMessageTemplateChannel;
+  audience?: string;
+  subject: string;
+  body: string;
+  updatedAt?: string;
 }
 
 export interface TenantGatewayConfigSummary {

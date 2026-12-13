@@ -14,16 +14,23 @@ import {
   Edit3,
   Trash2,
   Bell,
+  FileText,
+  Save,
 } from 'lucide-react';
 import {
   ArkeselOverviewSummary,
   ChurchGroup,
+  ChurchMessageTemplate,
   FollowupTask,
   Person,
   ResendOverviewSummary,
   ServiceInstance,
   SystemSettings,
 } from '../../types/ekklesphere';
+import {
+  CHURCH_MESSAGE_TEMPLATE_CATEGORIES,
+  interpolateBroadcastTemplate,
+} from '../../shared/messageTemplates';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { ContactCallButton } from '../common/ContactCallButton';
 import { isPastoralOfficerOrLeader } from '../../constants/portfolios';
@@ -737,6 +744,7 @@ export interface BroadcastModalProps {
   members: Person[];
   churchGroups: ChurchGroup[];
   churchName?: string;
+  contactPhone?: string;
   serviceStartsAt: string;
   absenteeThresholdServices?: number;
   smsGatewayProvider?: string;
@@ -744,6 +752,7 @@ export interface BroadcastModalProps {
   emailFromAddress?: string;
   emailSenderName?: string;
   enablePushNotifications?: boolean;
+  customMessageTemplates?: ChurchMessageTemplate[];
   communicationStatus?: CommunicationStatusSnapshot;
   arkeselOverview?: ArkeselOverviewSummary | null;
   onRefreshArkeselOverview?: () => void;
@@ -755,7 +764,11 @@ export interface BroadcastModalProps {
     subject: string;
     body: string;
   }) => Promise<{ success: boolean; sentCount?: number; message: string }>;
+  onSaveMessageTemplate?: (
+    template: ChurchMessageTemplate
+  ) => Promise<boolean> | boolean | Promise<void> | void;
   onOpenGatewaySettings?: () => void;
+  onOpenTemplateSettings?: () => void;
   onOpenPilotCredentialSms?: () => void;
   onNotify: (msg: string) => void;
 }
@@ -767,6 +780,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     members,
     churchGroups,
     churchName,
+    contactPhone,
     serviceStartsAt,
     absenteeThresholdServices = 2,
     smsGatewayProvider,
@@ -774,13 +788,16 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     emailFromAddress,
     emailSenderName,
     enablePushNotifications = true,
+    customMessageTemplates = [],
     communicationStatus,
     arkeselOverview,
     onRefreshArkeselOverview,
     resendOverview,
     onRefreshResendOverview,
     onSendBroadcast,
+    onSaveMessageTemplate,
     onOpenGatewaySettings,
+    onOpenTemplateSettings,
     onOpenPilotCredentialSms,
     onNotify,
   }) => {
@@ -788,6 +805,11 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     const [audience, setAudience] = useState('all');
     const [subject, setSubject] = useState('Service Reminder');
     const [body, setBody] = useState('');
+    const [selectedTemplateId, setSelectedTemplateId] = useState('');
+    const [showSaveTemplateInput, setShowSaveTemplateInput] = useState(false);
+    const [newTemplateName, setNewTemplateName] = useState('');
+    const [isSavingTemplate, setIsSavingTemplate] = useState(false);
+    const [templateSaveError, setTemplateSaveError] = useState<string | null>(null);
     const [isSending, setIsSending] = useState(false);
     const [sendError, setSendError] = useState<string | null>(null);
 
@@ -795,6 +817,10 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
       if (isOpen) {
         setSendError(null);
         setIsSending(false);
+        setSelectedTemplateId('');
+        setShowSaveTemplateInput(false);
+        setNewTemplateName('');
+        setTemplateSaveError(null);
         setBody(
           `Welcome to ${churchName || 'church'}! Service begins at ${serviceStartsAt}. If you have auto check-in enabled, your arrival will be marked automatically.`
         );
@@ -908,6 +934,94 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
         `Broadcast queued via ${channel.toUpperCase()}${routeHint} to ${recipientCount} recipient${recipientCount === 1 ? '' : 's'} (${audience}).`
       );
       onClose();
+    };
+
+    const handleSelectTemplate = (templateId: string) => {
+      setSelectedTemplateId(templateId);
+      setSendError(null);
+      if (!templateId) return;
+      const tpl = customMessageTemplates.find((t) => t.id === templateId);
+      if (!tpl) return;
+      setSubject(
+        interpolateBroadcastTemplate(tpl.subject, {
+          churchName,
+          serviceTime: serviceStartsAt,
+          contactPhone,
+          preserveMemberPlaceholders: true,
+        })
+      );
+      setBody(
+        interpolateBroadcastTemplate(tpl.body, {
+          churchName,
+          serviceTime: serviceStartsAt,
+          contactPhone,
+          preserveMemberPlaceholders: true,
+        })
+      );
+      if (tpl.channel === 'push' || tpl.channel === 'sms' || tpl.channel === 'email') {
+        setChannel(tpl.channel);
+      }
+      if (tpl.audience) {
+        const builtInAudiences = new Set([
+          'all',
+          'active',
+          'officers',
+          'absent',
+          'visitors',
+          'inactive',
+          'backsliders',
+          'stopped',
+        ]);
+        if (
+          builtInAudiences.has(tpl.audience) ||
+          activeGroups.some((g) => g.name === tpl.audience)
+        ) {
+          setAudience(tpl.audience);
+        }
+      }
+    };
+
+    const handleSaveAsTemplate = async () => {
+      if (!onSaveMessageTemplate) return;
+      const cleanName = newTemplateName.trim().replace(/\s+/g, ' ');
+      const cleanBody = body.trim();
+      if (!cleanName) {
+        setTemplateSaveError('Enter a name for this template.');
+        return;
+      }
+      if (!cleanBody) {
+        setTemplateSaveError('Enter a message body before saving as a template.');
+        return;
+      }
+      const slug = cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32);
+      const nextTemplate: ChurchMessageTemplate = {
+        id: `tpl_${slug || 'church'}_${Date.now().toString(36)}`,
+        name: cleanName.slice(0, 80),
+        category: 'announcement',
+        channel,
+        audience,
+        subject: (subject.trim() || cleanName).slice(0, 160),
+        body: cleanBody.slice(0, 1500),
+        updatedAt: new Date().toISOString(),
+      };
+      setIsSavingTemplate(true);
+      setTemplateSaveError(null);
+      try {
+        const result = await onSaveMessageTemplate(nextTemplate);
+        if (result === false) {
+          setTemplateSaveError('Could not save template. Please try again.');
+          return;
+        }
+        setSelectedTemplateId(nextTemplate.id);
+        setShowSaveTemplateInput(false);
+        setNewTemplateName('');
+      } finally {
+        setIsSavingTemplate(false);
+      }
     };
 
     return (
@@ -1190,6 +1304,52 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
               </select>
             </div>
 
+            {(customMessageTemplates.length > 0 || onOpenTemplateSettings) && (
+              <div>
+                <div className="flex items-center justify-between mb-1 gap-2">
+                  <label className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] inline-flex items-center gap-1.5">
+                    <FileText className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                    <span>Church Message Template</span>
+                  </label>
+                  {onOpenTemplateSettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenTemplateSettings();
+                      }}
+                      className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                    >
+                      Manage Templates
+                    </button>
+                  )}
+                </div>
+                {customMessageTemplates.length > 0 ? (
+                  <select
+                    value={selectedTemplateId}
+                    onChange={(e) => handleSelectTemplate(e.target.value)}
+                    className="w-full p-2.5 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-slate-50 dark:bg-black/20 text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  >
+                    <option value="">Custom Message (Freehand)</option>
+                    {customMessageTemplates.map((tpl) => {
+                      const catLabel =
+                        CHURCH_MESSAGE_TEMPLATE_CATEGORIES.find((c) => c.value === tpl.category)
+                          ?.label || 'Template';
+                      return (
+                        <option key={tpl.id} value={tpl.id}>
+                          {tpl.name} · {catLabel}
+                        </option>
+                      );
+                    })}
+                  </select>
+                ) : (
+                  <div className="p-2.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                    No saved church templates yet. Compose below and save it as a template, or open Manage Templates.
+                  </div>
+                )}
+              </div>
+            )}
+
             <div>
               <label className="block font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
                 Subject
@@ -1203,15 +1363,84 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
             </div>
 
             <div>
-              <label className="block font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
-                Message Body
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                  Message Body
+                </label>
+                {onSaveMessageTemplate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowSaveTemplateInput((prev) => !prev);
+                      setTemplateSaveError(null);
+                      if (!newTemplateName && subject.trim()) {
+                        setNewTemplateName(subject.trim().slice(0, 60));
+                      }
+                    }}
+                    className="text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Save className="w-3 h-3" />
+                    <span>{showSaveTemplateInput ? 'Hide Save Bar' : 'Save as Template'}</span>
+                  </button>
+                )}
+              </div>
               <textarea
                 rows={4}
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
                 className="w-full p-2.5 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-slate-50 dark:bg-black/20 text-[#1D1B3A] dark:text-[#F2F2FA]"
               />
+              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                  Insert placeholder:
+                </span>
+                {(['{{firstName}}', '{{fullName}}', '{{churchName}}', '{{contactPhone}}'] as const).map(
+                  (token) => (
+                    <button
+                      key={token}
+                      type="button"
+                      onClick={() =>
+                        setBody((prev) =>
+                          prev ? `${prev.replace(/\s+$/, '')} ${token}` : token
+                        )
+                      }
+                      className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2] cursor-pointer"
+                    >
+                      {token}
+                    </button>
+                  )
+                )}
+              </div>
+
+              {showSaveTemplateInput && onSaveMessageTemplate && (
+                <div className="mt-2 p-2.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-2">
+                  <div className="text-[11px] font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Save current message as reusable church template
+                  </div>
+                  {templateSaveError && (
+                    <div className="text-[11px] text-rose-600 dark:text-rose-400">
+                      {templateSaveError}
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newTemplateName}
+                      onChange={(e) => setNewTemplateName(e.target.value)}
+                      placeholder="Template name (e.g. Midweek Prayer)"
+                      className="flex-1 px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSavingTemplate}
+                      onClick={handleSaveAsTemplate}
+                      className="px-3 py-1.5 rounded-lg bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {isSavingTemplate ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
