@@ -66,6 +66,7 @@ import { ChurchGroupCategory, Person } from '../../types/ekklesphere';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { ContactCallButton } from '../common/ContactCallButton';
 import { getImageFallbackUrls } from '../../utils/imageUrl';
+import { useTransparentLogoUrl } from '../../utils/transparentLogo';
 import { computeServiceBinaryStatus, isPlaceholderServiceId } from '../../utils/serviceStatus';
 
 type AdminNavTab =
@@ -327,6 +328,7 @@ export const AdminDashboard: React.FC = () => {
     [systemSettings.churchLogoUrl]
   );
   const activeChurchLogoUrl = churchLogoCandidates[churchLogoAttemptIndex] || null;
+  const { src: transparentChurchLogoUrl } = useTransparentLogoUrl(activeChurchLogoUrl);
 
   useEffect(() => {
     setChurchLogoAttemptIndex(0);
@@ -945,20 +947,20 @@ export const AdminDashboard: React.FC = () => {
                           aria-label={
                             tenantName ? `${tenantName} logo` : 'Configure church logo in settings'
                           }
-                          className={`w-11 h-11 sm:w-13 sm:h-13 rounded-2xl shrink-0 overflow-hidden ring-1 ring-white/25 shadow-sm flex items-center justify-center transition-transform hover:scale-[1.03] cursor-pointer ${
-                            activeChurchLogoUrl
-                              ? 'bg-white/95 p-1'
-                              : 'bg-gradient-to-br from-[#6D5CF2] to-[#4F40D6] text-white'
+                          className={`w-11 h-11 sm:w-13 sm:h-13 rounded-2xl shrink-0 overflow-hidden flex items-center justify-center transition-transform hover:scale-[1.03] cursor-pointer ${
+                            transparentChurchLogoUrl
+                              ? 'bg-transparent p-0'
+                              : 'bg-gradient-to-br from-[#6D5CF2] to-[#4F40D6] text-white ring-1 ring-white/25 shadow-sm'
                           }`}
                         >
-                          {activeChurchLogoUrl ? (
+                          {transparentChurchLogoUrl ? (
                             <img
-                              src={activeChurchLogoUrl}
+                              src={transparentChurchLogoUrl}
                               alt={tenantName ? `${tenantName} logo` : 'Church logo'}
                               referrerPolicy="no-referrer"
                               decoding="async"
                               onError={() => setChurchLogoAttemptIndex((prev) => prev + 1)}
-                              className="w-full h-full object-contain rounded-xl"
+                              className="w-full h-full object-contain bg-transparent drop-shadow-[0_1px_6px_rgba(255,255,255,0.2)]"
                             />
                           ) : tenantName ? (
                             <span className="font-display font-bold text-base sm:text-lg tracking-tight select-none">

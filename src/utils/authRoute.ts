@@ -1,4 +1,5 @@
 export type AuthTabMode = 'login' | 'org_signup';
+export type PublicLegalPage = 'privacy' | 'terms' | 'data-deletion';
 
 /**
  * Resolves the intended UnifiedAuthScreen tab from a URL pathname and query string.
@@ -44,12 +45,42 @@ export function resolveAuthTabFromLocation(
 }
 
 /**
+ * Resolves a public legal / compliance route (/privacy, /terms, /data-deletion).
+ */
+export function resolvePublicLegalPageFromLocation(
+  pathname: string = typeof window !== 'undefined' ? window.location.pathname : '/',
+  search: string = typeof window !== 'undefined' ? window.location.search : ''
+): PublicLegalPage | null {
+  const normalizedPath = pathname.toLowerCase().replace(/\/+$/, '') || '/';
+  if (normalizedPath === '/privacy' || normalizedPath === '/privacy-policy') {
+    return 'privacy';
+  }
+  if (normalizedPath === '/terms' || normalizedPath === '/terms-of-service') {
+    return 'terms';
+  }
+  if (normalizedPath === '/data-deletion' || normalizedPath === '/deletion') {
+    return 'data-deletion';
+  }
+
+  if (normalizedPath === '/' || normalizedPath === '/legal') {
+    const params = new URLSearchParams(search);
+    const legalParam = (params.get('legal') || '').trim().toLowerCase();
+    if (legalParam === 'privacy' || legalParam === 'privacy-policy') return 'privacy';
+    if (legalParam === 'terms' || legalParam === 'terms-of-service') return 'terms';
+    if (legalParam === 'data-deletion' || legalParam === 'deletion') return 'data-deletion';
+  }
+
+  return null;
+}
+
+/**
  * Returns true when the current URL should display the public marketing landing page at '/'.
  */
 export function isPublicLandingLocation(
   pathname: string = typeof window !== 'undefined' ? window.location.pathname : '/',
   search: string = typeof window !== 'undefined' ? window.location.search : ''
 ): boolean {
+  if (resolvePublicLegalPageFromLocation(pathname, search)) return false;
   const normalizedPath = pathname.toLowerCase();
   if (normalizedPath !== '/' && normalizedPath !== '') return false;
   const params = new URLSearchParams(search);
@@ -64,7 +95,7 @@ export function isSafeAppRouteTarget(target: unknown): target is string {
   if (typeof target !== 'string') return false;
   const trimmed = target.trim();
   if (!trimmed.startsWith('/') || trimmed.startsWith('//')) return false;
-  const pathOnly = trimmed.split(/[?#]/)[0].toLowerCase();
+  const pathOnly = trimmed.split(/[?#]/)[0].toLowerCase().replace(/\/+$/, '') || '/';
   return (
     pathOnly === '/' ||
     pathOnly === '/app' ||
@@ -74,6 +105,12 @@ export function isSafeAppRouteTarget(target: unknown): target is string {
     pathOnly === '/register' ||
     pathOnly === '/creator' ||
     pathOnly === '/console' ||
-    pathOnly === '/portal'
+    pathOnly === '/portal' ||
+    pathOnly === '/privacy' ||
+    pathOnly === '/privacy-policy' ||
+    pathOnly === '/terms' ||
+    pathOnly === '/terms-of-service' ||
+    pathOnly === '/data-deletion' ||
+    pathOnly === '/deletion'
   );
 }

@@ -6,6 +6,7 @@ import { PWAInstallButton } from '../common/PWAInstallButton';
 interface LandingHeaderProps {
   onNavigate: (path: string) => void;
   onOpenDemo: () => void;
+  homeHashPrefix?: string;
 }
 
 const NAV_LINKS = [
@@ -15,7 +16,11 @@ const NAV_LINKS = [
   { label: 'Pricing', href: '#pricing' },
 ];
 
-export const LandingHeader: React.FC<LandingHeaderProps> = ({ onNavigate, onOpenDemo }) => {
+export const LandingHeader: React.FC<LandingHeaderProps> = ({
+  onNavigate,
+  onOpenDemo,
+  homeHashPrefix = '',
+}) => {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const handleRouteClick = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
@@ -25,6 +30,9 @@ export const LandingHeader: React.FC<LandingHeaderProps> = ({ onNavigate, onOpen
     onNavigate(path);
   };
 
+  const resolveSectionHref = (hash: string) => (homeHashPrefix ? `${homeHashPrefix}${hash}` : hash);
+  const logoHref = homeHashPrefix ? '/' : '#top';
+
   return (
     <header
       id="top"
@@ -33,7 +41,8 @@ export const LandingHeader: React.FC<LandingHeaderProps> = ({ onNavigate, onOpen
       <div className="mx-auto flex h-16 sm:h-20 max-w-[1360px] items-center justify-between px-5 sm:px-8 lg:px-14">
         <div className="flex items-center gap-8 lg:gap-14">
           <a
-            href="#top"
+            href={logoHref}
+            onClick={homeHashPrefix ? (e) => handleRouteClick(e, '/') : undefined}
             aria-label="Ekklesphere home"
             className="inline-flex items-center no-underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#e1ad3f]"
           >
@@ -41,15 +50,19 @@ export const LandingHeader: React.FC<LandingHeaderProps> = ({ onNavigate, onOpen
           </a>
 
           <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-7 lg:gap-9">
-            {NAV_LINKS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                className="whitespace-nowrap text-[13px] font-semibold text-[#0b1f33]/85 transition-colors hover:text-[#9c6912] hover:underline hover:underline-offset-4"
-              >
-                {item.label}
-              </a>
-            ))}
+            {NAV_LINKS.map((item) => {
+              const targetHref = resolveSectionHref(item.href);
+              return (
+                <a
+                  key={item.href}
+                  href={targetHref}
+                  onClick={homeHashPrefix ? (e) => handleRouteClick(e, targetHref) : undefined}
+                  className="whitespace-nowrap text-[13px] font-semibold text-[#0b1f33]/85 transition-colors hover:text-[#9c6912] hover:underline hover:underline-offset-4"
+                >
+                  {item.label}
+                </a>
+              );
+            })}
           </nav>
         </div>
 
@@ -86,16 +99,23 @@ export const LandingHeader: React.FC<LandingHeaderProps> = ({ onNavigate, onOpen
       {mobileOpen && (
         <div className="border-t border-[#d9d4ca] bg-[#f7f3ec] px-5 py-5 md:hidden">
           <div className="flex flex-col gap-3">
-            {NAV_LINKS.map((item) => (
-              <a
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileOpen(false)}
-                className="py-1.5 text-sm font-semibold text-[#0b1f33]"
-              >
-                {item.label}
-              </a>
-            ))}
+            {NAV_LINKS.map((item) => {
+              const targetHref = resolveSectionHref(item.href);
+              return (
+                <a
+                  key={item.href}
+                  href={targetHref}
+                  onClick={
+                    homeHashPrefix
+                      ? (e) => handleRouteClick(e, targetHref)
+                      : () => setMobileOpen(false)
+                  }
+                  className="py-1.5 text-sm font-semibold text-[#0b1f33]"
+                >
+                  {item.label}
+                </a>
+              );
+            })}
           </div>
 
           <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-[#d9d4ca] pt-4">

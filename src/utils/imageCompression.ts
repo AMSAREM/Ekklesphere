@@ -1,5 +1,7 @@
 // src/utils/imageCompression.ts
-// Fast client-side image resizing and WebP/JPEG adaptive compression for instant uploads & reloads.
+// Fast client-side image resizing and WebP/JPEG/PNG adaptive compression for instant uploads & reloads.
+
+import { stripLogoBackgroundOnCanvas } from './transparentLogo';
 
 export interface CompressImageOptions {
   /** Target square/max side length in pixels (default: 256). */
@@ -10,6 +12,8 @@ export interface CompressImageOptions {
   initialQuality?: number;
   /** Center-crop into a 1:1 square avatar when true (default: true). */
   square?: boolean;
+  /** Strip solid light backgrounds and preserve alpha transparency (intended for church logos). */
+  transparentBackground?: boolean;
 }
 
 let cachedWebpSupport: boolean | null = null;
@@ -38,10 +42,17 @@ function encodeCanvasUnderBudget(
   srcHeight: number,
   options: Required<CompressImageOptions>
 ): string {
-  const mimeType = supportsWebpEncoding() ? 'image/webp' : 'image/jpeg';
+  // Never downgrade to JPEG when alpha transparency is required (JPEG flattens alpha to black/white)
+  const mimeType = supportsWebpEncoding()
+    ? 'image/webp'
+    : options.transparentBackground
+      ? 'image/png'
+      : 'image/jpeg';
   const dimensionSteps = options.square
     ? [options.maxDimension, Math.max(128, Math.round(options.maxDimension * 0.75))]
-    : [options.maxDimension];
+    : options.transparentBackground
+      ? [options.maxDimension, Math.max(140, Math.round(options.maxDimension * 0.7))]
+      : [options.maxDimension];
   const qualitySteps = [
     options.initialQuality,
     Math.max(0.45, options.initialQuality - 0.12),
@@ -82,6 +93,10 @@ function encodeCanvasUnderBudget(
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(source, sx, sy, sw, sh, 0, 0, targetW, targetH);
 
+    if (options.transparentBackground) {
+      stripLogoBackgroundOnCanvas(canvas);
+    }
+
     for (const quality of qualitySteps) {
       lastEncoded = canvas.toDataURL(mimeType, quality);
       if (lastEncoded.length <= options.maxDataUrlBytes) {
@@ -110,7 +125,7 @@ async function decodeWithImageElement(file: File): Promise<HTMLImageElement> {
 }
 
 /**
- * Decodes, resizes, and compresses a user-selected image file into a compact WebP (or JPEG) data URL.
+ * Decodes, resizes, and compresses a user-selected image file into a compact WebP (or JPEG/PNG) data URL.
  */
 export async function compressImageFile(
   file: File,
@@ -121,6 +136,7 @@ export async function compressImageFile(
     maxDataUrlBytes: opts.maxDataUrlBytes ?? 28000,
     initialQuality: opts.initialQuality ?? 0.82,
     square: opts.square ?? true,
+    transparentBackground: opts.transparentBackground ?? false,
   };
 
   if (typeof createImageBitmap === 'function') {

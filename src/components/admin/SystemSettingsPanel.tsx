@@ -14,7 +14,7 @@ import { MemberAvatar } from '../common/MemberAvatar';
 import { UserManagement } from '../UserManagement';
 import { ProximitySimulator } from '../simulator/ProximitySimulator';
 import { compressImageFile } from '../../utils/imageCompression';
-import { resolveDisplayImageUrl } from '../../utils/imageUrl';
+import { ChurchLogoImage } from '../common/ChurchLogoImage';
 import {
   SystemSettings,
   ChurchGroup,
@@ -398,8 +398,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
       const compressed = await compressImageFile(file, {
         maxDimension: 256,
         maxDataUrlBytes: 28000,
-        initialQuality: 0.86,
+        initialQuality: 0.88,
         square: false,
+        transparentBackground: true,
       });
       hasChangesRef.current = true;
       setHasChanges(true);
@@ -2338,17 +2339,18 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             </div>
 
             <div className="rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center gap-3.5">
-              <div className="w-14 h-14 rounded-2xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] flex items-center justify-center overflow-hidden shrink-0 p-1 shadow-xs">
-                {resolveDisplayImageUrl(formData.churchLogoUrl, 'thumb') ? (
-                  <img
-                    src={resolveDisplayImageUrl(formData.churchLogoUrl, 'thumb')!}
-                    alt={formData.churchName ? `${formData.churchName} logo` : 'Church logo'}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain rounded-xl"
-                  />
-                ) : (
-                  <Building2 className="w-6 h-6 text-[#6D5CF2]" />
-                )}
+              <div className="w-14 h-14 rounded-2xl bg-transparent flex items-center justify-center overflow-hidden shrink-0">
+                <ChurchLogoImage
+                  src={formData.churchLogoUrl}
+                  alt={formData.churchName ? `${formData.churchName} logo` : 'Church logo'}
+                  lightSurface
+                  fallback={
+                    <div className="w-full h-full rounded-2xl border border-dashed border-[#D3D6EC] dark:border-[#2D2D55] flex items-center justify-center">
+                      <Building2 className="w-6 h-6 text-[#6D5CF2]" />
+                    </div>
+                  }
+                  className="w-full h-full object-contain"
+                />
               </div>
 
               <div className="flex-1 min-w-0 space-y-2">

@@ -127,6 +127,45 @@ body::-webkit-scrollbar {
   will-change: transform, opacity;
 }
 
+@keyframes ekkle-logo-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.ekkle-logo-marquee {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 6%,
+    #000 94%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent 0%,
+    #000 6%,
+    #000 94%,
+    transparent 100%
+  );
+}
+
+.ekkle-logo-marquee-track {
+  animation-name: ekkle-logo-marquee;
+  animation-duration: 28s;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.ekkle-logo-marquee:hover .ekkle-logo-marquee-track,
+.ekkle-logo-marquee:focus-within .ekkle-logo-marquee-track {
+  animation-play-state: paused;
+}
+
 .font-display {
   font-family: 'Fraunces', Georgia, serif;
 }

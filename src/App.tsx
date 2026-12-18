@@ -13,7 +13,11 @@ import { ChangePasswordModal } from './components/auth/ChangePasswordModal';
 import { SessionTimeoutModal } from './components/auth/SessionTimeoutModal';
 import { Download, KeyRound, X } from 'lucide-react';
 import { PublicLandingPage } from './components/landing/PublicLandingPage';
-import { isPublicLandingLocation } from './utils/authRoute';
+import { LandingLegalPage } from './components/landing/LandingLegalPage';
+import {
+  isPublicLandingLocation,
+  resolvePublicLegalPageFromLocation,
+} from './utils/authRoute';
 import { canMonitorPastoralCare } from './constants/portfolios';
 import { usePWAInstall } from './hooks/usePWAInstall';
 
@@ -49,6 +53,17 @@ const EkklesphereMain: React.FC = () => {
     window.history.pushState({}, '', nextUrl);
     setLocationKey(`${url.pathname}${url.search}`);
     window.dispatchEvent(new PopStateEvent('popstate'));
+    if (url.hash) {
+      const targetId = url.hash.replace(/^#/, '');
+      window.setTimeout(() => {
+        const el = document.getElementById(targetId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }, 60);
+    } else {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
   }, []);
 
   const [currentPathname, currentSearch = ''] = locationKey.split('?');
@@ -61,9 +76,18 @@ const EkklesphereMain: React.FC = () => {
     setLocationKey('/');
   }, [isLegacyHomePath]);
 
+  const legalPage = resolvePublicLegalPageFromLocation(
+    currentPathname,
+    currentSearch ? `?${currentSearch}` : ''
+  );
+
   const isPublicRoot =
     isLegacyHomePath ||
     isPublicLandingLocation(currentPathname, currentSearch ? `?${currentSearch}` : '');
+
+  if (legalPage) {
+    return <LandingLegalPage activePage={legalPage} onNavigate={navigateTo} />;
+  }
 
   if (isPublicRoot) {
     return <PublicLandingPage onNavigate={navigateTo} />;

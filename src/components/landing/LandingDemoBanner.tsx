@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import type { ConsolePlan, LandingPageConfig } from '../../types/ekklesphere';
+import demoWorshipImg from '../../assets/images/demo_worship_gathering_1797529912343.jpg';
 
 interface LandingDemoBannerProps {
   onNavigate: (path: string) => void;
@@ -15,6 +16,8 @@ export const LandingDemoBanner: React.FC<LandingDemoBannerProps> = ({
   landingConfig,
   plans = [],
 }) => {
+  const [bannerError, setBannerError] = useState(false);
+
   const handleRouteClick = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
     e.preventDefault();
@@ -24,7 +27,7 @@ export const LandingDemoBanner: React.FC<LandingDemoBannerProps> = ({
   return (
     <section id="demo" className="bg-[#eee8dc] py-16 sm:py-24">
       <div className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-14 space-y-10">
-        {/* Live Commercial Plans Catalog synchronized from Supabase public.plans */}
+        {/* Live Commercial Plans Catalog */}
         {plans.length > 0 && (
           <div id="pricing" className="grid grid-cols-1 gap-4 md:grid-cols-3">
             {plans.map((plan) => (
@@ -67,22 +70,50 @@ export const LandingDemoBanner: React.FC<LandingDemoBannerProps> = ({
           </div>
         )}
 
-        <div className="relative grid min-h-[420px] grid-cols-1 items-center overflow-hidden rounded-xl bg-[#0b1f33] p-8 sm:p-12 lg:grid-cols-12 lg:p-16 text-[#fffdf9]">
-          {/* Content Div */}
-          <div className="relative z-10 lg:col-span-7">
-            <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#aeb5b6]">
+        {/* Full-Width Closing Sanctuary Worship CTA Banner */}
+        <div className="relative flex min-h-[440px] sm:min-h-[480px] items-center overflow-hidden rounded-2xl bg-[#0b1f33] p-8 sm:p-12 lg:p-16 text-[#fffdf9] shadow-[0_28px_70px_rgba(11,31,51,0.18)]">
+          {/* Atmospheric sanctuary worship photograph backdrop */}
+          <div className="absolute inset-0">
+            {!bannerError ? (
+              <img
+                src={demoWorshipImg}
+                alt="Vibrant church congregation gathered together inside a warm sunlit wood-and-glass sanctuary auditorium"
+                referrerPolicy="no-referrer"
+                decoding="async"
+                onError={() => setBannerError(true)}
+                className="h-full w-full object-cover object-center select-none"
+              />
+            ) : (
+              <div
+                aria-hidden="true"
+                className="h-full w-full bg-gradient-to-br from-[#0b1f33] via-[#132f4a] to-[#23435d]"
+              />
+            )}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-r from-[#071524]/95 via-[#071524]/82 to-[#071524]/30"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-t from-[#071524]/75 via-transparent to-[#071524]/35"
+            />
+          </div>
+
+          {/* High-contrast CTA Content */}
+          <div className="relative z-10 max-w-[560px]">
+            <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#f4d58b]">
               {landingConfig?.contactSalesEmail
                 ? `Direct line · ${landingConfig.contactSalesEmail}`
                 : 'Start with a conversation'}
             </div>
-            <h2 className="mt-4 text-[clamp(2.5rem,5vw,4.25rem)] font-bold leading-[0.98] tracking-[-0.04em] text-[#fffdf9] text-balance">
+            <h2 className="mt-4 text-[clamp(2.5rem,5vw,4.25rem)] font-bold leading-[0.98] tracking-[-0.04em] text-[#fffdf9] text-balance drop-shadow-[0_2px_16px_rgba(7,21,36,0.5)]">
               Give your team
               <br />
-              <em className="font-display font-normal italic">room to lead.</em>
+              <em className="font-display font-normal italic text-[#f4d58b]">room to lead.</em>
             </h2>
-            <p className="mt-5 max-w-[390px] text-base leading-relaxed text-[#b9c0c0]">
-              See how Ekklesphere can fit the way your church already works—and the way you want
-              to grow.
+            <p className="mt-5 max-w-[420px] text-base leading-relaxed text-[#e6edf5]">
+              See how Ekklesphere fits the way your church already welcomes people—and helps your
+              ministry grow with care.
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-5">
@@ -98,7 +129,7 @@ export const LandingDemoBanner: React.FC<LandingDemoBannerProps> = ({
               <a
                 href="/app?auth=login"
                 onClick={(e) => handleRouteClick(e, '/app?auth=login')}
-                className="border-b border-[#78838a] pb-0.5 text-xs font-semibold text-[#dfe2dc] transition-colors hover:border-[#f0bf55] hover:text-white"
+                className="border-b border-white/60 pb-0.5 text-xs font-semibold text-white transition-colors hover:border-[#f0bf55] hover:text-[#f0bf55]"
               >
                 Sign in
               </a>
@@ -106,36 +137,10 @@ export const LandingDemoBanner: React.FC<LandingDemoBannerProps> = ({
               <button
                 type="button"
                 onClick={onOpenDemo}
-                className="border-b border-[#78838a] pb-0.5 text-xs font-semibold text-[#dfe2dc] transition-colors hover:border-[#f0bf55] hover:text-white cursor-pointer"
+                className="border-b border-white/60 pb-0.5 text-xs font-semibold text-white transition-colors hover:border-[#f0bf55] hover:text-[#f0bf55] cursor-pointer"
               >
                 Book a personal demo
               </button>
-            </div>
-          </div>
-
-          {/* Orbit Decorative Div */}
-          <div
-            aria-hidden="true"
-            className="pointer-events-none relative mt-10 h-64 lg:col-span-5 lg:mt-0 lg:h-full"
-          >
-            <div className="absolute right-[-60px] top-1/2 h-[420px] w-[420px] -translate-y-1/2 sm:h-[520px] sm:w-[520px]">
-              <div className="absolute left-1/2 top-1/2 h-56 w-56 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#f4d58b]/20" />
-              <div className="absolute left-1/2 top-1/2 h-96 w-96 -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#f4d58b]/20" />
-              <div className="absolute left-1/2 top-1/2 h-[500px] w-[500px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#f4d58b]/20" />
-
-              <div className="absolute left-1/2 top-1/2 grid h-20 w-20 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-[#e1ad3f] text-2xl text-[#0b1f33] ring-[16px] ring-[#e1ad3f]/10">
-                ✦
-              </div>
-
-              <span className="absolute left-[22%] top-[24%] text-xs tracking-wider text-[#cdd0c8]">
-                People
-              </span>
-              <span className="absolute right-[15%] top-[68%] text-xs tracking-wider text-[#cdd0c8]">
-                Plans
-              </span>
-              <span className="absolute bottom-[12%] left-[34%] text-xs tracking-wider text-[#cdd0c8]">
-                Care
-              </span>
             </div>
           </div>
         </div>

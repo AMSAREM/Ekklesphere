@@ -18211,6 +18211,106 @@ ${lead.message}` : null,
     }
   }
 );
+var publicDataDeletionSchema = import_zod2.z.object({
+  fullName: import_zod2.z.string().trim().min(2, "Please provide your full name.").max(140),
+  email: import_zod2.z.string().trim().email("Please provide a valid email address.").max(160),
+  phone: import_zod2.z.string().trim().max(40).optional(),
+  churchName: import_zod2.z.string().trim().max(160).optional().default(""),
+  deletionScope: import_zod2.z.enum([
+    "full_account_and_profile",
+    "attendance_and_geofence_logs",
+    "communications_and_sms_logs",
+    "member_directory_only"
+  ]).optional().default("full_account_and_profile"),
+  message: import_zod2.z.string().trim().max(2e3).optional()
+});
+var DELETION_SCOPE_LABELS = {
+  full_account_and_profile: "Complete account, member profile & check-in records",
+  attendance_and_geofence_logs: "Attendance & campus check-in verification history only",
+  communications_and_sms_logs: "SMS & email delivery preferences / logs",
+  member_directory_only: "Church directory listing removal"
+};
+app.post(
+  "/api/public/data-deletion",
+  landingLeadSubmissionLimiter,
+  async (req, res) => {
+    const parsed = publicDataDeletionSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Please check the required fields."
+      });
+    }
+    const scopeLabel = DELETION_SCOPE_LABELS[parsed.data.deletionScope];
+    const resolvedChurchName = parsed.data.churchName?.trim() || "Direct Member / Former Visitor Request";
+    const combinedMessage = [
+      `Requested scope: ${scopeLabel}`,
+      parsed.data.message?.trim() ? `Details: ${parsed.data.message.trim()}` : null
+    ].filter(Boolean).join("\n");
+    try {
+      const lead = await platformStore.createLandingLead({
+        leadType: "contact_inquiry",
+        email: parsed.data.email,
+        fullName: parsed.data.fullName,
+        phone: parsed.data.phone || void 0,
+        churchName: resolvedChurchName,
+        interest: "Data Deletion Request (Act 843)",
+        message: combinedMessage,
+        sourceSection: "legal_data_deletion",
+        metadata: {
+          deletionScope: parsed.data.deletionScope,
+          ipAddress: getClientIpKey(req),
+          userAgent: String(req.headers["user-agent"] || "").slice(0, 180)
+        }
+      });
+      await platformStore.appendAuditLog({
+        actorEmail: lead.email,
+        actorRole: "public_visitor",
+        action: "privacy.public_deletion_requested",
+        targetType: "landing_lead",
+        targetId: lead.id,
+        metadata: {
+          churchName: lead.churchName,
+          deletionScope: parsed.data.deletionScope
+        },
+        ipAddress: getClientIpKey(req)
+      });
+      const landingCfg = await platformStore.getLandingConfig().catch(() => null);
+      if (landingCfg?.contactSalesEmail && process.env.RESEND_API_KEY) {
+        const subject = `[Ekklesphere Privacy] Data Deletion Request (${lead.id})`;
+        const body = [
+          `Reference ID: ${lead.id}`,
+          `Requester: ${parsed.data.fullName}`,
+          `Email: ${parsed.data.email}`,
+          parsed.data.phone ? `Phone: ${parsed.data.phone}` : null,
+          `Church / Ministry: ${resolvedChurchName}`,
+          `Scope: ${scopeLabel}`,
+          parsed.data.message ? `Notes:
+${parsed.data.message}` : null
+        ].filter(Boolean).join("\n");
+        sendResendEmail({
+          to: [landingCfg.contactSalesEmail],
+          subject,
+          text: body,
+          html: buildHtmlFromPlainText(subject, body, "Ekklesphere Privacy Office"),
+          replyTo: parsed.data.email
+        }).catch(() => {
+        });
+      }
+      return res.status(201).json({
+        ok: true,
+        referenceId: lead.id,
+        status: "received",
+        submittedAt: lead.createdAt
+      });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "data_deletion_request_failed",
+        message: err?.message || "Unable to log your data deletion request right now. Please try again."
+      });
+    }
+  }
+);
 app.get(
   "/api/organisation/my-usage",
   requireAuthRole("admin", "pastor", "finance", "super_admin", "creator"),

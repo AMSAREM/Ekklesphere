@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
+import teamPlanningImg from '../../assets/images/platform_service_planning_1797529911651.jpg';
 
 const MOMENT_SLIDES = [
   {
@@ -21,8 +22,8 @@ const MOMENT_SLIDES = [
     caption: 'Community & belonging',
   },
   {
-    src: '/landing-page/images/ekklesphere-team.jpg',
-    alt: 'A diverse church leadership team collaborating around a table',
+    src: teamPlanningImg,
+    alt: 'Church ministry leaders collaborating around a sunlit table with service schedules and tablets',
     index: '03 / 03',
     title: 'Move with context.',
     description:
@@ -33,6 +34,7 @@ const MOMENT_SLIDES = [
 
 export const LandingMomentsSlider: React.FC = () => {
   const [activeSlide, setActiveSlide] = useState(0);
+  const [failedSlides, setFailedSlides] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -46,11 +48,12 @@ export const LandingMomentsSlider: React.FC = () => {
   };
 
   const slide = MOMENT_SLIDES[activeSlide];
+  const hasFailed = Boolean(failedSlides[slide.index]);
 
   return (
     <section id="moments" className="bg-[#f7f3ec] py-16 sm:py-24 lg:py-28">
       <div className="mx-auto max-w-[1360px] px-5 sm:px-8 lg:px-14">
-        {/* Heading Div */}
+        {/* Heading */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:items-end lg:gap-12">
           <div className="lg:col-span-7">
             <div className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#647180]">
@@ -71,24 +74,35 @@ export const LandingMomentsSlider: React.FC = () => {
           </div>
         </div>
 
-        {/* Slider Card Div */}
+        {/* Slider Card */}
         <div
           aria-roledescription="carousel"
           aria-label="Ministry moments"
           className="mt-10"
         >
           <div className="grid grid-cols-1 overflow-hidden rounded-xl bg-[#e8e0d4] lg:grid-cols-12">
-            <div className="lg:col-span-8 h-64 sm:h-80 lg:h-[420px] overflow-hidden bg-[#c5d4d8]">
-              <img
-                key={slide.src}
-                src={slide.src}
-                alt={slide.alt}
-                className="h-full w-full object-cover saturate-[0.78] contrast-[0.96] transition-transform duration-500"
-              />
+            <div className="lg:col-span-8 h-64 sm:h-80 lg:h-[440px] overflow-hidden bg-[#c5d4d8]">
+              {!hasFailed ? (
+                <img
+                  key={slide.index}
+                  src={slide.src}
+                  alt={slide.alt}
+                  referrerPolicy="no-referrer"
+                  decoding="async"
+                  onError={() =>
+                    setFailedSlides((prev) => ({ ...prev, [slide.index]: true }))
+                  }
+                  className="h-full w-full object-cover object-[center_24%] transition-transform duration-500"
+                />
+              ) : (
+                <div className="grid h-full w-full place-items-center bg-[#0b1f33] p-8 text-center text-[#fffdf9]">
+                  <span className="font-display text-2xl italic">{slide.title}</span>
+                </div>
+              )}
             </div>
 
             <div className="lg:col-span-4 flex flex-col justify-center bg-[#e8e0d4] p-7 sm:p-10 lg:p-12">
-              <div className="text-[11px] font-bold uppercase tracking-[0.15em] text-[#7a6d5e]">
+              <div className="text-[11px] font-bold uppercase tracking-[0.15em] tabular-nums text-[#7a6d5e]">
                 {slide.index}
               </div>
               <h3 className="mt-4 text-3xl sm:text-4xl font-bold leading-[1.04] tracking-tight text-[#0b1f33]">
@@ -101,7 +115,7 @@ export const LandingMomentsSlider: React.FC = () => {
             </div>
           </div>
 
-          {/* Controls Div */}
+          {/* Controls */}
           <div className="mt-5 flex items-center justify-between">
             <div className="flex items-center gap-2" role="tablist" aria-label="Choose a ministry moment">
               {MOMENT_SLIDES.map((item, idx) => {
@@ -114,7 +128,7 @@ export const LandingMomentsSlider: React.FC = () => {
                     aria-selected={isActive}
                     aria-label={`Show moment ${idx + 1}`}
                     onClick={() => setActiveSlide(idx)}
-                    className={`h-1 transition-all ${
+                    className={`h-1 transition-all cursor-pointer ${
                       isActive ? 'w-14 bg-[#e1ad3f]' : 'w-8 bg-[#d2cbc0] hover:bg-[#b5ada1]'
                     }`}
                   />
@@ -127,7 +141,7 @@ export const LandingMomentsSlider: React.FC = () => {
                 type="button"
                 onClick={() => stepSlide(-1)}
                 aria-label="Previous moment"
-                className="grid h-10 w-10 place-items-center rounded-full border border-[#cfc7ba] text-[#0b1f33] transition-colors hover:bg-[#0b1f33] hover:text-white"
+                className="grid h-10 w-10 place-items-center rounded-full border border-[#cfc7ba] text-[#0b1f33] transition-colors hover:bg-[#0b1f33] hover:text-white cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4" />
               </button>
@@ -135,7 +149,7 @@ export const LandingMomentsSlider: React.FC = () => {
                 type="button"
                 onClick={() => stepSlide(1)}
                 aria-label="Next moment"
-                className="grid h-10 w-10 place-items-center rounded-full border border-[#cfc7ba] text-[#0b1f33] transition-colors hover:bg-[#0b1f33] hover:text-white"
+                className="grid h-10 w-10 place-items-center rounded-full border border-[#cfc7ba] text-[#0b1f33] transition-colors hover:bg-[#0b1f33] hover:text-white cursor-pointer"
               >
                 <ArrowRight className="h-4 w-4" />
               </button>
