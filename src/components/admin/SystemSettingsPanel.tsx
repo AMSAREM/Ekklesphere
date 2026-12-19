@@ -56,6 +56,8 @@ import {
   sanitizeCustomGroupCategories,
 } from '../../shared/groupCategories';
 import { resolveMemberBirthFields } from '../../utils/birthMonth';
+import { getSettingsTabSeo } from '../../shared/seoConfig';
+import { usePageSeo } from '../../utils/seoManager';
 import {
   Building2,
   Radio,
@@ -174,6 +176,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(
     requestedSettingsTab?.tab || 'general'
+  );
+  usePageSeo(
+    getSettingsTabSeo(activeTab, systemSettings.churchName),
+    !isModal
   );
 
   const structureAnalytics = useMemo(

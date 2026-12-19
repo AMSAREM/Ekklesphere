@@ -1,0 +1,11 @@
+User-agent: *
+Allow: /
+Allow: /app
+Allow: /login
+Allow: /signup
+Allow: /llms.txt
+Disallow: /api/
+Disallow: /creator
+Disallow: /console
+
+Sitemap: /sitemap.xml

@@ -16,11 +16,14 @@ import {
 } from 'lucide-react';
 import type { LicenseTier } from '../../types/ekklesphere';
 import { AuthTabMode, resolveAuthTabFromLocation } from '../../utils/authRoute';
+import { getAuthTabSeo } from '../../shared/seoConfig';
+import { usePageSeo } from '../../utils/seoManager';
 import { BrandLogo } from '../common/BrandLogo';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 
 interface UnifiedAuthScreenProps {
   initialTab?: AuthTabMode;
+  isCreatorGate?: boolean;
   onBackToLanding?: () => void;
 }
 
@@ -75,6 +78,7 @@ const GoogleMark: React.FC<{ className?: string }> = ({ className = 'w-4 h-4 shr
 
 export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
   initialTab,
+  isCreatorGate = false,
   onBackToLanding,
 }) => {
   const {
@@ -93,6 +97,13 @@ export const UnifiedAuthScreen: React.FC<UnifiedAuthScreenProps> = ({
 
   const [activeTab, setActiveTab] = useState<AuthTabMode>(() =>
     initialTab || resolveAuthTabFromLocation()
+  );
+
+  usePageSeo(
+    getAuthTabSeo(activeTab, {
+      isCreatorGate,
+      churchName: systemSettings.churchName,
+    })
   );
   const [sceneImageError, setSceneImageError] = useState<Record<string, boolean>>({});
 

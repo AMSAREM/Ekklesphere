@@ -36,6 +36,7 @@ import {
   ArkeselOverviewSummary,
   ResendDomainInfo,
   ResendOverviewSummary,
+  VisitorCaptureInput,
 } from '../types/ekklesphere';
 import { canMonitorPastoralCare } from '../constants/portfolios';
 import {
@@ -422,6 +423,15 @@ interface EkklesphereContextType {
   serviceVisitorsCount: number;
   refreshMembers: () => Promise<void>;
   addVisitor: (name: string, phone: string, howHeard: string, preferredGroupName?: string) => Promise<void>;
+  captureVisitor: (payload: VisitorCaptureInput) => Promise<{
+    ok: boolean;
+    visitor?: Person;
+    followupTask?: FollowupTask;
+    checkedIn?: boolean;
+    assignedToName?: string;
+    dueOn?: string;
+    error?: string;
+  }>;
   addMember: (memberData: Omit<Person, 'id' | 'tenantId' | 'avatarInitials' | 'joinedOn'>) => Promise<Person>;
   validateMemberImportRemote: (
     candidateMembers: Record<string, unknown>[],
@@ -3285,28 +3295,107 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     } catch {}
   };
 
-  const addVisitor = async (
-    name: string,
-    phone: string,
-    howHeard: string,
-    preferredGroupName?: string
-  ): Promise<void> => {
-    const parts = name.trim().split(' ');
-    const firstName = parts[0] || 'Visitor';
-    const lastName = parts.slice(1).join(' ') || 'Guest';
-    const cleanDigits = phone ? phone.replace(/\D/g, '') : '';
-    const formattedPhone = phone
-      ? phone.startsWith('+')
-        ? phone.trim()
+  const captureVisitor = async (
+    payload: VisitorCaptureInput
+  ): Promise<{
+    ok: boolean;
+    visitor?: Person;
+    followupTask?: FollowupTask;
+    checkedIn?: boolean;
+    assignedToName?: string;
+    dueOn?: string;
+    error?: string;
+  }> => {
+    const rawFullName = String(payload.fullName || '').trim();
+    const parts = rawFullName.split(/\s+/).filter(Boolean);
+    const firstName = String(payload.firstName || '').trim() || parts[0] || 'Visitor';
+    const lastName = String(payload.lastName || '').trim() || parts.slice(1).join(' ') || 'Guest';
+    const displayName = `${firstName} ${lastName}`.trim();
+    const rawPhone = String(payload.phone || '').trim();
+    const cleanDigits = rawPhone ? rawPhone.replace(/\D/g, '') : '';
+    const formattedPhone = rawPhone
+      ? rawPhone.startsWith('+')
+        ? rawPhone
         : cleanDigits.startsWith('0')
         ? `+233${cleanDigits.slice(1)}`
         : `+233${cleanDigits}`
       : undefined;
 
-    const cleanPreferred = preferredGroupName?.trim();
+    const cleanHowHeard = String(payload.howHeard || 'Walked past campus').trim();
+    const cleanPreferred = payload.preferredGroupName?.trim();
     const matchedPreferredGroup = cleanPreferred
       ? churchGroups.find((g) => g.name.trim().toLowerCase() === cleanPreferred.toLowerCase())
       : undefined;
+
+    try {
+      const res = await fetch('/api/visitors/capture', {
+        method: 'POST',
+        headers: getAuthHeaders(),
+        body: JSON.stringify({
+          ...payload,
+          firstName,
+          lastName,
+          fullName: displayName,
+          phone: formattedPhone || rawPhone || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.visitor) {
+        const normalizedVisitor = normalizePersonRecord(data.visitor);
+        setMembers((prev) => {
+          const updated = [normalizedVisitor, ...prev.filter((m) => m.id !== normalizedVisitor.id)];
+          try {
+            localStorage.setItem('ekklesphere_members', JSON.stringify(updated));
+          } catch {}
+          return updated;
+        });
+
+        if (data.followupTask) {
+          setFollowupTasks((prev) => [
+            data.followupTask as FollowupTask,
+            ...prev.filter((t) => t.id !== data.followupTask.id),
+          ]);
+        }
+
+        if (data.checkedIn && !isPlaceholderServiceId(activeServiceId)) {
+          fetch(`/api/live-checkins?serviceId=${encodeURIComponent(activeServiceId)}`, {
+            headers: getAuthHeaders(),
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((rows) => {
+              if (Array.isArray(rows)) {
+                setAttendanceRecords(rows);
+              }
+            })
+            .catch(() => {});
+        }
+
+        void fetchMyLeaderReminders();
+        const assigneeLabel = data.assignedToName || data.followupTask?.assignedToName || 'Pastoral Care';
+        const dueLabel = data.dueOn || data.followupTask?.dueOn || 'within 24h';
+        showToast(
+          `${displayName} saved${data.checkedIn ? ' & checked in' : ''}! Follow-up assigned to ${assigneeLabel} (${dueLabel}).`
+        );
+
+        return {
+          ok: true,
+          visitor: normalizedVisitor,
+          followupTask: data.followupTask as FollowupTask | undefined,
+          checkedIn: Boolean(data.checkedIn),
+          assignedToName: assigneeLabel,
+          dueOn: dueLabel,
+        };
+      }
+
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        const msg = data?.message || 'Could not save visitor record.';
+        showToast(msg);
+        return { ok: false, error: msg };
+      }
+    } catch {
+      // Offline / unreachable fallback below
+    }
+
     const assignedCellGroup =
       matchedPreferredGroup && matchedPreferredGroup.category !== 'ministry'
         ? matchedPreferredGroup.name
@@ -3316,78 +3405,72 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         ? matchedPreferredGroup.name
         : undefined;
 
-    let savedPerson: Person | null = null;
-    try {
-      const res = await fetch('/api/members', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          firstName,
-          lastName,
-          phoneE164: formattedPhone,
-          status: 'visitor',
-          officerName: 'Guest',
-          homeCellGroup: assignedCellGroup,
-          groupName: matchedPreferredGroup ? matchedPreferredGroup.name : 'First-time Visitor',
-          ...(assignedDepartment ? { department: assignedDepartment } : {}),
-          autoCheckinOptedIn: false,
-          consecutiveAbsences: 0,
-          remarks: `Heard via: ${howHeard}`,
-          notes: `Heard via: ${howHeard}`,
-        }),
-      });
+    const summaryNotes = [
+      `Heard via: ${cleanHowHeard}`,
+      payload.invitedBy?.trim() ? `Invited / visited by: ${payload.invitedBy.trim()}` : null,
+      payload.placeOfResidence?.trim() ? `Residence: ${payload.placeOfResidence.trim()}` : null,
+      payload.specificLocation?.trim() ? `Landmark: ${payload.specificLocation.trim()}` : null,
+      payload.preferredVisitTime?.trim() ? `Best time: ${payload.preferredVisitTime.trim()}` : null,
+      payload.prayerRequest?.trim() ? `Prayer request: ${payload.prayerRequest.trim()}` : null,
+      payload.visitNotes?.trim() ? `Notes: ${payload.visitNotes.trim()}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
 
-      if (res.ok) {
-        savedPerson = normalizePersonRecord(await res.json());
-      }
-    } catch {
-      // offline or serverless fallback
-    }
-
-    if (!savedPerson) {
-      const fallbackId = `vis-${Date.now()}`;
-      savedPerson = {
-        id: fallbackId,
-        tenantId: '00000000-0000-0000-0000-000000000001',
-        firstName,
-        lastName,
-        phoneE164: formattedPhone || '+233200000000',
-        status: 'visitor',
-        officerName: 'Guest',
-        homeCellGroup: assignedCellGroup,
-        groupName: matchedPreferredGroup ? matchedPreferredGroup.name : 'First-time Visitor',
-        department: assignedDepartment,
-        autoCheckinOptedIn: false,
-        consecutiveAbsences: 0,
-        remarks: `Heard via: ${howHeard}`,
-        notes: `Heard via: ${howHeard}`,
-        avatarInitials: `${firstName[0] || 'V'}${lastName[0] || 'G'}`.toUpperCase(),
-        joinedOn: new Date().toISOString().split('T')[0],
-      } as Person;
-    }
+    const fallbackId = `vis-${Date.now()}`;
+    const savedPerson = normalizePersonRecord({
+      id: fallbackId,
+      tenantId: '00000000-0000-0000-0000-000000000001',
+      firstName,
+      lastName,
+      phoneE164: formattedPhone || '+233200000000',
+      email: payload.email?.trim() || undefined,
+      gender: payload.gender || undefined,
+      status: 'visitor',
+      officerName: 'Guest',
+      homeCellGroup: assignedCellGroup,
+      groupName: matchedPreferredGroup ? matchedPreferredGroup.name : 'First-time Visitor',
+      department: assignedDepartment,
+      placeOfResidence: payload.placeOfResidence?.trim() || undefined,
+      specificLocation: payload.specificLocation?.trim() || undefined,
+      residentialDigitalAddress: payload.residentialDigitalAddress?.trim() || undefined,
+      howHeard: cleanHowHeard,
+      invitedBy: payload.invitedBy?.trim() || undefined,
+      prayerRequest: payload.prayerRequest?.trim() || undefined,
+      preferredVisitTime: payload.preferredVisitTime?.trim() || undefined,
+      visitChannel: payload.visitChannel || 'visitation_team',
+      collectedBy: payload.collectedBy || currentUser?.name || 'Visitation Team',
+      autoCheckinOptedIn: false,
+      consecutiveAbsences: 0,
+      remarks: summaryNotes,
+      notes: summaryNotes,
+      avatarInitials: `${firstName[0] || 'V'}${lastName[0] || 'G'}`.toUpperCase(),
+      joinedOn: new Date().toISOString().split('T')[0],
+    });
 
     setMembers((prev) => {
-      const updated = [savedPerson!, ...prev.filter((m) => m.id !== savedPerson!.id)];
+      const updated = [savedPerson, ...prev.filter((m) => m.id !== savedPerson.id)];
       try {
         localStorage.setItem('ekklesphere_members', JSON.stringify(updated));
       } catch {}
       return updated;
     });
 
-    // Check them in only if a scheduled service is live within its active window
-    const visitorEligibility = evaluateServiceCheckInEligibility(
-      services,
-      activeServiceId,
-      currentService,
-      {
-        nowMs: Date.now(),
-        defaultAllowanceMinutes: systemSettings.dwellTimeMinutes,
+    let didCheckIn = false;
+    if (payload.checkInNow !== false) {
+      const visitorEligibility = evaluateServiceCheckInEligibility(
+        services,
+        activeServiceId,
+        currentService,
+        {
+          nowMs: Date.now(),
+          defaultAllowanceMinutes: systemSettings.dwellTimeMinutes,
+        }
+      );
+      if (visitorEligibility.eligible) {
+        checkInPerson(savedPerson.id, 'usher', 95, `Visitor registration. Heard via ${cleanHowHeard}`);
+        didCheckIn = true;
       }
-    );
-    if (visitorEligibility.eligible) {
-      checkInPerson(savedPerson.id, 'usher', 95, `Visitor registration. Heard via ${howHeard}`);
-    } else {
-      showToast(`Visitor registered. Check-in skipped: ${visitorEligibility.message}`);
     }
 
     const resolvedVisitorRouting = resolveFollowupAssignee(
@@ -3408,36 +3491,33 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       systemSettings.absenteeThresholdServices
     );
 
-    // Create visitor follow-up task in Supabase
-    try {
-      const taskRes = await fetch('/api/followup-tasks', {
-        method: 'POST',
-        headers: getAuthHeaders(),
-        body: JSON.stringify({
-          personId: savedPerson!.id,
-          personName: name,
-          groupName: matchedPreferredGroup?.name || 'Visitors Welcome Team',
-          reason: 'first_timer',
-          assignedToName: visitorAssignee,
-          dueOn: visitorDueOn,
-          notes: `First-time visitor check-in (${howHeard})${
-            matchedPreferredGroup ? ` · Interest: ${matchedPreferredGroup.name}` : ''
-          }`,
-        }),
-      });
-      if (taskRes.ok) {
-        const taskData = await taskRes.json().catch(() => null);
-        if (taskData?.task) {
-          setFollowupTasks((prev) => [taskData.task, ...prev]);
-        }
-      }
-    } catch {
-      // transient network failure ignored
-    }
-
     showToast(
-      `${name} saved to directory! Follow-up assigned to ${visitorAssignee} (${visitorDueOn}).`
+      `${displayName} saved locally! Follow-up assigned to ${visitorAssignee} (${visitorDueOn}).`
     );
+
+    return {
+      ok: true,
+      visitor: savedPerson,
+      checkedIn: didCheckIn,
+      assignedToName: visitorAssignee,
+      dueOn: visitorDueOn,
+    };
+  };
+
+  const addVisitor = async (
+    name: string,
+    phone: string,
+    howHeard: string,
+    preferredGroupName?: string
+  ): Promise<void> => {
+    await captureVisitor({
+      fullName: name,
+      phone,
+      howHeard,
+      preferredGroupName,
+      visitChannel: 'usher_desk',
+      checkInNow: true,
+    });
   };
 
   const addMember = async (
@@ -6548,6 +6628,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       serviceVisitorsCount,
       refreshMembers,
       addVisitor,
+      captureVisitor,
       addMember,
       validateMemberImportRemote,
       batchImportMembers,

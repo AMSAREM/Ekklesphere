@@ -11,6 +11,8 @@ import { LandingDemoBanner } from './LandingDemoBanner';
 import { LandingFooter } from './LandingFooter';
 import { LandingDemoModal, LandingQuickPanel } from './LandingModals';
 import { isSafeAppRouteTarget } from '../../utils/authRoute';
+import { DEFAULT_SEO } from '../../shared/seoConfig';
+import { usePageSeo } from '../../utils/seoManager';
 import type {
   ConsolePlan,
   LandingPageConfig,
@@ -23,6 +25,7 @@ interface PublicLandingPageProps {
 }
 
 export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onNavigate }) => {
+  usePageSeo(DEFAULT_SEO);
   const [isDemoOpen, setIsDemoOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'demo' | 'contact'>('demo');
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);

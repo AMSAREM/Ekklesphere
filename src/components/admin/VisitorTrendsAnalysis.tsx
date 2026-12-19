@@ -13,6 +13,7 @@ import {
 import {
   ArrowUpRight,
   CheckCircle2,
+  QrCode,
   UserCheck,
   UserPlus,
 } from 'lucide-react';
@@ -33,6 +34,8 @@ type VisitorFilterMode = 'all' | 'first_timer' | 'returning' | 'needs_followup';
 
 interface VisitorTrendsAnalysisProps {
   onOpenVisitorDirectory?: () => void;
+  onLogVisitor?: () => void;
+  onOpenVisitorQr?: () => void;
 }
 
 interface CustomVisitorTooltipProps {
@@ -84,6 +87,8 @@ const VisitorWeeklyTooltip: React.FC<CustomVisitorTooltipProps> = ({ active, pay
 
 export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
   onOpenVisitorDirectory,
+  onLogVisitor,
+  onOpenVisitorQr,
 }) => {
   const {
     theme,
@@ -258,11 +263,33 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
             ))}
           </div>
 
+          {onLogVisitor && (
+            <button
+              type="button"
+              onClick={onLogVisitor}
+              className="inline-flex items-center gap-1 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Log Visitor</span>
+            </button>
+          )}
+
+          {onOpenVisitorQr && (
+            <button
+              type="button"
+              onClick={onOpenVisitorQr}
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] px-3 py-1.5 text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <QrCode className="w-3.5 h-3.5 text-[#6D5CF2]" />
+              <span>QR Card</span>
+            </button>
+          )}
+
           {onOpenVisitorDirectory && (
             <button
               type="button"
               onClick={onOpenVisitorDirectory}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] px-3 py-1.5 text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] px-3 py-1.5 text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 transition-colors cursor-pointer whitespace-nowrap"
             >
               <span>Visitor Directory</span>
               <ArrowUpRight className="w-3.5 h-3.5 text-[#6D5CF2]" />

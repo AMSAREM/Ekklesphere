@@ -160,7 +160,34 @@ export interface Person {
   joinedOn: string;
   consecutiveAbsences: number;
   notes?: string;
+  howHeard?: string;
+  invitedBy?: string;
+  prayerRequest?: string;
+  visitChannel?: 'usher_desk' | 'visitation_team' | 'group_leader' | 'qr_connect_card' | 'admin' | string;
+  collectedBy?: string;
+  preferredVisitTime?: string;
   onboardingCredentials?: OnboardingCredentialSummary;
+}
+
+export interface VisitorCaptureInput {
+  fullName?: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  email?: string;
+  gender?: 'male' | 'female' | 'other' | string;
+  howHeard?: string;
+  invitedBy?: string;
+  preferredGroupName?: string;
+  placeOfResidence?: string;
+  specificLocation?: string;
+  residentialDigitalAddress?: string;
+  prayerRequest?: string;
+  visitNotes?: string;
+  preferredVisitTime?: string;
+  visitChannel?: 'usher_desk' | 'visitation_team' | 'group_leader' | 'qr_connect_card' | 'admin' | string;
+  collectedBy?: string;
+  checkInNow?: boolean;
 }
 
 export interface OnboardingCredentialSummary {

@@ -1,0 +1,18 @@
+# Ekklesphere
+
+> Church management and proximity attendance platform built for growing congregations, pastors, ushers, and members.
+
+## Overview
+Ekklesphere unifies automatic campus attendance, member directories, cell groups and ministries, pastoral care follow-up, church communications, and mobile giving inside one multi-tenant church platform.
+
+## Key Capabilities
+- **Automatic Geofence Check-In**: Marks member attendance automatically when arriving within the church campus geofence during live service windows.
+- **Service QR Code & Usher Door Station**: Scheduled service QR check-in plus an offline-ready usher tool for scanning member digital passes and registering first-time visitors at the door.
+- **Automated Pastoral Care & Leader Routing**: Generates absentee and visitor follow-up assignments and routes SMS, email, and portal reminders to Cell Leaders, Elders, Deacons, and Pastors.
+- **Custom Church Message Templates**: Churches can customize check-in welcome messages, absent-member check-ins, leader care reminders, and save up to 30 reusable broadcast templates with dynamic placeholders (`{{firstName}}`, `{{fullName}}`, `{{churchName}}`, `{{serviceTime}}`, `{{contactPhone}}`).
+- **Member Mobile Portal**: Personal digital QR pass, service schedules, Church Wall updates, birthdays, giving history, and explicit privacy consent controls.
+
+## Public Pages
+- [Home & Platform Overview](/): Product features, workflow, church stories, and plan options.
+- [Sign In to Church Portal](/app?auth=login): Sign in with Google or church credentials.
+- [Start 14-Day Church Free Trial](/app?auth=org_signup): Provision a new church workspace in minutes.

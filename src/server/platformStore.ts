@@ -39,8 +39,10 @@ import { churchWallStore } from './churchWallStore.ts';
 import { resolveServiceWindow, type BinaryServiceStatus } from '../utils/serviceStatus.ts';
 import {
   buildAutoAssignAbsenteesPlan,
+  formatFollowupDueDateLabel,
   getMemberFullName,
   normalizeSettingLabel,
+  resolveFollowupAssignee,
 } from '../utils/settingsConnections.ts';
 import { getMemberPortfolio } from '../constants/portfolios.ts';
 import {
@@ -114,6 +116,7 @@ import type {
   TenantGatewayConfigSummary,
   TenantStatus,
   UsageDailyAggregate,
+  VisitorCaptureInput,
 } from '../types/ekklesphere.ts';
 import {
   validateMemberImportBatch,
@@ -7481,6 +7484,12 @@ class PlatformStore {
       'dateOfMembership',
       'autoCheckinOptedIn',
       'consecutiveAbsences',
+      'howHeard',
+      'invitedBy',
+      'prayerRequest',
+      'visitChannel',
+      'collectedBy',
+      'preferredVisitTime',
     ];
     for (const key of extendedKeys) {
       if (payload[key] === '' || payload[key] === null) {
@@ -12976,6 +12985,306 @@ class PlatformStore {
     const existing = this.followupTasksByOrg.get(orgId) || [];
     this.followupTasksByOrg.set(orgId, [created, ...existing]);
     return this.enrichFollowupTasksWithMembers([created], orgMembers, churchGroups)[0];
+  }
+
+  public async getPublicVisitorConnectConfig(churchSlugOrId?: string): Promise<{
+    organizationId: string;
+    churchName: string;
+    slug: string;
+    city?: string;
+    firstTimerFollowupHours: number;
+    groups: Array<{ id: string; name: string; category: string; meetingDay?: string }>;
+  } | null> {
+    this.assertDatabaseAvailable();
+    const orgs = await this.listOrganisations();
+    const activeOrgs = orgs.filter((o) => o.status === 'active');
+    const needle = String(churchSlugOrId || '').trim().toLowerCase();
+
+    const matched = needle
+      ? activeOrgs.find(
+          (o) =>
+            o.slug.toLowerCase() === needle ||
+            o.id.toLowerCase() === needle
+        )
+      : activeOrgs.find((o) => o.id.toLowerCase() === PRIMARY_ORGANIZATION_ID) || activeOrgs[0];
+
+    if (!matched) return null;
+
+    const orgId = matched.id.toLowerCase();
+    const [settingsRes, churchGroups] = await Promise.all([
+      this.getSystemSettings(orgId).catch(() => null),
+      this.listChurchGroups(orgId).catch(() => [] as ChurchGroup[]),
+    ]);
+
+    const resolvedChurchName =
+      settingsRes?.settings?.churchName?.trim() || matched.name.trim() || 'Ekklesphere Sanctuary';
+
+    return {
+      organizationId: orgId,
+      churchName: resolvedChurchName,
+      slug: matched.slug,
+      ...(matched.city ? { city: matched.city } : {}),
+      firstTimerFollowupHours: Number(settingsRes?.settings?.firstTimerFollowupHours || 24),
+      groups: churchGroups
+        .filter((g) => g.active !== false)
+        .map((g) => ({
+          id: g.id,
+          name: g.name,
+          category: g.category,
+          ...(g.meetingDay ? { meetingDay: g.meetingDay } : {}),
+        })),
+    };
+  }
+
+  public async registerVisitorWithFollowup(
+    organizationId: string,
+    input: VisitorCaptureInput,
+    actor?: { name?: string; role?: string }
+  ): Promise<{
+    visitor: Record<string, any>;
+    followupTask: FollowupTask;
+    checkedIn: boolean;
+    serviceName: string | null;
+    assignedToName: string;
+    dueOn: string;
+  }> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+    if (!orgId) {
+      const err: any = new Error('Organisation identifier is required.');
+      err.status = 400;
+      err.code = 'invalid_organization';
+      throw err;
+    }
+
+    const rawFullName = String(input.fullName || '').trim();
+    let firstName = String(input.firstName || '').trim();
+    let lastName = String(input.lastName || '').trim();
+    if ((!firstName || !lastName) && rawFullName) {
+      const parts = rawFullName.split(/\s+/).filter(Boolean);
+      if (!firstName) firstName = parts[0] || 'Visitor';
+      if (!lastName) lastName = parts.slice(1).join(' ') || 'Guest';
+    }
+    if (!firstName) firstName = 'Visitor';
+    if (!lastName) lastName = 'Guest';
+    const displayName = `${firstName} ${lastName}`.trim();
+
+    const rawPhone = String(input.phone || '').trim();
+    const cleanDigits = rawPhone.replace(/\D/g, '');
+    const formattedPhone = rawPhone
+      ? rawPhone.startsWith('+')
+        ? rawPhone
+        : cleanDigits.startsWith('0')
+        ? `+233${cleanDigits.slice(1)}`
+        : `+233${cleanDigits}`
+      : undefined;
+
+    const cleanEmail = input.email ? String(input.email).trim().toLowerCase() : undefined;
+    const cleanHowHeard = String(input.howHeard || 'Walked past campus').trim();
+    const cleanInvitedBy = input.invitedBy ? String(input.invitedBy).trim() : undefined;
+    const cleanPreferredGroup = input.preferredGroupName ? String(input.preferredGroupName).trim() : undefined;
+    const cleanResidence = input.placeOfResidence ? String(input.placeOfResidence).trim() : undefined;
+    const cleanLandmark = input.specificLocation ? String(input.specificLocation).trim() : undefined;
+    const cleanDigitalAddr = input.residentialDigitalAddress
+      ? String(input.residentialDigitalAddress).trim()
+      : undefined;
+    const cleanPrayer = input.prayerRequest ? String(input.prayerRequest).trim() : undefined;
+    const cleanVisitNotes = input.visitNotes ? String(input.visitNotes).trim() : undefined;
+    const cleanPreferredVisitTime = input.preferredVisitTime
+      ? String(input.preferredVisitTime).trim()
+      : undefined;
+    const visitChannel = input.visitChannel || 'visitation_team';
+    const collectedBy =
+      String(input.collectedBy || '').trim() ||
+      (actor?.name ? actor.name.trim() : undefined) ||
+      (visitChannel === 'qr_connect_card' ? 'Visitor Connect Card (QR)' : 'Visitation Team');
+
+    const [settingsRes, churchGroups, orgMembers, existingTasks, events] = await Promise.all([
+      this.getSystemSettings(orgId),
+      this.listChurchGroups(orgId).catch(() => [] as ChurchGroup[]),
+      this.getMembers(orgId),
+      this.listFollowupTasks(orgId).catch(() => [] as FollowupTask[]),
+      this.getEvents(orgId).catch(() => [] as Record<string, any>[]),
+    ]);
+
+    const settings = settingsRes.settings;
+    const matchedPreferredGroup = cleanPreferredGroup
+      ? churchGroups.find(
+          (g) => g.name.trim().toLowerCase() === cleanPreferredGroup.toLowerCase()
+        )
+      : undefined;
+
+    const assignedCellGroup =
+      matchedPreferredGroup && matchedPreferredGroup.category !== 'ministry'
+        ? matchedPreferredGroup.name
+        : 'First-time Visitor';
+    const assignedDepartment =
+      matchedPreferredGroup && matchedPreferredGroup.category === 'ministry'
+        ? matchedPreferredGroup.name
+        : undefined;
+
+    const summaryLines = [
+      `Heard via: ${cleanHowHeard}`,
+      cleanInvitedBy ? `Invited / visited by: ${cleanInvitedBy}` : null,
+      cleanResidence ? `Residence: ${cleanResidence}` : null,
+      cleanLandmark ? `Landmark / directions: ${cleanLandmark}` : null,
+      cleanDigitalAddr ? `Digital address: ${cleanDigitalAddr}` : null,
+      cleanPreferredVisitTime ? `Preferred visit time: ${cleanPreferredVisitTime}` : null,
+      cleanPrayer ? `Prayer request: ${cleanPrayer}` : null,
+      cleanVisitNotes ? `Visitation notes: ${cleanVisitNotes}` : null,
+      `Captured via: ${collectedBy}`,
+    ].filter(Boolean) as string[];
+
+    const combinedRemarks = summaryLines.join(' · ');
+
+    const createdVisitor = await this.createMember(
+      orgId,
+      {
+        firstName,
+        lastName,
+        phoneE164: formattedPhone,
+        phoneNumber: formattedPhone,
+        email: cleanEmail,
+        gender: input.gender || undefined,
+        status: 'visitor',
+        officerName: 'Guest',
+        designation: 'Guest',
+        homeCellGroup: assignedCellGroup,
+        groupName: matchedPreferredGroup ? matchedPreferredGroup.name : 'First-time Visitor',
+        ...(assignedDepartment ? { department: assignedDepartment, departments: [assignedDepartment] } : {}),
+        placeOfResidence: cleanResidence,
+        specificLocation: cleanLandmark,
+        residentialDigitalAddress: cleanDigitalAddr,
+        howHeard: cleanHowHeard,
+        invitedBy: cleanInvitedBy,
+        prayerRequest: cleanPrayer,
+        preferredVisitTime: cleanPreferredVisitTime,
+        visitChannel,
+        collectedBy,
+        autoCheckinOptedIn: false,
+        consecutiveAbsences: 0,
+        remarks: combinedRemarks,
+        notes: combinedRemarks,
+      },
+      { skipAutoCredentials: true }
+    );
+
+    let checkedIn = false;
+    let checkedInServiceName: string | null = null;
+    if (input.checkInNow !== false) {
+      const nowMs = Date.now();
+      const liveEvent = events.find((ev) => {
+        const rawStatus = String(ev.status || '').trim().toLowerCase();
+        if (rawStatus === 'closed' || rawStatus === 'completed' || rawStatus === 'cancelled') {
+          return false;
+        }
+        const win = resolveServiceWindow({
+          startTimeIso: ev.startTimeIso || ev.start_time,
+          endTimeIso: ev.endTimeIso || ev.end_time,
+          allowanceMinutes: Number(ev.dwellMinutes ?? ev.dwell_min ?? settings.dwellTimeMinutes ?? 0) || 0,
+          rawStatus: rawStatus || 'active',
+          nowMs,
+        });
+        return win.status === 'live';
+      });
+
+      if (liveEvent?.id) {
+        try {
+          await this.recordLiveCheckin(orgId, {
+            id: `rec-${createdVisitor.id}-${Date.now()}`,
+            personId: String(createdVisitor.id),
+            personName: displayName,
+            serviceInstanceId: String(liveEvent.id),
+            campusId: PRIMARY_CAMPUS_SITE_ID,
+            method: visitChannel === 'qr_connect_card' ? 'posted_qr' : 'usher',
+            confidence: 95,
+            checkedInAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+            checkedInIso: new Date().toISOString(),
+            late: false,
+            recordedBy: collectedBy,
+            note: `Visitor registration · ${cleanHowHeard}`,
+          });
+          checkedIn = true;
+          checkedInServiceName = String(liveEvent.name || 'Live Service');
+        } catch {
+          // Do not block visitor capture if service check-in window closed concurrently
+        }
+      }
+    }
+
+    const visitorPerson = createdVisitor as unknown as Person;
+    const resolvedRouting = resolveFollowupAssignee(
+      visitorPerson,
+      churchGroups,
+      settings,
+      'first_timer',
+      'Welcome & Pastoral Care Team',
+      orgMembers as unknown as Person[],
+      existingTasks
+    );
+
+    const visitorAssignee = matchedPreferredGroup?.leaderName?.trim()
+      ? matchedPreferredGroup.leaderName.trim()
+      : resolvedRouting.assignedToName;
+
+    const dueOn = formatFollowupDueDateLabel(
+      'first_timer',
+      settings.firstTimerFollowupHours,
+      settings.absenteeThresholdServices
+    );
+
+    const followupNotes = [
+      `First-time visitor (${cleanHowHeard})`,
+      matchedPreferredGroup ? `Interest: ${matchedPreferredGroup.name}` : null,
+      cleanInvitedBy ? `Invited by: ${cleanInvitedBy}` : null,
+      cleanResidence ? `Area: ${cleanResidence}` : null,
+      cleanLandmark ? `Landmark: ${cleanLandmark}` : null,
+      cleanPreferredVisitTime ? `Best time: ${cleanPreferredVisitTime}` : null,
+      cleanPrayer ? `Prayer: ${cleanPrayer}` : null,
+      cleanVisitNotes ? `Note: ${cleanVisitNotes}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    let followupTask = await this.createFollowupTask(orgId, {
+      personId: String(createdVisitor.id),
+      personName: displayName,
+      personPhone: createdVisitor.phoneE164 || formattedPhone,
+      personEmail: createdVisitor.email || cleanEmail,
+      groupName: matchedPreferredGroup?.name || 'Visitors Welcome Team',
+      reason: 'first_timer',
+      assignedToName: visitorAssignee,
+      assignedToMemberId:
+        matchedPreferredGroup?.leaderMemberId || resolvedRouting.assignedToMemberId,
+      assignedToRole: matchedPreferredGroup ? 'Group Leader' : resolvedRouting.assignedToRole,
+      assignedToPhone: matchedPreferredGroup?.leaderPhone || resolvedRouting.assignedToPhone,
+      autoAssigned: true,
+      serviceName: checkedInServiceName || undefined,
+      dueOn,
+      notes: followupNotes,
+    });
+
+    if (settings.autoSendLeaderCareReminders !== false) {
+      try {
+        const remRes = await this.sendPendingLeaderCareReminders(orgId, {
+          taskId: followupTask.id,
+          actorName: collectedBy,
+        });
+        const refreshed = remRes.allTasks.find((t) => t.id === followupTask.id);
+        if (refreshed) followupTask = refreshed;
+      } catch {
+        // Non-blocking leader care reminder
+      }
+    }
+
+    return {
+      visitor: createdVisitor,
+      followupTask,
+      checkedIn,
+      serviceName: checkedInServiceName,
+      assignedToName: visitorAssignee,
+      dueOn,
+    };
   }
 
   public async autoAssignAbsenteeFollowupTasks(

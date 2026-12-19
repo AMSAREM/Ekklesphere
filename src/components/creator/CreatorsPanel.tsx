@@ -83,6 +83,8 @@ import type {
   UsageDailyAggregate,
 } from '../../types/ekklesphere';
 import { BrandLogo } from '../common/BrandLogo';
+import { getCreatorTabSeo } from '../../shared/seoConfig';
+import { usePageSeo } from '../../utils/seoManager';
 
 // ============================================================================
 // DEFAULT FALLBACK MODELS (Guarantees all 11 modules always render data)
@@ -306,6 +308,7 @@ export const CreatorsPanel: React.FC = () => {
     | 'profile';
 
   const [activeTab, setActiveTab] = useState<ConsoleTab>('dashboard');
+  usePageSeo(getCreatorTabSeo(activeTab));
 
   // Collapsible Sidebar State (persisted in localStorage)
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {

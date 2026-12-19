@@ -65,9 +65,13 @@ import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
 import { ChurchGroupCategory, Person } from '../../types/ekklesphere';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { ContactCallButton } from '../common/ContactCallButton';
+import { VisitationCaptureModal } from '../common/VisitationCaptureModal';
+import { VisitorConnectQrModal } from '../common/VisitorConnectQrModal';
 import { getImageFallbackUrls } from '../../utils/imageUrl';
 import { useTransparentLogoUrl } from '../../utils/transparentLogo';
 import { computeServiceBinaryStatus, isPlaceholderServiceId } from '../../utils/serviceStatus';
+import { getAdminTabSeo } from '../../shared/seoConfig';
+import { usePageSeo } from '../../utils/seoManager';
 
 type AdminNavTab =
   | 'dashboard'
@@ -293,6 +297,10 @@ export const AdminDashboard: React.FC = () => {
   } = useEkklesphere();
 
   const [activeTab, setActiveTab] = useState<AdminNavTab>('dashboard');
+  usePageSeo(
+    getAdminTabSeo(activeTab, systemSettings.churchName),
+    activeTab !== 'settings' && activeTab !== 'proximity'
+  );
   const [sectionFilter, setSectionFilter] = useState<DashboardSectionFilter>('all');
   const [insightsInitialTab, setInsightsInitialTab] = useState<
     'checked_in' | 'unarrived' | 'at_risk'
@@ -317,6 +325,8 @@ export const AdminDashboard: React.FC = () => {
   const [editingServiceTarget, setEditingServiceTarget] = useState<EditableServiceTarget | null>(null);
   const [qrServiceTarget, setQrServiceTarget] = useState<ServiceQrTarget | null>(null);
   const [isAdminQrScannerOpen, setIsAdminQrScannerOpen] = useState(false);
+  const [isVisitationCaptureOpen, setIsVisitationCaptureOpen] = useState(false);
+  const [isVisitorQrOpen, setIsVisitorQrOpen] = useState(false);
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
   const [confirmDeleteCalendarSvcId, setConfirmDeleteCalendarSvcId] = useState<string | null>(null);
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
@@ -1512,6 +1522,22 @@ export const AdminDashboard: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setIsVisitationCaptureOpen(true)}
+                  className="inline-flex items-center gap-1.5 bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-emerald-500/60 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span>Log Visitor</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsVisitorQrOpen(true)}
+                  className="inline-flex items-center gap-1.5 bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                  <span>Visitor QR</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
                     setSectionFilter('analytics');
                     setTimeout(() => {
@@ -1802,6 +1828,8 @@ export const AdminDashboard: React.FC = () => {
                 <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch">
                   <div className="xl:col-span-7 flex flex-col [&>section]:flex-1">
                     <VisitorTrendsAnalysis
+                      onLogVisitor={() => setIsVisitationCaptureOpen(true)}
+                      onOpenVisitorQr={() => setIsVisitorQrOpen(true)}
                       onOpenVisitorDirectory={() =>
                         openFilteredDirectory({
                           department: 'all',
@@ -2984,6 +3012,18 @@ export const AdminDashboard: React.FC = () => {
       <MemberQrScannerModal
         isOpen={isAdminQrScannerOpen}
         onClose={() => setIsAdminQrScannerOpen(false)}
+      />
+
+      <VisitationCaptureModal
+        isOpen={isVisitationCaptureOpen}
+        onClose={() => setIsVisitationCaptureOpen(false)}
+        defaultChannel="admin"
+        onOpenVisitorQr={() => setIsVisitorQrOpen(true)}
+      />
+
+      <VisitorConnectQrModal
+        isOpen={isVisitorQrOpen}
+        onClose={() => setIsVisitorQrOpen(false)}
       />
 
       <BroadcastModal

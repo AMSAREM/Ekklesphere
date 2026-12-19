@@ -35,6 +35,7 @@ import {
   Phone,
   Edit3,
   HeartHandshake,
+  UserPlus,
 } from 'lucide-react';
 import { MemberQrScannerModal } from './MemberQrScannerModal';
 import { MemberProfileEditorModal } from './MemberProfileEditorModal';
@@ -63,9 +64,14 @@ import {
   getAutomaticMinistryKind,
   resolveAutomaticDemographicMinistries,
 } from '../../utils/demographicMinistries';
+import { getMemberTabSeo } from '../../shared/seoConfig';
+import { usePageSeo } from '../../utils/seoManager';
 import { MultiDepartmentSelector } from '../common/MultiDepartmentSelector';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { ContactCallButton } from '../common/ContactCallButton';
+import { VisitationCaptureModal } from '../common/VisitationCaptureModal';
+import { VisitorConnectQrModal } from '../common/VisitorConnectQrModal';
+import { canCollectVisitorDataPortfolio } from '../../constants/portfolios';
 
 const PRIMARY_CAMPUS_SITE_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -126,10 +132,13 @@ export const MemberApp: React.FC = () => {
   } = useEkklesphere();
 
   const [activeTab, setActiveTab] = useState<'home' | 'events' | 'give' | 'me'>('home');
+  usePageSeo(getMemberTabSeo(activeTab, systemSettings.churchName));
   const [acknowledgingTaskId, setAcknowledgingTaskId] = useState<string | null>(null);
   const [isQrSheetOpen, setIsQrSheetOpen] = useState(false);
   const [qrInitialContext, setQrInitialContext] = useState<string | undefined>(undefined);
   const [isProfileEditorOpen, setIsProfileEditorOpen] = useState(false);
+  const [isVisitationCaptureOpen, setIsVisitationCaptureOpen] = useState(false);
+  const [isVisitorQrOpen, setIsVisitorQrOpen] = useState(false);
   const [confirmDeleteMyRecord, setConfirmDeleteMyRecord] = useState(false);
   const [isSubmittingPrivacyReq, setIsSubmittingPrivacyReq] = useState(false);
 
@@ -290,6 +299,13 @@ export const MemberApp: React.FC = () => {
       .join('') ||
     'MB';
   const memberGroup = matchedMember?.groupName || matchedMember?.homeCellGroup || 'General Congregation';
+  const canCollectVisitorData =
+    ['admin', 'pastor', 'usher', 'group_leader', 'super_admin', 'creator'].includes(
+      String(currentUser?.verifiedRole || currentUser?.role || '').toLowerCase()
+    ) ||
+    Boolean(currentUser?.is_creator) ||
+    canCollectVisitorDataPortfolio(matchedMember?.officerName || matchedMember?.designation) ||
+    canCollectVisitorDataPortfolio(currentUser?.designation || currentUser?.title);
   const memberDepartments = resolveMemberDepartments(matchedMember);
   const memberDepartment =
     memberDepartments.length > 0 ? memberDepartments.join(', ') : 'General Congregation';
@@ -1245,6 +1261,46 @@ export const MemberApp: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Visitation & Outreach Quick Card for Leaders, Visitation Team & Officers */}
+        {canCollectVisitorData && (
+          <section
+            aria-label="Visitation and Outreach Tools"
+            className="bg-white dark:bg-[#1C1C3C] rounded-3xl p-4 sm:p-5 border border-[#E3E5F2] dark:border-[#2D2D55] shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-2xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                <UserPlus className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                  Visitation &amp; First-Timer Capture
+                </h2>
+                <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                  Record new visitors, residence directions, outreach notes &amp; prayer requests from the field
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsVisitationCaptureOpen(true)}
+                className="min-h-[42px] px-4 py-2 rounded-2xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Log Visitor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsVisitorQrOpen(true)}
+                className="min-h-[42px] px-3.5 py-2 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] hover:border-[#6D5CF2]/60 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <QrCode className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                <span>Visitor QR Card</span>
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* Congratulatory Birthday Card when signed-in member logs in on their birthday */}
         <MemberBirthdaysModule
@@ -3184,6 +3240,22 @@ export const MemberApp: React.FC = () => {
         fallbackEmail={currentUser?.email}
         fallbackPhone={currentUser?.phone}
         fallbackPhotoUrl={memberPhotoUrl}
+      />
+
+      <VisitationCaptureModal
+        isOpen={isVisitationCaptureOpen}
+        onClose={() => setIsVisitationCaptureOpen(false)}
+        defaultChannel={
+          String(currentUser?.role || '').toLowerCase() === 'group_leader'
+            ? 'group_leader'
+            : 'visitation_team'
+        }
+        onOpenVisitorQr={() => setIsVisitorQrOpen(true)}
+      />
+
+      <VisitorConnectQrModal
+        isOpen={isVisitorQrOpen}
+        onClose={() => setIsVisitorQrOpen(false)}
       />
     </main>
   );

@@ -21,6 +21,9 @@ export const CHURCH_PORTFOLIO_OPTIONS: readonly PortfolioOption[] = [
   { value: 'Cell Leader', label: 'Cell Leader', category: 'leader' },
   { value: 'Ministry Leader', label: 'Ministry Leader', category: 'leader' },
   { value: 'Department Head', label: 'Department Head', category: 'leader' },
+  { value: 'Visitation Team', label: 'Visitation Team', category: 'leader' },
+  { value: 'Evangelism & Outreach', label: 'Evangelism & Outreach', category: 'leader' },
+  { value: 'Welcome Team', label: 'Welcome & Hospitality Team', category: 'leader' },
   { value: 'Usher Captain', label: 'Usher Captain', category: 'leader' },
   { value: 'Choir Director', label: 'Choir Director', category: 'leader' },
   { value: 'Prayer Coordinator', label: 'Prayer Coordinator', category: 'leader' },
@@ -44,6 +47,9 @@ const PASTORAL_ELIGIBLE_SET = new Set([
   'cell leader',
   'ministry leader',
   'department head',
+  'visitation team',
+  'evangelism & outreach',
+  'welcome team',
   'prayer coordinator',
   'usher captain',
 ]);
@@ -76,9 +82,18 @@ export function isPastoralOfficerOrLeader(person?: Partial<Person> | null): bool
   }
   const role = getMemberPortfolio(person).toLowerCase();
   if (PASTORAL_ELIGIBLE_SET.has(role)) return true;
-  // Match custom titles containing deacon, elder, pastor, leader, bishop, reverend
-  return /\b(deaconess|deacon|elder|pastor|bishop|reverend|rev\.?|evangelist|leader|head|coordinator|overseer)\b/i.test(
+  // Match custom titles containing deacon, elder, pastor, leader, bishop, reverend, visitation, evangelism
+  return /\b(deaconess|deacon|elder|pastor|bishop|reverend|rev\.?|evangelist|leader|head|coordinator|overseer|visitation|evangelism|outreach|welcome)\b/i.test(
     role
+  );
+}
+
+export function canCollectVisitorDataPortfolio(portfolio?: string | null): boolean {
+  const clean = normalizePortfolioLabel(portfolio).toLowerCase();
+  if (!clean) return false;
+  if (PASTORAL_ELIGIBLE_SET.has(clean)) return true;
+  return /\b(visitation|evangelism|outreach|welcome|hospitality|greeter|usher|steward|deaconess|deacon|elder|pastor|bishop|reverend|leader|head|coordinator|overseer)\b/i.test(
+    clean
   );
 }
 
@@ -123,10 +138,10 @@ export function getPortfolioPriorityScore(portfolio?: string | null): number {
   if (clean.includes('pastor')) return 90;
   if (clean.includes('elder')) return 85;
   if (clean.includes('deaconess') || clean.includes('deacon')) return 75;
-  if (clean.includes('evangelist') || clean.includes('prayer coordinator')) return 70;
+  if (clean.includes('visitation') || clean.includes('evangelism') || clean.includes('prayer coordinator')) return 70;
   if (clean.includes('cell leader') || clean.includes('ministry leader') || clean.includes('department head')) {
     return 65;
   }
-  if (clean.includes('captain') || clean.includes('treasurer') || clean.includes('secretary')) return 55;
+  if (clean.includes('welcome') || clean.includes('captain') || clean.includes('treasurer') || clean.includes('secretary')) return 55;
   return 20;
 }

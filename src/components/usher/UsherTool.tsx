@@ -27,9 +27,13 @@ import { ContactCallButton } from '../common/ContactCallButton';
 import { getMemberPortfolio } from '../../constants/portfolios';
 import { memberMatchesChurchGroup } from '../../utils/settingsConnections';
 import { ServiceQrModal } from '../admin/ServiceQrModal';
+import { VisitationCaptureModal } from '../common/VisitationCaptureModal';
+import { VisitorConnectQrModal } from '../common/VisitorConnectQrModal';
 import { parseServiceQrPayload } from '../../utils/serviceQr';
 import { isPlaceholderServiceId } from '../../utils/serviceStatus';
 import { resolveMemberDepartments } from '../../utils/memberDepartments';
+import { getUsherSeo } from '../../shared/seoConfig';
+import { usePageSeo } from '../../utils/seoManager';
 
 export const UsherTool: React.FC = () => {
   const {
@@ -44,7 +48,6 @@ export const UsherTool: React.FC = () => {
     expectedAttendance,
     visitorsCount,
     serviceVisitorsCount,
-    addVisitor,
     checkInPerson,
     isUsherOnline,
     setIsUsherOnline,
@@ -63,10 +66,8 @@ export const UsherTool: React.FC = () => {
   const [filterMode, setFilterMode] = useState<'all' | 'unchecked' | 'checked'>('all');
   const [selectedGroupFilter, setSelectedGroupFilter] = useState<string>('all');
   const [isVisitorSheetOpen, setIsVisitorSheetOpen] = useState(false);
-  const [visitorName, setVisitorName] = useState('');
-  const [visitorPhone, setVisitorPhone] = useState('');
-  const [visitorHowHeard, setVisitorHowHeard] = useState('Invited by a member');
-  const [visitorPreferredGroup, setVisitorPreferredGroup] = useState('');
+  const [isVisitorQrModalOpen, setIsVisitorQrModalOpen] = useState(false);
+  usePageSeo(getUsherSeo(systemSettings.churchName, isVisitorSheetOpen));
 
   // Green full-screen confirmation overlay state
   const [confirmationMember, setConfirmationMember] = useState<{
@@ -157,19 +158,6 @@ export const UsherTool: React.FC = () => {
       setConfirmationMember(null);
     }, 1800);
     return true;
-  };
-
-  const handleVisitorSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!visitorName.trim()) {
-      showToast('Please enter visitor name');
-      return;
-    }
-    addVisitor(visitorName, visitorPhone, visitorHowHeard, visitorPreferredGroup || undefined);
-    setIsVisitorSheetOpen(false);
-    setVisitorName('');
-    setVisitorPhone('');
-    setVisitorPreferredGroup('');
   };
 
   const formatPhone = (phone?: string | null) => {
@@ -485,12 +473,23 @@ export const UsherTool: React.FC = () => {
               ({serviceVisitorsCount} today)
             </span>
           </div>
-          <button
-            onClick={() => setIsVisitorSheetOpen(true)}
-            className="text-[11px] font-bold text-[#6C5CE7] dark:text-[#8C7DFF] hover:underline mt-2 text-left cursor-pointer"
-          >
-            + Register visitor
-          </button>
+          <div className="flex items-center justify-between gap-2 mt-2">
+            <button
+              type="button"
+              onClick={() => setIsVisitorSheetOpen(true)}
+              className="text-[11px] font-bold text-[#6C5CE7] dark:text-[#8C7DFF] hover:underline text-left cursor-pointer whitespace-nowrap"
+            >
+              + Register visitor
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsVisitorQrModalOpen(true)}
+              className="text-[11px] font-semibold text-[#5B5F7A] dark:text-[#A9ACC8] hover:text-[#6C5CE7] dark:hover:text-[#8C7DFF] inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            >
+              <QrCode className="w-3 h-3" />
+              <span>QR Card</span>
+            </button>
+          </div>
         </div>
 
         <div className="bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] rounded-3xl p-4 sm:p-5 shadow-sm flex flex-col justify-between">
@@ -929,109 +928,17 @@ export const UsherTool: React.FC = () => {
         </div>
       )}
 
-      {/* ADD VISITOR MODAL DIALOG */}
-      {isVisitorSheetOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 animate-in fade-in">
-          <form
-            onSubmit={handleVisitorSubmit}
-            className="bg-white dark:bg-[#1C1C3C] w-full max-w-md rounded-3xl p-6 shadow-2xl space-y-4 animate-in zoom-in-95"
-          >
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">Register First-Time Visitor</h2>
-                <p className="text-xs text-[#5B5F7A] dark:text-[#A9ACC8]">
-                  Quick entrance capture. Follow-up assigned within {systemSettings.firstTimerFollowupHours || 24}h via{' '}
-                  {systemSettings.smsGatewayProvider || 'Pastoral Care'}.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsVisitorSheetOpen(false)}
-                className="text-slate-400 hover:text-slate-600 p-1"
-                aria-label="Close dialog"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+      <VisitationCaptureModal
+        isOpen={isVisitorSheetOpen}
+        onClose={() => setIsVisitorSheetOpen(false)}
+        defaultChannel="usher_desk"
+        onOpenVisitorQr={() => setIsVisitorQrModalOpen(true)}
+      />
 
-            <div>
-              <label className="block text-xs font-bold mb-1.5 text-[#1D1B3A] dark:text-[#F2F2FA]">Full Name</label>
-              <input
-                type="text"
-                placeholder="e.g. Sena Glover"
-                value={visitorName}
-                onChange={(e) => setVisitorName(e.target.value)}
-                autoFocus
-                className="w-full p-3 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50 dark:bg-black/20 text-xs font-medium text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6C5CE7]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold mb-1.5 text-[#1D1B3A] dark:text-[#F2F2FA]">Phone Number</label>
-              <input
-                type="tel"
-                placeholder="024 123 4567"
-                value={visitorPhone}
-                onChange={(e) => setVisitorPhone(e.target.value)}
-                className="w-full p-3 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50 dark:bg-black/20 text-xs font-mono font-medium text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6C5CE7]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold mb-1.5 text-[#1D1B3A] dark:text-[#F2F2FA]">
-                How did they hear about {systemSettings.churchName || 'this church'}?
-              </label>
-              <select
-                value={visitorHowHeard}
-                onChange={(e) => setVisitorHowHeard(e.target.value)}
-                className="w-full p-3 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50 dark:bg-black/20 text-xs font-medium text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6C5CE7]"
-              >
-                <option>Invited by a member</option>
-                <option>Social media / Livestream</option>
-                <option>Walked past campus</option>
-                <option>Flyer / Community event</option>
-                <option>Other</option>
-              </select>
-            </div>
-
-            {activeSettingsGroups.length > 0 && (
-              <div>
-                <label className="block text-xs font-bold mb-1.5 text-[#1D1B3A] dark:text-[#F2F2FA]">
-                  Connect to Ministry / Cell Group (Optional)
-                </label>
-                <select
-                  value={visitorPreferredGroup}
-                  onChange={(e) => setVisitorPreferredGroup(e.target.value)}
-                  className="w-full p-3 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50 dark:bg-black/20 text-xs font-medium text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6C5CE7]"
-                >
-                  <option value="">Welcome &amp; Visitors Team (Default)</option>
-                  {activeSettingsGroups.map((g) => (
-                    <option key={g.id} value={g.name}>
-                      {g.name} (Leader: {g.leaderName})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            <div className="flex gap-2.5 pt-2">
-              <button
-                type="button"
-                onClick={() => setIsVisitorSheetOpen(false)}
-                className="flex-1 py-3 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] text-xs font-bold text-[#5B5F7A] dark:text-[#A9ACC8] hover:bg-slate-50 dark:hover:bg-black/20"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="flex-1 py-3 rounded-2xl bg-[#6C5CE7] hover:bg-[#5b4be0] text-white text-xs font-bold shadow-md transition-all"
-              >
-                Save & Check In
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <VisitorConnectQrModal
+        isOpen={isVisitorQrModalOpen}
+        onClose={() => setIsVisitorQrModalOpen(false)}
+      />
 
       <ServiceQrModal
         isOpen={isServiceQrModalOpen}
