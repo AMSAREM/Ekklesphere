@@ -38,6 +38,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { MemberQrScannerModal } from './MemberQrScannerModal';
+import { QuickQrCheckInWidget } from './QuickQrCheckInWidget';
 import { MemberProfileEditorModal } from './MemberProfileEditorModal';
 import { ChurchLocationMiniMap } from './ChurchLocationMiniMap';
 import { DigitalMemberCard, getCanonicalMemberId } from './DigitalMemberCard';
@@ -135,6 +136,7 @@ export const MemberApp: React.FC = () => {
   usePageSeo(getMemberTabSeo(activeTab, systemSettings.churchName));
   const [acknowledgingTaskId, setAcknowledgingTaskId] = useState<string | null>(null);
   const [isQrSheetOpen, setIsQrSheetOpen] = useState(false);
+  const [qrInitialMode, setQrInitialMode] = useState<'scanner' | 'my_code'>('scanner');
   const [qrInitialContext, setQrInitialContext] = useState<string | undefined>(undefined);
   const [isProfileEditorOpen, setIsProfileEditorOpen] = useState(false);
   const [isVisitationCaptureOpen, setIsVisitationCaptureOpen] = useState(false);
@@ -1262,6 +1264,30 @@ export const MemberApp: React.FC = () => {
           </div>
         </div>
 
+        {/* Dedicated Quick QR Check-In Widget for Instant Door Scanning */}
+        <QuickQrCheckInWidget
+          memberId={memberCode}
+          fullName={memberDisplayName}
+          churchName={systemSettings.churchName || currentUser?.organizationName}
+          groupName={memberGroup}
+          serviceName={currentService.name}
+          hasScheduledService={hasScheduledService}
+          isCheckedIn={isCheckedIn}
+          checkedInLabel={
+            myAttendanceRecord
+              ? `Checked in · ${currentService.name}${
+                  myAttendanceRecord.method ? ` (${myAttendanceRecord.method})` : ''
+                }`
+              : undefined
+          }
+          onOpenScanner={() => {
+            setQrInitialMode('scanner');
+            setQrInitialContext(undefined);
+            setIsQrSheetOpen(true);
+          }}
+          onNotify={showToast}
+        />
+
         {/* Visitation & Outreach Quick Card for Leaders, Visitation Team & Officers */}
         {canCollectVisitorData && (
           <section
@@ -1484,7 +1510,10 @@ export const MemberApp: React.FC = () => {
                   <span>Check Premise Status</span>
                 </button>
                 <button
-                  onClick={() => setIsQrSheetOpen(true)}
+                  onClick={() => {
+                    setQrInitialMode('my_code');
+                    setIsQrSheetOpen(true);
+                  }}
                   className="bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <QrCode className="w-4 h-4" />
@@ -1532,7 +1561,10 @@ export const MemberApp: React.FC = () => {
                   <span>Refresh Geofence Status</span>
                 </button>
                 <button
-                  onClick={() => setIsQrSheetOpen(true)}
+                  onClick={() => {
+                    setQrInitialMode('my_code');
+                    setIsQrSheetOpen(true);
+                  }}
                   className="bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <QrCode className="w-4 h-4" />
@@ -1574,7 +1606,10 @@ export const MemberApp: React.FC = () => {
                   <span>Refresh Service Schedule</span>
                 </button>
                 <button
-                  onClick={() => setIsQrSheetOpen(true)}
+                  onClick={() => {
+                    setQrInitialMode('my_code');
+                    setIsQrSheetOpen(true);
+                  }}
                   className="bg-white/20 hover:bg-white/30 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer"
                 >
                   <QrCode className="w-4 h-4" />
@@ -1759,7 +1794,10 @@ export const MemberApp: React.FC = () => {
                 )}
 
                 <button
-                  onClick={() => setIsQrSheetOpen(true)}
+                  onClick={() => {
+                    setQrInitialMode('my_code');
+                    setIsQrSheetOpen(true);
+                  }}
                   className="min-h-[40px] bg-white/15 hover:bg-white/25 text-white rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center gap-2 transition-colors duration-150 cursor-pointer"
                 >
                   <QrCode className="w-4 h-4" />
@@ -3230,6 +3268,7 @@ export const MemberApp: React.FC = () => {
         }}
         currentUserMember={matchedMember}
         initialFellowshipContext={qrInitialContext}
+        initialMode={qrInitialMode}
       />
 
       <MemberProfileEditorModal

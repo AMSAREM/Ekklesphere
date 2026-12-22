@@ -26,6 +26,7 @@ interface MemberQrScannerModalProps {
   onClose: () => void;
   currentUserMember?: Person;
   initialFellowshipContext?: string;
+  initialMode?: 'scanner' | 'my_code';
 }
 
 export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
@@ -33,6 +34,7 @@ export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
   onClose,
   currentUserMember,
   initialFellowshipContext,
+  initialMode = 'scanner',
 }) => {
   const {
     members,
@@ -49,7 +51,7 @@ export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
     currentUser,
   } = useEkklesphere();
 
-  const [activeMode, setActiveMode] = useState<'scanner' | 'my_code'>('scanner');
+  const [activeMode, setActiveMode] = useState<'scanner' | 'my_code'>(initialMode);
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isScanning, setIsScanning] = useState(true);
   const [isVerifyingServiceQr, setIsVerifyingServiceQr] = useState(false);
@@ -70,11 +72,12 @@ export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setActiveMode(initialMode);
     setFellowshipContext(initialFellowshipContext || currentService.name);
     setScannedMember(null);
     setScannedServiceResult(null);
     setIsScanning(true);
-  }, [isOpen, initialFellowshipContext, currentService.name]);
+  }, [isOpen, initialMode, initialFellowshipContext, currentService.name]);
 
   if (!isOpen) return null;
 

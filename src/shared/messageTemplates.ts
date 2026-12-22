@@ -160,3 +160,26 @@ export function interpolateBroadcastTemplate(
   }
   return out;
 }
+
+export function buildDefaultServiceScheduleMessage(params: {
+  serviceName?: string;
+  dateLabel?: string;
+  startsAt?: string;
+  endsAt?: string;
+  churchName?: string;
+  contactPhone?: string;
+}): { subject: string; body: string } {
+  const cleanName = String(params.serviceName || '').trim() || 'Church Service';
+  const cleanChurch = String(params.churchName || '').trim() || 'our church';
+  const cleanDate = String(params.dateLabel || '').trim();
+  const start = String(params.startsAt || '').trim() || '08:00';
+  const end = String(params.endsAt || '').trim();
+  const timeRange = end ? `${start}-${end}` : start;
+  const schedulePhrase = cleanDate ? `on ${cleanDate} (${timeRange})` : `at ${timeRange}`;
+
+  const subject = `${cleanName}`.slice(0, 160);
+  const body = `Shalom {{firstName}}! Join us for ${cleanName} ${schedulePhrase} at ${cleanChurch}. We look forward to worshipping with you!`;
+
+  return { subject, body };
+}
+

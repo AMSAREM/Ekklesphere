@@ -3032,7 +3032,13 @@ export const AdminDashboard: React.FC = () => {
         onClose={() => setIsAddServiceOpen(false)}
         defaultDate={selectedDateIso || getLocalIsoDate()}
         systemSettings={systemSettings}
+        members={members}
+        churchGroups={churchGroups}
+        communicationStatus={communicationStatus}
+        customMessageTemplates={systemSettings.customMessageTemplates}
         onSubmitService={handleCreateServiceSubmit}
+        onSendServiceNotice={sendCommunicationBroadcast}
+        onOpenGatewaySettings={() => requestOpenSettings('gateways')}
         onOpenServiceQr={setQrServiceTarget}
         onNotify={showToast}
         formatDateLabel={formatServiceDate}

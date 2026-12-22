@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   X,
   Send,
@@ -16,6 +16,8 @@ import {
   Bell,
   FileText,
   Save,
+  Mail,
+  MessageSquare,
 } from 'lucide-react';
 import {
   ArkeselOverviewSummary,
@@ -29,6 +31,8 @@ import {
 } from '../../types/ekklesphere';
 import {
   CHURCH_MESSAGE_TEMPLATE_CATEGORIES,
+  STARTER_CHURCH_MESSAGE_TEMPLATES,
+  buildDefaultServiceScheduleMessage,
   interpolateBroadcastTemplate,
 } from '../../shared/messageTemplates';
 import { MemberAvatar } from '../common/MemberAvatar';
@@ -64,11 +68,22 @@ export interface CommunicationStatusSnapshot {
   defaultFromName: string;
 }
 
+interface ServiceNoticeDispatchResult {
+  channel: 'sms' | 'email';
+  ok: boolean;
+  sentCount?: number;
+  message: string;
+}
+
 export interface AddServiceModalProps {
   isOpen: boolean;
   onClose: () => void;
   defaultDate: string;
   systemSettings: SystemSettings;
+  members?: Person[];
+  churchGroups?: ChurchGroup[];
+  communicationStatus?: CommunicationStatusSnapshot;
+  customMessageTemplates?: ChurchMessageTemplate[];
   onSubmitService: (params: {
     name: string;
     date: string;
@@ -77,10 +92,19 @@ export interface AddServiceModalProps {
     expectedAttendance: number;
     dwellMinutes: number;
   }) => Promise<ServiceInstance | void>;
+  onSendServiceNotice?: (params: {
+    channel: 'sms' | 'email';
+    audience: string;
+    subject: string;
+    body: string;
+  }) => Promise<{ success: boolean; sentCount?: number; message: string }>;
+  onOpenGatewaySettings?: () => void;
   onOpenServiceQr?: (service: ServiceQrTarget) => void;
   onNotify: (msg: string) => void;
   formatDateLabel: (isoDate?: string, includeYear?: boolean) => string;
 }
+
+const SIMPLE_EMAIL_REGEX = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
 export const AddServiceModal = React.memo<AddServiceModalProps>(
   ({
@@ -88,7 +112,13 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
     onClose,
     defaultDate,
     systemSettings,
+    members = [],
+    churchGroups = [],
+    communicationStatus,
+    customMessageTemplates = [],
     onSubmitService,
+    onSendServiceNotice,
+    onOpenGatewaySettings,
     onOpenServiceQr,
     onNotify,
     formatDateLabel,
@@ -104,17 +134,201 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
     const [isSaving, setIsSaving] = useState(false);
     const [createdService, setCreatedService] = useState<ServiceQrTarget | null>(null);
 
+    const [notifyOnCreate, setNotifyOnCreate] = useState(false);
+    const [notifySms, setNotifySms] = useState(true);
+    const [notifyEmail, setNotifyEmail] = useState(false);
+    const [noticeAudience, setNoticeAudience] = useState('all');
+    const [noticeSubject, setNoticeSubject] = useState('');
+    const [noticeBody, setNoticeBody] = useState('');
+    const [isNoticeEdited, setIsNoticeEdited] = useState(false);
+    const [selectedNoticeTemplateId, setSelectedNoticeTemplateId] = useState('');
+    const [noticeError, setNoticeError] = useState<string | null>(null);
+    const [noticeDispatchResults, setNoticeDispatchResults] = useState<
+      ServiceNoticeDispatchResult[] | null
+    >(null);
+
+    const activeGroups = useMemo(
+      () => churchGroups.filter((g) => g.active !== false),
+      [churchGroups]
+    );
+
+    const safeAbsenteeThreshold = Math.max(1, systemSettings.absenteeThresholdServices || 2);
+
+    const audienceMembers = useMemo(() => {
+      if (noticeAudience === 'all') return members;
+      if (noticeAudience === 'active')
+        return members.filter((m) => (m.status || 'member') === 'member');
+      if (noticeAudience === 'visitors') return members.filter((m) => m.status === 'visitor');
+      if (noticeAudience === 'officers')
+        return members.filter((m) => isPastoralOfficerOrLeader(m));
+      if (noticeAudience === 'absent')
+        return members.filter((m) => (m.consecutiveAbsences || 0) >= safeAbsenteeThreshold);
+      return members.filter((m) => memberMatchesChurchGroup(m, noticeAudience));
+    }, [members, noticeAudience, safeAbsenteeThreshold]);
+
+    const reachableSmsCount = useMemo(
+      () =>
+        audienceMembers.filter((m) =>
+          Boolean(String(m.phoneE164 || m.phoneNumber || '').trim())
+        ).length,
+      [audienceMembers]
+    );
+
+    const reachableEmailCount = useMemo(
+      () =>
+        audienceMembers.filter((m) => SIMPLE_EMAIL_REGEX.test(String(m.email || '').trim()))
+          .length,
+      [audienceMembers]
+    );
+
+    const defaultNoticeDraft = useMemo(
+      () =>
+        buildDefaultServiceScheduleMessage({
+          serviceName: name,
+          dateLabel: date ? formatDateLabel(date, true) : '',
+          startsAt: startsAt || '08:00',
+          endsAt: endsAt || '10:30',
+          churchName: systemSettings.churchName,
+          contactPhone: systemSettings.contactPhone,
+        }),
+      [
+        name,
+        date,
+        startsAt,
+        endsAt,
+        formatDateLabel,
+        systemSettings.churchName,
+        systemSettings.contactPhone,
+      ]
+    );
+
+    const availableNoticeTemplates = useMemo<ChurchMessageTemplate[]>(() => {
+      const merged: ChurchMessageTemplate[] = [];
+      const seenNames = new Set<string>();
+      for (const tpl of customMessageTemplates) {
+        merged.push(tpl);
+        seenNames.add(tpl.name.trim().toLowerCase());
+      }
+      STARTER_CHURCH_MESSAGE_TEMPLATES.forEach((tpl, idx) => {
+        if (!seenNames.has(tpl.name.trim().toLowerCase())) {
+          merged.push({
+            ...tpl,
+            id: `starter_${idx}`,
+            updatedAt: '',
+          });
+        }
+      });
+      return merged;
+    }, [customMessageTemplates]);
+
+    const smsFullPreview = useMemo(() => {
+      const cleanSubj = noticeSubject.trim();
+      const cleanBody = noticeBody.trim();
+      if (cleanSubj && !cleanBody.startsWith(cleanSubj)) {
+        return `${cleanSubj}: ${cleanBody}`;
+      }
+      return cleanBody;
+    }, [noticeSubject, noticeBody]);
+
+    const smsSegmentsPerRecipient = Math.max(
+      1,
+      Math.ceil((smsFullPreview.length || 1) / 160)
+    );
+
     useEffect(() => {
       if (isOpen) {
         setDate(defaultDate);
         setDwellMinutes(String(systemSettings.dwellTimeMinutes || 5));
         setCreatedService(null);
+        setNotifyOnCreate(false);
+        setNoticeAudience('all');
+        setIsNoticeEdited(false);
+        setSelectedNoticeTemplateId('');
+        setNoticeError(null);
+        setNoticeDispatchResults(null);
+        const smsReady = Boolean(communicationStatus?.arkeselConfigured);
+        const emailReady = Boolean(communicationStatus?.resendConfigured);
+        if (emailReady && !smsReady) {
+          setNotifySms(false);
+          setNotifyEmail(true);
+        } else if (smsReady && !emailReady) {
+          setNotifySms(true);
+          setNotifyEmail(false);
+        } else {
+          setNotifySms(true);
+          setNotifyEmail(emailReady);
+        }
       }
-    }, [isOpen, defaultDate, systemSettings.dwellTimeMinutes]);
+    }, [
+      isOpen,
+      defaultDate,
+      systemSettings.dwellTimeMinutes,
+      communicationStatus?.arkeselConfigured,
+      communicationStatus?.resendConfigured,
+    ]);
+
+    useEffect(() => {
+      if (isOpen && !isNoticeEdited) {
+        setNoticeSubject(defaultNoticeDraft.subject);
+        setNoticeBody(defaultNoticeDraft.body);
+      }
+    }, [isOpen, isNoticeEdited, defaultNoticeDraft.subject, defaultNoticeDraft.body]);
 
     if (!isOpen) return null;
 
+    const canSendNotices = Boolean(onSendServiceNotice);
+    const activeChannels: Array<'sms' | 'email'> = [
+      ...(notifySms ? (['sms'] as const) : []),
+      ...(notifyEmail ? (['email'] as const) : []),
+    ];
+
+    const submitLabel = (() => {
+      if (isSaving) {
+        return notifyOnCreate && canSendNotices ? 'Saving & Sending...' : 'Saving...';
+      }
+      if (!notifyOnCreate || !canSendNotices) return 'Create Service';
+      if (notifySms && notifyEmail) return 'Create & Send SMS/Email';
+      if (notifySms) return 'Create & Send SMS';
+      if (notifyEmail) return 'Create & Send Email';
+      return 'Create Service';
+    })();
+
+    const handleSelectNoticeTemplate = (templateId: string) => {
+      setSelectedNoticeTemplateId(templateId);
+      setNoticeError(null);
+      if (!templateId) {
+        setIsNoticeEdited(false);
+        setNoticeSubject(defaultNoticeDraft.subject);
+        setNoticeBody(defaultNoticeDraft.body);
+        return;
+      }
+      const tpl = availableNoticeTemplates.find((t) => t.id === templateId);
+      if (!tpl) return;
+      const dateStr = date ? formatDateLabel(date, true) : '';
+      const serviceTime = [dateStr, `${startsAt || '08:00'}-${endsAt || '10:30'}`]
+        .filter(Boolean)
+        .join(', ');
+      setNoticeSubject(
+        interpolateBroadcastTemplate(tpl.subject, {
+          churchName: systemSettings.churchName,
+          serviceTime,
+          contactPhone: systemSettings.contactPhone,
+          preserveMemberPlaceholders: true,
+        })
+      );
+      setNoticeBody(
+        interpolateBroadcastTemplate(tpl.body, {
+          churchName: systemSettings.churchName,
+          serviceTime,
+          contactPhone: systemSettings.contactPhone,
+          preserveMemberPlaceholders: true,
+        })
+      );
+      setIsNoticeEdited(true);
+    };
+
     const handleSubmit = async () => {
+      setNoticeError(null);
       if (!name.trim()) {
         onNotify('Please enter a service name');
         return;
@@ -123,6 +337,36 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
         onNotify('Please select a service date');
         return;
       }
+
+      if (notifyOnCreate && canSendNotices) {
+        if (activeChannels.length === 0) {
+          setNoticeError('Select SMS, Email, or both — or turn off the notification toggle.');
+          return;
+        }
+        if (!noticeBody.trim()) {
+          setNoticeError('Enter a message body before creating and sending.');
+          return;
+        }
+        if (notifyEmail && !noticeSubject.trim()) {
+          setNoticeError('Enter an email subject line.');
+          return;
+        }
+        if (members.length > 0 && audienceMembers.length === 0) {
+          setNoticeError('No members match this audience filter.');
+          return;
+        }
+        if (members.length > 0) {
+          const hasAnyReachable =
+            (notifySms && reachableSmsCount > 0) || (notifyEmail && reachableEmailCount > 0);
+          if (!hasAnyReachable) {
+            setNoticeError(
+              'None of the members in this audience have a phone number or email for the selected channel.'
+            );
+            return;
+          }
+        }
+      }
+
       setIsSaving(true);
       try {
         const parsedAllowance = Number(dwellMinutes);
@@ -137,7 +381,43 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
               ? parsedAllowance
               : systemSettings.dwellTimeMinutes ?? 5,
         });
-        if (created && created.id && onOpenServiceQr) {
+
+        let dispatchResults: ServiceNoticeDispatchResult[] | null = null;
+        if (created && created.id && notifyOnCreate && onSendServiceNotice && activeChannels.length > 0) {
+          const cleanSubject = noticeSubject.trim() || defaultNoticeDraft.subject;
+          const cleanBody = noticeBody.trim();
+          const results: ServiceNoticeDispatchResult[] = [];
+          for (const ch of activeChannels) {
+            try {
+              const res = await onSendServiceNotice({
+                channel: ch,
+                audience: noticeAudience,
+                subject: cleanSubject,
+                body: cleanBody,
+              });
+              results.push({
+                channel: ch,
+                ok: Boolean(res?.success),
+                sentCount: res?.sentCount,
+                message:
+                  res?.message ||
+                  (res?.success
+                    ? `${ch.toUpperCase()} sent successfully.`
+                    : `${ch.toUpperCase()} delivery failed.`),
+              });
+            } catch (sendErr: any) {
+              results.push({
+                channel: ch,
+                ok: false,
+                message: sendErr?.message || `Could not send ${ch.toUpperCase()} notice.`,
+              });
+            }
+          }
+          dispatchResults = results;
+          setNoticeDispatchResults(results);
+        }
+
+        if (created && created.id && (onOpenServiceQr || dispatchResults)) {
           setCreatedService({
             id: created.id,
             name: created.name,
@@ -157,9 +437,15 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
       }
     };
 
+    const hasFailedNotice = Boolean(noticeDispatchResults?.some((r) => !r.ok));
+
     return (
       <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4">
-        <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-xl border border-[#E9EBF5] dark:border-[#2D2D55] max-h-[90dvh] overflow-y-auto">
+        <div
+          className={`bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl ${
+            notifyOnCreate && !createdService ? 'max-w-lg' : 'max-w-md'
+          } w-full p-5 sm:p-6 shadow-xl border border-[#E9EBF5] dark:border-[#2D2D55] max-h-[90dvh] overflow-y-auto transition-all`}
+        >
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-lg font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
               {createdService ? 'Service Scheduled' : 'Schedule New Service'}
@@ -186,9 +472,60 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
                   {createdService.endsAt} (+{createdService.dwellMinutes ?? 5} min allowance)
                 </p>
               </div>
-              <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-relaxed">
-                Open the signed Check-In QR poster right away to project on screen, print for entrance desks, or share the check-in link with members.
-              </p>
+
+              {noticeDispatchResults && noticeDispatchResults.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                    Notification Delivery
+                  </p>
+                  {noticeDispatchResults.map((res) => (
+                    <div
+                      key={res.channel}
+                      className={`p-3 rounded-xl border flex items-start gap-2 ${
+                        res.ok
+                          ? 'bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/50 text-emerald-800 dark:text-emerald-200'
+                          : 'bg-amber-50 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50 text-amber-800 dark:text-amber-200'
+                      }`}
+                    >
+                      {res.ok ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-bold flex items-center gap-1.5">
+                          <span className="uppercase">{res.channel}</span>
+                          {res.ok && typeof res.sentCount === 'number' && (
+                            <span className="tabular-nums font-semibold opacity-90">
+                              · {res.sentCount} sent
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] leading-relaxed opacity-90">{res.message}</p>
+                      </div>
+                    </div>
+                  ))}
+                  {hasFailedNotice && onOpenGatewaySettings && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenGatewaySettings();
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                    >
+                      <Settings className="w-3 h-3" />
+                      <span>Check SMS & Email Gateway Settings</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {onOpenServiceQr && (
+                <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-relaxed">
+                  Open the signed Check-In QR poster right away to project on screen, print for entrance desks, or share the check-in link with members.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 pt-2">
                 <button
                   type="button"
@@ -197,18 +534,20 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
                 >
                   Done
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = createdService;
-                    onClose();
-                    onOpenServiceQr?.(target);
-                  }}
-                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <QrCode className="w-3.5 h-3.5" />
-                  <span>Open Check-In QR</span>
-                </button>
+                {onOpenServiceQr && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = createdService;
+                      onClose();
+                      onOpenServiceQr(target);
+                    }}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Open Check-In QR</span>
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -337,6 +676,261 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
                   {dwellMinutes === '' ? systemSettings.dwellTimeMinutes : dwellMinutes} min allowance, and{' '}
                   <strong className="text-[#1D1B3A] dark:text-[#F2F2FA]">Closed</strong> outside that window.
                 </span>
+
+                {canSendNotices && (
+                  <div className="pt-2 border-t border-[#E9EBF5] dark:border-[#2D2D55] space-y-3">
+                    <label className="flex items-start justify-between gap-3 cursor-pointer select-none">
+                      <div className="space-y-0.5 min-w-0">
+                        <span className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-1.5">
+                          <Send className="w-3.5 h-3.5 text-[#6D5CF2] dark:text-[#9D90FF]" />
+                          <span>Notify members via SMS / Email</span>
+                        </span>
+                        <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                          Send an invitation right after this service is scheduled.
+                        </span>
+                      </div>
+                      <input
+                        id="new-service-notify-toggle"
+                        type="checkbox"
+                        checked={notifyOnCreate}
+                        onChange={(e) => {
+                          setNotifyOnCreate(e.target.checked);
+                          setNoticeError(null);
+                        }}
+                        className="mt-0.5 h-4 w-4 rounded accent-[#6D5CF2] cursor-pointer shrink-0"
+                      />
+                    </label>
+
+                    {notifyOnCreate && (
+                      <div className="p-3.5 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-3">
+                        {noticeError && (
+                          <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/50 text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-1.5">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                            <span>{noticeError}</span>
+                          </div>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                              Channels
+                            </span>
+                            {onOpenGatewaySettings && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onClose();
+                                  onOpenGatewaySettings();
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                              >
+                                <Settings className="w-3 h-3" />
+                                <span>Gateways</span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              aria-pressed={notifySms}
+                              onClick={() => {
+                                setNotifySms((prev) => !prev);
+                                setNoticeError(null);
+                              }}
+                              className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                notifySms
+                                  ? 'bg-[#6D5CF2]/10 border-[#6D5CF2] text-[#1D1B3A] dark:text-[#F2F2FA]'
+                                  : 'bg-white dark:bg-[#1D1D3D] border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-bold inline-flex items-center gap-1.5">
+                                  <MessageSquare className="w-3.5 h-3.5" />
+                                  <span>SMS</span>
+                                </span>
+                                <span className="text-[10px] font-bold tabular-nums">
+                                  {reachableSmsCount}
+                                </span>
+                              </div>
+                              <p
+                                className={`mt-1 text-[10px] font-medium ${
+                                  communicationStatus?.arkeselConfigured
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                {communicationStatus?.arkeselConfigured
+                                  ? 'Arkesel ready'
+                                  : 'Gateway key needed'}
+                              </p>
+                            </button>
+
+                            <button
+                              type="button"
+                              aria-pressed={notifyEmail}
+                              onClick={() => {
+                                setNotifyEmail((prev) => !prev);
+                                setNoticeError(null);
+                              }}
+                              className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                                notifyEmail
+                                  ? 'bg-[#6D5CF2]/10 border-[#6D5CF2] text-[#1D1B3A] dark:text-[#F2F2FA]'
+                                  : 'bg-white dark:bg-[#1D1D3D] border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="font-bold inline-flex items-center gap-1.5">
+                                  <Mail className="w-3.5 h-3.5" />
+                                  <span>Email</span>
+                                </span>
+                                <span className="text-[10px] font-bold tabular-nums">
+                                  {reachableEmailCount}
+                                </span>
+                              </div>
+                              <p
+                                className={`mt-1 text-[10px] font-medium ${
+                                  communicationStatus?.resendConfigured
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                {communicationStatus?.resendConfigured
+                                  ? 'Resend ready'
+                                  : 'Gateway key needed'}
+                              </p>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div>
+                            <label
+                              htmlFor="new-service-notice-audience"
+                              className="block font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]"
+                            >
+                              Audience
+                            </label>
+                            <select
+                              id="new-service-notice-audience"
+                              value={noticeAudience}
+                              onChange={(e) => {
+                                setNoticeAudience(e.target.value);
+                                setNoticeError(null);
+                              }}
+                              className="w-full min-h-[40px] px-2.5 py-2 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                            >
+                              <option value="all">All Members & Visitors ({members.length})</option>
+                              <option value="active">Active Members</option>
+                              <option value="visitors">Visitors</option>
+                              <option value="officers">Officers & Leaders</option>
+                              <option value="absent">
+                                Absent ({safeAbsenteeThreshold}+ services)
+                              </option>
+                              {activeGroups.map((group) => (
+                                <option key={group.id} value={group.name}>
+                                  {group.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label
+                              htmlFor="new-service-notice-template"
+                              className="block font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]"
+                            >
+                              Template
+                            </label>
+                            <select
+                              id="new-service-notice-template"
+                              value={selectedNoticeTemplateId}
+                              onChange={(e) => handleSelectNoticeTemplate(e.target.value)}
+                              className="w-full min-h-[40px] px-2.5 py-2 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                            >
+                              <option value="">Auto service invitation</option>
+                              {availableNoticeTemplates.map((tpl) => (
+                                <option key={tpl.id} value={tpl.id}>
+                                  {tpl.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div>
+                          <label
+                            htmlFor="new-service-notice-subject"
+                            className="block font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]"
+                          >
+                            {notifySms && notifyEmail
+                              ? 'Email Subject / SMS Header'
+                              : notifyEmail
+                              ? 'Email Subject'
+                              : 'SMS Header'}
+                          </label>
+                          <input
+                            id="new-service-notice-subject"
+                            type="text"
+                            value={noticeSubject}
+                            onChange={(e) => {
+                              setNoticeSubject(e.target.value);
+                              setIsNoticeEdited(true);
+                              setNoticeError(null);
+                            }}
+                            placeholder="Sunday Service"
+                            className="w-full min-h-[40px] px-2.5 py-2 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <label
+                              htmlFor="new-service-notice-body"
+                              className="block font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]"
+                            >
+                              Message
+                            </label>
+                            {isNoticeEdited && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedNoticeTemplateId('');
+                                  setIsNoticeEdited(false);
+                                  setNoticeSubject(defaultNoticeDraft.subject);
+                                  setNoticeBody(defaultNoticeDraft.body);
+                                }}
+                                className="text-[10px] font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                              >
+                                Reset to service details
+                              </button>
+                            )}
+                          </div>
+                          <textarea
+                            id="new-service-notice-body"
+                            rows={3}
+                            value={noticeBody}
+                            onChange={(e) => {
+                              setNoticeBody(e.target.value);
+                              setIsNoticeEdited(true);
+                              setNoticeError(null);
+                            }}
+                            className="w-full p-2.5 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] resize-none leading-relaxed"
+                          />
+                          <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                            <span>
+                              {'{{firstName}}'} personalizes per recipient on send.
+                            </span>
+                            {notifySms && (
+                              <span className="tabular-nums font-semibold">
+                                {smsFullPreview.length} chars · {smsSegmentsPerRecipient} SMS segment
+                                {smsSegmentsPerRecipient === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
               <div className="flex gap-2 mt-6">
                 <button
@@ -350,9 +944,10 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
                   type="button"
                   disabled={isSaving}
                   onClick={handleSubmit}
-                  className="flex-1 py-2.5 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold disabled:opacity-60 cursor-pointer"
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold disabled:opacity-60 cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
-                  {isSaving ? 'Saving...' : 'Create Service'}
+                  {notifyOnCreate && canSendNotices && <Send className="w-3.5 h-3.5" />}
+                  <span>{submitLabel}</span>
                 </button>
               </div>
             </>
