@@ -208,7 +208,7 @@ export function removeSolidLightLogoBackground(imageData: ImageData): boolean {
  * Removes solid light/white padding around a logo on an existing canvas in place.
  */
 export function stripLogoBackgroundOnCanvas(canvas: HTMLCanvasElement): boolean {
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return false;
   try {
     const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
@@ -242,7 +242,7 @@ async function loadCanvasFromUrl(url: string, useCors: boolean): Promise<HTMLCan
       const canvas = document.createElement('canvas');
       canvas.width = targetW;
       canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
         reject(new Error('Canvas context unavailable.'));
         return;

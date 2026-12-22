@@ -68,24 +68,26 @@ describe('Image URL Normalization, Compression & Fast Caching', () => {
     ).toBe('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view');
   });
 
-  it('builds ordered fallback candidates with width hints and prioritizes remembered working URLs', () => {
+  it('builds ordered fallback candidates with width hints and prioritizes proxy for Drive and remembered URLs', () => {
     const driveUrl = 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view?usp=sharing';
+    const fullProxy = `/api/media/proxy?url=${encodeURIComponent(driveUrl)}&w=1000`;
     expect(getImageFallbackUrls(driveUrl)).toEqual([
-      'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz&sz=w1000',
+      fullProxy,
       'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUvWxYz=w1000',
-      `/api/media/proxy?url=${encodeURIComponent(driveUrl)}&w=1000`,
+      'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz&sz=w1000',
     ]);
 
     const thumbProxy = `/api/media/proxy?url=${encodeURIComponent(driveUrl)}&w=240`;
+    const thumbLh3 = 'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUvWxYz=w240';
     expect(getImageFallbackUrls(driveUrl, 'thumb')).toEqual([
-      'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz&sz=w240',
-      'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOpQrStUvWxYz=w240',
       thumbProxy,
+      thumbLh3,
+      'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz&sz=w240',
     ]);
 
-    // Remembering that the proxy succeeded moves it to index 0 on subsequent reloads/remounts
-    rememberWorkingImageUrl(driveUrl, 'thumb', thumbProxy);
-    expect(getImageFallbackUrls(driveUrl, 'thumb')[0]).toBe(thumbProxy);
+    // Remembering a proven working mirror moves it to index 0 on subsequent reloads/remounts
+    rememberWorkingImageUrl(driveUrl, 'thumb', thumbLh3);
+    expect(getImageFallbackUrls(driveUrl, 'thumb')[0]).toBe(thumbLh3);
 
     const externalHttpUrl = 'http://cdn.example.org/photos/member.jpg';
     expect(getImageFallbackUrls(externalHttpUrl, 'card')).toEqual([

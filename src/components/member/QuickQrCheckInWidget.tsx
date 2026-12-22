@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Camera,
@@ -176,14 +177,16 @@ export const QuickQrCheckInWidget: React.FC<QuickQrCheckInWidgetProps> = ({
       </section>
 
       {/* High-Contrast Full-Screen Door Scan Modal */}
-      {isEnlarged && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Full-screen check-in QR pass for ${fullName}`}
-          onClick={() => setIsEnlarged(false)}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
-        >
+      {isEnlarged &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Full-screen check-in QR pass for ${fullName}`}
+            onClick={() => setIsEnlarged(false)}
+            className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          >
           <div
             onClick={(event) => event.stopPropagation()}
             className="bg-white text-[#111827] rounded-3xl max-w-sm w-full p-6 shadow-2xl border border-slate-200 text-center space-y-4"
@@ -258,8 +261,9 @@ export const QuickQrCheckInWidget: React.FC<QuickQrCheckInWidgetProps> = ({
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </>
   );
 };

@@ -129,4 +129,27 @@ describe('Runtime Console & Hook-Order Regression Guards', () => {
     const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
     expect(appSrc).toContain('AppErrorBoundary');
   });
+
+  it('prevents .ekkle-panel-enter from trapping fixed-position modals and portals overlays to body', () => {
+    const cssSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const panelStart = cssSrc.indexOf('@keyframes ekkle-panel-enter');
+    const nextKeyframes = cssSrc.indexOf('@keyframes ekkle-logo-marquee');
+    expect(panelStart).toBeGreaterThan(-1);
+    expect(nextKeyframes).toBeGreaterThan(panelStart);
+    const panelBlock = cssSrc.slice(panelStart, nextKeyframes);
+    expect(panelBlock).not.toContain('transform');
+    expect(panelBlock).not.toContain('will-change');
+
+    const qrWidgetSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/member/QuickQrCheckInWidget.tsx'),
+      'utf8'
+    );
+    expect(qrWidgetSrc).toContain('createPortal(');
+
+    const callModalSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/components/common/ContactCallModal.tsx'),
+      'utf8'
+    );
+    expect(callModalSrc).toContain('createPortal(');
+  });
 });

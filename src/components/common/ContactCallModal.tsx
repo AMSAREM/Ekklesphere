@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   PhoneCall,
   Copy,
@@ -93,7 +94,9 @@ export const ContactCallModal: React.FC<ContactCallModalProps> = ({
     }
   };
 
-  return (
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -273,6 +276,7 @@ export const ContactCallModal: React.FC<ContactCallModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

@@ -218,9 +218,12 @@ export function getImageFallbackUrls(
 
   const driveId = extractGoogleDriveFileId(normalized);
   if (driveId) {
-    pushUnique(`https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w${targetWidth}`);
-    pushUnique(`https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w${targetWidth}`);
+    // Route Google Drive images through the same-origin proxy first to avoid
+    // Chrome ERR_BLOCKED_BY_RESPONSE.NotSameSite blocks on Drive uc/thumbnail redirects
+    // and enable CORS-clean logo transparency extraction + cached WebP delivery.
     pushUnique(`/api/media/proxy?url=${encodeURIComponent(normalized)}&w=${targetWidth}`);
+    pushUnique(`https://lh3.googleusercontent.com/d/${encodeURIComponent(driveId)}=w${targetWidth}`);
+    pushUnique(`https://drive.google.com/thumbnail?id=${encodeURIComponent(driveId)}&sz=w${targetWidth}`);
     return candidates;
   }
 
