@@ -1140,3 +1140,83 @@ export interface ResendOverviewSummary {
   recentEmails: ResendSentEmailLog[];
 }
 
+// =========================================================================
+// SERVICE & PROGRAM OUTLINES STUDIO
+// =========================================================================
+
+export type ProgramOutlineTemplateId =
+  | 'royal_navy'
+  | 'ivory_classic'
+  | 'ekklesphere_indigo'
+  | 'sage_olive'
+  | 'burgundy_vespers'
+  | 'midnight_worship';
+
+export type ProgramOutlineFormat =
+  | 'a4_portrait'
+  | 'a5_card'
+  | 'social_square'
+  | 'story_vertical';
+
+export type ProgramOutlineFontStyle = 'editorial_serif' | 'modern_sans';
+
+export interface ProgramOutlineItem {
+  id: string;
+  type?: 'segment' | 'divider';
+  time: string;
+  durationMinutes?: number;
+  title: string;
+  lead?: string;
+  category?: string;
+  scriptureOrSong?: string;
+  notes?: string;
+}
+
+export interface ProgramOutlineAnnouncement {
+  id: string;
+  title: string;
+  detail: string;
+}
+
+export interface ProgramOutlineDisplayOptions {
+  showLogo: boolean;
+  showTimes: boolean;
+  showDurations: boolean;
+  showLeads: boolean;
+  showScriptureOrSong: boolean;
+  showBorderFrame: boolean;
+  showCheckinQr: boolean;
+  showAnnouncements: boolean;
+  showGivingInfo: boolean;
+  showFooterContact: boolean;
+}
+
+export interface ProgramOutlineRecord {
+  id: string;
+  organizationId: string;
+  serviceId?: string | null;
+  title: string;
+  subtitle?: string;
+  theme?: string;
+  scriptureVerse?: string;
+  date: string;
+  startTime: string;
+  endTime?: string;
+  venue?: string;
+  officiatingMinister?: string;
+  templateId: ProgramOutlineTemplateId;
+  format: ProgramOutlineFormat;
+  fontStyle: ProgramOutlineFontStyle;
+  items: ProgramOutlineItem[];
+  announcements: ProgramOutlineAnnouncement[];
+  givingNote?: string;
+  footerBlessing?: string;
+  contactLine?: string;
+  displayOptions: ProgramOutlineDisplayOptions;
+  status: 'draft' | 'ready' | 'archived';
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+

@@ -222,6 +222,11 @@ const ADMIN_TAB_SEO_MAP: Record<string, { label: string; description: string }> 
     description:
       'Monitor absentee alerts, first-timer follow-up SLAs, leader assignments, and pastoral outreach dispatches.',
   },
+  programs: {
+    label: 'Programs & Service Outlines',
+    description:
+      'Design church orders of service, event programs, and conference schedules ready to export as PDF or image.',
+  },
   proximity: {
     label: 'Geofence & Check-In Settings',
     description:

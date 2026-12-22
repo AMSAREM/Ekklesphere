@@ -46,13 +46,14 @@ var import_express2 = __toESM(require("express"), 1);
 var import_http = require("http");
 var import_express_rate_limit2 = __toESM(require("express-rate-limit"), 1);
 var import_zod2 = require("zod");
-var import_crypto7 = require("crypto");
+var import_crypto8 = require("crypto");
 var import_path = __toESM(require("path"), 1);
 var import_url = require("url");
 
 // lib/auth.ts
 var import_crypto = require("crypto");
 var import_jsonwebtoken = __toESM(require("jsonwebtoken"), 1);
+var PRIMARY_ORGANIZATION_ID = "";
 var PRIMARY_CAMPUS_SITE_ID = "";
 var TEST_ANCHOR_ORGANIZATION_ID = "a0000000-0000-4000-8000-000000000001";
 var TEST_CAMPUS_SITE_ID = "b0000000-0000-4000-8000-000000000001";
@@ -1932,6 +1933,9 @@ var CHURCH_PORTFOLIO_OPTIONS = [
   { value: "Cell Leader", label: "Cell Leader", category: "leader" },
   { value: "Ministry Leader", label: "Ministry Leader", category: "leader" },
   { value: "Department Head", label: "Department Head", category: "leader" },
+  { value: "Visitation Team", label: "Visitation Team", category: "leader" },
+  { value: "Evangelism & Outreach", label: "Evangelism & Outreach", category: "leader" },
+  { value: "Welcome Team", label: "Welcome & Hospitality Team", category: "leader" },
   { value: "Usher Captain", label: "Usher Captain", category: "leader" },
   { value: "Choir Director", label: "Choir Director", category: "leader" },
   { value: "Prayer Coordinator", label: "Prayer Coordinator", category: "leader" },
@@ -1953,6 +1957,9 @@ var PASTORAL_ELIGIBLE_SET = /* @__PURE__ */ new Set([
   "cell leader",
   "ministry leader",
   "department head",
+  "visitation team",
+  "evangelism & outreach",
+  "welcome team",
   "prayer coordinator",
   "usher captain"
 ]);
@@ -1979,7 +1986,7 @@ function isPastoralOfficerOrLeader(person) {
   }
   const role = getMemberPortfolio(person).toLowerCase();
   if (PASTORAL_ELIGIBLE_SET.has(role)) return true;
-  return /\b(deaconess|deacon|elder|pastor|bishop|reverend|rev\.?|evangelist|leader|head|coordinator|overseer)\b/i.test(
+  return /\b(deaconess|deacon|elder|pastor|bishop|reverend|rev\.?|evangelist|leader|head|coordinator|overseer|visitation|evangelism|outreach|welcome)\b/i.test(
     role
   );
 }
@@ -1996,11 +2003,11 @@ function getPortfolioPriorityScore(portfolio) {
   if (clean.includes("pastor")) return 90;
   if (clean.includes("elder")) return 85;
   if (clean.includes("deaconess") || clean.includes("deacon")) return 75;
-  if (clean.includes("evangelist") || clean.includes("prayer coordinator")) return 70;
+  if (clean.includes("visitation") || clean.includes("evangelism") || clean.includes("prayer coordinator")) return 70;
   if (clean.includes("cell leader") || clean.includes("ministry leader") || clean.includes("department head")) {
     return 65;
   }
-  if (clean.includes("captain") || clean.includes("treasurer") || clean.includes("secretary")) return 55;
+  if (clean.includes("welcome") || clean.includes("captain") || clean.includes("treasurer") || clean.includes("secretary")) return 55;
   return 20;
 }
 
@@ -8576,7 +8583,13 @@ var PlatformStore = class {
       "dateOfSalvation",
       "dateOfMembership",
       "autoCheckinOptedIn",
-      "consecutiveAbsences"
+      "consecutiveAbsences",
+      "howHeard",
+      "invitedBy",
+      "prayerRequest",
+      "visitChannel",
+      "collectedBy",
+      "preferredVisitTime"
     ];
     for (const key of extendedKeys) {
       if (payload[key] === "" || payload[key] === null) {
@@ -12589,6 +12602,228 @@ var PlatformStore = class {
     this.followupTasksByOrg.set(orgId, [created, ...existing]);
     return this.enrichFollowupTasksWithMembers([created], orgMembers, churchGroups)[0];
   }
+  async getPublicVisitorConnectConfig(churchSlugOrId) {
+    this.assertDatabaseAvailable();
+    const orgs = await this.listOrganisations();
+    const activeOrgs = orgs.filter((o) => o.status === "active");
+    const needle = String(churchSlugOrId || "").trim().toLowerCase();
+    const matched = needle ? activeOrgs.find(
+      (o) => o.slug.toLowerCase() === needle || o.id.toLowerCase() === needle
+    ) : activeOrgs.find((o) => o.id.toLowerCase() === PRIMARY_ORGANIZATION_ID) || activeOrgs[0];
+    if (!matched) return null;
+    const orgId = matched.id.toLowerCase();
+    const [settingsRes, churchGroups] = await Promise.all([
+      this.getSystemSettings(orgId).catch(() => null),
+      this.listChurchGroups(orgId).catch(() => [])
+    ]);
+    const resolvedChurchName = settingsRes?.settings?.churchName?.trim() || matched.name.trim() || "Ekklesphere Sanctuary";
+    return {
+      organizationId: orgId,
+      churchName: resolvedChurchName,
+      slug: matched.slug,
+      ...matched.city ? { city: matched.city } : {},
+      firstTimerFollowupHours: Number(settingsRes?.settings?.firstTimerFollowupHours || 24),
+      groups: churchGroups.filter((g) => g.active !== false).map((g) => ({
+        id: g.id,
+        name: g.name,
+        category: g.category,
+        ...g.meetingDay ? { meetingDay: g.meetingDay } : {}
+      }))
+    };
+  }
+  async registerVisitorWithFollowup(organizationId, input, actor) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    if (!orgId) {
+      const err = new Error("Organisation identifier is required.");
+      err.status = 400;
+      err.code = "invalid_organization";
+      throw err;
+    }
+    const rawFullName = String(input.fullName || "").trim();
+    let firstName = String(input.firstName || "").trim();
+    let lastName = String(input.lastName || "").trim();
+    if ((!firstName || !lastName) && rawFullName) {
+      const parts = rawFullName.split(/\s+/).filter(Boolean);
+      if (!firstName) firstName = parts[0] || "Visitor";
+      if (!lastName) lastName = parts.slice(1).join(" ") || "Guest";
+    }
+    if (!firstName) firstName = "Visitor";
+    if (!lastName) lastName = "Guest";
+    const displayName = `${firstName} ${lastName}`.trim();
+    const rawPhone = String(input.phone || "").trim();
+    const cleanDigits = rawPhone.replace(/\D/g, "");
+    const formattedPhone = rawPhone ? rawPhone.startsWith("+") ? rawPhone : cleanDigits.startsWith("0") ? `+233${cleanDigits.slice(1)}` : `+233${cleanDigits}` : void 0;
+    const cleanEmail = input.email ? String(input.email).trim().toLowerCase() : void 0;
+    const cleanHowHeard = String(input.howHeard || "Walked past campus").trim();
+    const cleanInvitedBy = input.invitedBy ? String(input.invitedBy).trim() : void 0;
+    const cleanPreferredGroup = input.preferredGroupName ? String(input.preferredGroupName).trim() : void 0;
+    const cleanResidence = input.placeOfResidence ? String(input.placeOfResidence).trim() : void 0;
+    const cleanLandmark = input.specificLocation ? String(input.specificLocation).trim() : void 0;
+    const cleanDigitalAddr = input.residentialDigitalAddress ? String(input.residentialDigitalAddress).trim() : void 0;
+    const cleanPrayer = input.prayerRequest ? String(input.prayerRequest).trim() : void 0;
+    const cleanVisitNotes = input.visitNotes ? String(input.visitNotes).trim() : void 0;
+    const cleanPreferredVisitTime = input.preferredVisitTime ? String(input.preferredVisitTime).trim() : void 0;
+    const visitChannel = input.visitChannel || "visitation_team";
+    const collectedBy = String(input.collectedBy || "").trim() || (actor?.name ? actor.name.trim() : void 0) || (visitChannel === "qr_connect_card" ? "Visitor Connect Card (QR)" : "Visitation Team");
+    const [settingsRes, churchGroups, orgMembers, existingTasks, events] = await Promise.all([
+      this.getSystemSettings(orgId),
+      this.listChurchGroups(orgId).catch(() => []),
+      this.getMembers(orgId),
+      this.listFollowupTasks(orgId).catch(() => []),
+      this.getEvents(orgId).catch(() => [])
+    ]);
+    const settings = settingsRes.settings;
+    const matchedPreferredGroup = cleanPreferredGroup ? churchGroups.find(
+      (g) => g.name.trim().toLowerCase() === cleanPreferredGroup.toLowerCase()
+    ) : void 0;
+    const assignedCellGroup = matchedPreferredGroup && matchedPreferredGroup.category !== "ministry" ? matchedPreferredGroup.name : "First-time Visitor";
+    const assignedDepartment = matchedPreferredGroup && matchedPreferredGroup.category === "ministry" ? matchedPreferredGroup.name : void 0;
+    const summaryLines = [
+      `Heard via: ${cleanHowHeard}`,
+      cleanInvitedBy ? `Invited / visited by: ${cleanInvitedBy}` : null,
+      cleanResidence ? `Residence: ${cleanResidence}` : null,
+      cleanLandmark ? `Landmark / directions: ${cleanLandmark}` : null,
+      cleanDigitalAddr ? `Digital address: ${cleanDigitalAddr}` : null,
+      cleanPreferredVisitTime ? `Preferred visit time: ${cleanPreferredVisitTime}` : null,
+      cleanPrayer ? `Prayer request: ${cleanPrayer}` : null,
+      cleanVisitNotes ? `Visitation notes: ${cleanVisitNotes}` : null,
+      `Captured via: ${collectedBy}`
+    ].filter(Boolean);
+    const combinedRemarks = summaryLines.join(" \xB7 ");
+    const createdVisitor = await this.createMember(
+      orgId,
+      {
+        firstName,
+        lastName,
+        phoneE164: formattedPhone,
+        phoneNumber: formattedPhone,
+        email: cleanEmail,
+        gender: input.gender || void 0,
+        status: "visitor",
+        officerName: "Guest",
+        designation: "Guest",
+        homeCellGroup: assignedCellGroup,
+        groupName: matchedPreferredGroup ? matchedPreferredGroup.name : "First-time Visitor",
+        ...assignedDepartment ? { department: assignedDepartment, departments: [assignedDepartment] } : {},
+        placeOfResidence: cleanResidence,
+        specificLocation: cleanLandmark,
+        residentialDigitalAddress: cleanDigitalAddr,
+        howHeard: cleanHowHeard,
+        invitedBy: cleanInvitedBy,
+        prayerRequest: cleanPrayer,
+        preferredVisitTime: cleanPreferredVisitTime,
+        visitChannel,
+        collectedBy,
+        autoCheckinOptedIn: false,
+        consecutiveAbsences: 0,
+        remarks: combinedRemarks,
+        notes: combinedRemarks
+      },
+      { skipAutoCredentials: true }
+    );
+    let checkedIn = false;
+    let checkedInServiceName = null;
+    if (input.checkInNow !== false) {
+      const nowMs = Date.now();
+      const liveEvent = events.find((ev) => {
+        const rawStatus = String(ev.status || "").trim().toLowerCase();
+        if (rawStatus === "closed" || rawStatus === "completed" || rawStatus === "cancelled") {
+          return false;
+        }
+        const win = resolveServiceWindow({
+          startTimeIso: ev.startTimeIso || ev.start_time,
+          endTimeIso: ev.endTimeIso || ev.end_time,
+          allowanceMinutes: Number(ev.dwellMinutes ?? ev.dwell_min ?? settings.dwellTimeMinutes ?? 0) || 0,
+          rawStatus: rawStatus || "active",
+          nowMs
+        });
+        return win.status === "live";
+      });
+      if (liveEvent?.id) {
+        try {
+          await this.recordLiveCheckin(orgId, {
+            id: `rec-${createdVisitor.id}-${Date.now()}`,
+            personId: String(createdVisitor.id),
+            personName: displayName,
+            serviceInstanceId: String(liveEvent.id),
+            campusId: PRIMARY_CAMPUS_SITE_ID,
+            method: visitChannel === "qr_connect_card" ? "posted_qr" : "usher",
+            confidence: 95,
+            checkedInAt: (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+            checkedInIso: (/* @__PURE__ */ new Date()).toISOString(),
+            late: false,
+            recordedBy: collectedBy,
+            note: `Visitor registration \xB7 ${cleanHowHeard}`
+          });
+          checkedIn = true;
+          checkedInServiceName = String(liveEvent.name || "Live Service");
+        } catch {
+        }
+      }
+    }
+    const visitorPerson = createdVisitor;
+    const resolvedRouting = resolveFollowupAssignee(
+      visitorPerson,
+      churchGroups,
+      settings,
+      "first_timer",
+      "Welcome & Pastoral Care Team",
+      orgMembers,
+      existingTasks
+    );
+    const visitorAssignee = matchedPreferredGroup?.leaderName?.trim() ? matchedPreferredGroup.leaderName.trim() : resolvedRouting.assignedToName;
+    const dueOn = formatFollowupDueDateLabel(
+      "first_timer",
+      settings.firstTimerFollowupHours,
+      settings.absenteeThresholdServices
+    );
+    const followupNotes = [
+      `First-time visitor (${cleanHowHeard})`,
+      matchedPreferredGroup ? `Interest: ${matchedPreferredGroup.name}` : null,
+      cleanInvitedBy ? `Invited by: ${cleanInvitedBy}` : null,
+      cleanResidence ? `Area: ${cleanResidence}` : null,
+      cleanLandmark ? `Landmark: ${cleanLandmark}` : null,
+      cleanPreferredVisitTime ? `Best time: ${cleanPreferredVisitTime}` : null,
+      cleanPrayer ? `Prayer: ${cleanPrayer}` : null,
+      cleanVisitNotes ? `Note: ${cleanVisitNotes}` : null
+    ].filter(Boolean).join(" \xB7 ");
+    let followupTask = await this.createFollowupTask(orgId, {
+      personId: String(createdVisitor.id),
+      personName: displayName,
+      personPhone: createdVisitor.phoneE164 || formattedPhone,
+      personEmail: createdVisitor.email || cleanEmail,
+      groupName: matchedPreferredGroup?.name || "Visitors Welcome Team",
+      reason: "first_timer",
+      assignedToName: visitorAssignee,
+      assignedToMemberId: matchedPreferredGroup?.leaderMemberId || resolvedRouting.assignedToMemberId,
+      assignedToRole: matchedPreferredGroup ? "Group Leader" : resolvedRouting.assignedToRole,
+      assignedToPhone: matchedPreferredGroup?.leaderPhone || resolvedRouting.assignedToPhone,
+      autoAssigned: true,
+      serviceName: checkedInServiceName || void 0,
+      dueOn,
+      notes: followupNotes
+    });
+    if (settings.autoSendLeaderCareReminders !== false) {
+      try {
+        const remRes = await this.sendPendingLeaderCareReminders(orgId, {
+          taskId: followupTask.id,
+          actorName: collectedBy
+        });
+        const refreshed = remRes.allTasks.find((t) => t.id === followupTask.id);
+        if (refreshed) followupTask = refreshed;
+      } catch {
+      }
+    }
+    return {
+      visitor: createdVisitor,
+      followupTask,
+      checkedIn,
+      serviceName: checkedInServiceName,
+      assignedToName: visitorAssignee,
+      dueOn
+    };
+  }
   async autoAssignAbsenteeFollowupTasks(organizationId, opts) {
     this.assertDatabaseAvailable();
     const orgId = (organizationId || "").trim().toLowerCase();
@@ -16359,6 +16594,357 @@ consoleRouter.patch("/profile/credentials", async (req, res) => {
   }
 });
 
+// src/server/programOutlinesStore.ts
+var import_supabase_js3 = require("@supabase/supabase-js");
+var import_crypto6 = require("crypto");
+
+// src/shared/programOutlinePresets.ts
+var DEFAULT_DISPLAY_OPTIONS = {
+  showLogo: true,
+  showTimes: true,
+  showDurations: true,
+  showLeads: true,
+  showScriptureOrSong: true,
+  showBorderFrame: true,
+  showCheckinQr: false,
+  showAnnouncements: true,
+  showGivingInfo: true,
+  showFooterContact: true
+};
+
+// src/server/programOutlinesStore.ts
+var VALID_TEMPLATES = /* @__PURE__ */ new Set([
+  "royal_navy",
+  "ivory_classic",
+  "ekklesphere_indigo",
+  "sage_olive",
+  "burgundy_vespers",
+  "midnight_worship"
+]);
+var VALID_FORMATS = /* @__PURE__ */ new Set([
+  "a4_portrait",
+  "a5_card",
+  "social_square",
+  "story_vertical"
+]);
+var UUID_REGEX3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function buildServiceClient2() {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
+  if (!url || !key) return null;
+  return (0, import_supabase_js3.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+function sanitizeDisplayOptions(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  return {
+    showLogo: typeof src.showLogo === "boolean" ? src.showLogo : DEFAULT_DISPLAY_OPTIONS.showLogo,
+    showTimes: typeof src.showTimes === "boolean" ? src.showTimes : DEFAULT_DISPLAY_OPTIONS.showTimes,
+    showDurations: typeof src.showDurations === "boolean" ? src.showDurations : DEFAULT_DISPLAY_OPTIONS.showDurations,
+    showLeads: typeof src.showLeads === "boolean" ? src.showLeads : DEFAULT_DISPLAY_OPTIONS.showLeads,
+    showScriptureOrSong: typeof src.showScriptureOrSong === "boolean" ? src.showScriptureOrSong : DEFAULT_DISPLAY_OPTIONS.showScriptureOrSong,
+    showBorderFrame: typeof src.showBorderFrame === "boolean" ? src.showBorderFrame : DEFAULT_DISPLAY_OPTIONS.showBorderFrame,
+    showCheckinQr: typeof src.showCheckinQr === "boolean" ? src.showCheckinQr : DEFAULT_DISPLAY_OPTIONS.showCheckinQr,
+    showAnnouncements: typeof src.showAnnouncements === "boolean" ? src.showAnnouncements : DEFAULT_DISPLAY_OPTIONS.showAnnouncements,
+    showGivingInfo: typeof src.showGivingInfo === "boolean" ? src.showGivingInfo : DEFAULT_DISPLAY_OPTIONS.showGivingInfo,
+    showFooterContact: typeof src.showFooterContact === "boolean" ? src.showFooterContact : DEFAULT_DISPLAY_OPTIONS.showFooterContact
+  };
+}
+function sanitizeItems(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 80).map((entry, idx) => {
+    const obj = entry && typeof entry === "object" ? entry : {};
+    const type = obj.type === "divider" ? "divider" : "segment";
+    return {
+      id: String(obj.id || `item-${idx + 1}`).slice(0, 80),
+      type,
+      time: String(obj.time || "").trim().slice(0, 40),
+      durationMinutes: typeof obj.durationMinutes === "number" && Number.isFinite(obj.durationMinutes) ? Math.max(0, Math.min(600, Math.round(obj.durationMinutes))) : void 0,
+      title: String(obj.title || "").trim().slice(0, 160),
+      lead: obj.lead ? String(obj.lead).trim().slice(0, 120) : void 0,
+      category: obj.category ? String(obj.category).trim().slice(0, 60) : void 0,
+      scriptureOrSong: obj.scriptureOrSong ? String(obj.scriptureOrSong).trim().slice(0, 160) : void 0,
+      notes: obj.notes ? String(obj.notes).trim().slice(0, 400) : void 0
+    };
+  }).filter((item) => item.title.length > 0);
+}
+function sanitizeAnnouncements(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 20).map((entry, idx) => {
+    const obj = entry && typeof entry === "object" ? entry : {};
+    return {
+      id: String(obj.id || `ann-${idx + 1}`).slice(0, 80),
+      title: String(obj.title || "").trim().slice(0, 120),
+      detail: String(obj.detail || "").trim().slice(0, 400)
+    };
+  }).filter((ann) => ann.title.length > 0 || ann.detail.length > 0);
+}
+function mapRow2(row) {
+  const tpl = String(row.template_id || "royal_navy");
+  const fmt = String(row.format || "a4_portrait");
+  const font = row.font_style === "modern_sans" ? "modern_sans" : "editorial_serif";
+  const status = row.status === "ready" || row.status === "archived" ? row.status : "draft";
+  return {
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    serviceId: row.service_id ? String(row.service_id) : null,
+    title: String(row.title || "Untitled Program"),
+    subtitle: row.subtitle ? String(row.subtitle) : "",
+    theme: row.theme ? String(row.theme) : "",
+    scriptureVerse: row.scripture_verse ? String(row.scripture_verse) : "",
+    date: String(row.date || ""),
+    startTime: String(row.start_time || "09:00"),
+    endTime: row.end_time ? String(row.end_time) : "",
+    venue: row.venue ? String(row.venue) : "",
+    officiatingMinister: row.officiating_minister ? String(row.officiating_minister) : "",
+    templateId: VALID_TEMPLATES.has(tpl) ? tpl : "royal_navy",
+    format: VALID_FORMATS.has(fmt) ? fmt : "a4_portrait",
+    fontStyle: font,
+    items: sanitizeItems(row.items),
+    announcements: sanitizeAnnouncements(row.announcements),
+    givingNote: row.giving_note ? String(row.giving_note) : "",
+    footerBlessing: row.footer_blessing ? String(row.footer_blessing) : "",
+    contactLine: row.contact_line ? String(row.contact_line) : "",
+    displayOptions: sanitizeDisplayOptions(row.display_options),
+    status,
+    createdBy: row.created_by ? String(row.created_by) : void 0,
+    createdAt: String(row.created_at || (/* @__PURE__ */ new Date()).toISOString()),
+    updatedAt: String(row.updated_at || row.created_at || (/* @__PURE__ */ new Date()).toISOString())
+  };
+}
+var ProgramOutlinesStore = class {
+  constructor() {
+    this.fallbackByOrg = /* @__PURE__ */ new Map();
+    this.isTestRuntime = Boolean(
+      process.env.VITEST || process.env.NODE_ENV === "test"
+    );
+    this.supabase = this.isTestRuntime ? null : buildServiceClient2();
+  }
+  isMissingTableError(error) {
+    if (!error) return false;
+    if (error.code === "PGRST205" || error.code === "42P01") return true;
+    return /Could not find the table .*program_outlines|relation "?(?:public\.)?program_outlines"? does not exist|schema cache/i.test(
+      error.message || ""
+    );
+  }
+  createMissingTableError() {
+    const err = new Error(
+      "Table public.program_outlines is not initialized in Supabase yet. Run supabase/migrations/20261220000000_program_outlines.sql in the Supabase SQL Editor."
+    );
+    err.code = "PROGRAM_OUTLINES_TABLE_MISSING";
+    err.status = 503;
+    return err;
+  }
+  async listOutlines(organizationId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("program_outlines").select("*").eq("organization_id", organizationId).order("updated_at", { ascending: false }).limit(100);
+      if (error) {
+        if (this.isMissingTableError(error)) {
+          return { outlines: [], migrationRequired: true };
+        }
+        throw new Error(`Failed to load program outlines: ${error.message}`);
+      }
+      return {
+        outlines: Array.isArray(data) ? data.map(mapRow2) : [],
+        migrationRequired: false
+      };
+    }
+    const list = [...this.fallbackByOrg.get(organizationId) || []];
+    list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return { outlines: list, migrationRequired: !this.isTestRuntime };
+  }
+  async createOutline(organizationId, input) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const id = input.id && UUID_REGEX3.test(input.id) ? input.id : (0, import_crypto6.randomUUID)();
+    const tpl = input.templateId && VALID_TEMPLATES.has(input.templateId) ? input.templateId : "royal_navy";
+    const fmt = input.format && VALID_FORMATS.has(input.format) ? input.format : "a4_portrait";
+    const fontStyle = input.fontStyle === "modern_sans" ? "modern_sans" : "editorial_serif";
+    const record = {
+      id,
+      organizationId,
+      serviceId: input.serviceId || null,
+      title: input.title.trim().slice(0, 180),
+      subtitle: (input.subtitle || "").trim().slice(0, 160),
+      theme: (input.theme || "").trim().slice(0, 200),
+      scriptureVerse: (input.scriptureVerse || "").trim().slice(0, 200),
+      date: (input.date || nowIso.slice(0, 10)).trim().slice(0, 32),
+      startTime: (input.startTime || "09:00").trim().slice(0, 20),
+      endTime: (input.endTime || "").trim().slice(0, 20),
+      venue: (input.venue || "").trim().slice(0, 180),
+      officiatingMinister: (input.officiatingMinister || "").trim().slice(0, 140),
+      templateId: tpl,
+      format: fmt,
+      fontStyle,
+      items: sanitizeItems(input.items),
+      announcements: sanitizeAnnouncements(input.announcements),
+      givingNote: (input.givingNote || "").trim().slice(0, 400),
+      footerBlessing: (input.footerBlessing || "").trim().slice(0, 360),
+      contactLine: (input.contactLine || "").trim().slice(0, 220),
+      displayOptions: sanitizeDisplayOptions(input.displayOptions),
+      status: input.status === "ready" || input.status === "archived" ? input.status : "draft",
+      createdBy: input.createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("program_outlines").insert({
+        id: record.id,
+        organization_id: record.organizationId,
+        service_id: record.serviceId || null,
+        title: record.title,
+        subtitle: record.subtitle || null,
+        theme: record.theme || null,
+        scripture_verse: record.scriptureVerse || null,
+        date: record.date,
+        start_time: record.startTime,
+        end_time: record.endTime || null,
+        venue: record.venue || null,
+        officiating_minister: record.officiatingMinister || null,
+        template_id: record.templateId,
+        format: record.format,
+        font_style: record.fontStyle,
+        items: record.items,
+        announcements: record.announcements,
+        giving_note: record.givingNote || null,
+        footer_blessing: record.footerBlessing || null,
+        contact_line: record.contactLine || null,
+        display_options: record.displayOptions,
+        status: record.status,
+        created_by: record.createdBy || null,
+        created_at: record.createdAt,
+        updated_at: record.updatedAt
+      }).select("*").single();
+      if (error) {
+        if (this.isMissingTableError(error)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to create program outline: ${error.message}`);
+      }
+      return mapRow2(data);
+    }
+    const existing = this.fallbackByOrg.get(organizationId) || [];
+    this.fallbackByOrg.set(organizationId, [record, ...existing].slice(0, 100));
+    return record;
+  }
+  async updateOutline(organizationId, outlineId, patch) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    if (this.supabase) {
+      const { data: existing, error: fetchErr } = await this.supabase.from("program_outlines").select("*").eq("organization_id", organizationId).eq("id", outlineId).maybeSingle();
+      if (fetchErr) {
+        if (this.isMissingTableError(fetchErr)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to load program outline: ${fetchErr.message}`);
+      }
+      if (!existing) return null;
+      const current2 = mapRow2(existing);
+      const next = {
+        ...current2,
+        serviceId: patch.serviceId !== void 0 ? patch.serviceId : current2.serviceId,
+        title: patch.title !== void 0 ? patch.title.trim().slice(0, 180) : current2.title,
+        subtitle: patch.subtitle !== void 0 ? patch.subtitle.trim().slice(0, 160) : current2.subtitle,
+        theme: patch.theme !== void 0 ? patch.theme.trim().slice(0, 200) : current2.theme,
+        scriptureVerse: patch.scriptureVerse !== void 0 ? patch.scriptureVerse.trim().slice(0, 200) : current2.scriptureVerse,
+        date: patch.date !== void 0 ? patch.date.trim().slice(0, 32) : current2.date,
+        startTime: patch.startTime !== void 0 ? patch.startTime.trim().slice(0, 20) : current2.startTime,
+        endTime: patch.endTime !== void 0 ? patch.endTime.trim().slice(0, 20) : current2.endTime,
+        venue: patch.venue !== void 0 ? patch.venue.trim().slice(0, 180) : current2.venue,
+        officiatingMinister: patch.officiatingMinister !== void 0 ? patch.officiatingMinister.trim().slice(0, 140) : current2.officiatingMinister,
+        templateId: patch.templateId && VALID_TEMPLATES.has(patch.templateId) ? patch.templateId : current2.templateId,
+        format: patch.format && VALID_FORMATS.has(patch.format) ? patch.format : current2.format,
+        fontStyle: patch.fontStyle === "modern_sans" || patch.fontStyle === "editorial_serif" ? patch.fontStyle : current2.fontStyle,
+        items: patch.items !== void 0 ? sanitizeItems(patch.items) : current2.items,
+        announcements: patch.announcements !== void 0 ? sanitizeAnnouncements(patch.announcements) : current2.announcements,
+        givingNote: patch.givingNote !== void 0 ? patch.givingNote.trim().slice(0, 400) : current2.givingNote,
+        footerBlessing: patch.footerBlessing !== void 0 ? patch.footerBlessing.trim().slice(0, 360) : current2.footerBlessing,
+        contactLine: patch.contactLine !== void 0 ? patch.contactLine.trim().slice(0, 220) : current2.contactLine,
+        displayOptions: patch.displayOptions ? sanitizeDisplayOptions({ ...current2.displayOptions, ...patch.displayOptions }) : current2.displayOptions,
+        status: patch.status === "ready" || patch.status === "archived" || patch.status === "draft" ? patch.status : current2.status,
+        updatedAt: nowIso
+      };
+      const { data: updated2, error: updErr } = await this.supabase.from("program_outlines").update({
+        service_id: next.serviceId || null,
+        title: next.title,
+        subtitle: next.subtitle || null,
+        theme: next.theme || null,
+        scripture_verse: next.scriptureVerse || null,
+        date: next.date,
+        start_time: next.startTime,
+        end_time: next.endTime || null,
+        venue: next.venue || null,
+        officiating_minister: next.officiatingMinister || null,
+        template_id: next.templateId,
+        format: next.format,
+        font_style: next.fontStyle,
+        items: next.items,
+        announcements: next.announcements,
+        giving_note: next.givingNote || null,
+        footer_blessing: next.footerBlessing || null,
+        contact_line: next.contactLine || null,
+        display_options: next.displayOptions,
+        status: next.status,
+        updated_at: next.updatedAt
+      }).eq("organization_id", organizationId).eq("id", outlineId).select("*").single();
+      if (updErr || !updated2) {
+        throw new Error(`Failed to update program outline: ${updErr?.message || "unknown error"}`);
+      }
+      return mapRow2(updated2);
+    }
+    const list = this.fallbackByOrg.get(organizationId) || [];
+    const idx = list.findIndex((o) => o.id === outlineId);
+    if (idx === -1) return null;
+    const current = list[idx];
+    const updated = {
+      ...current,
+      serviceId: patch.serviceId !== void 0 ? patch.serviceId : current.serviceId,
+      title: patch.title !== void 0 ? patch.title.trim().slice(0, 180) : current.title,
+      subtitle: patch.subtitle !== void 0 ? patch.subtitle.trim().slice(0, 160) : current.subtitle,
+      theme: patch.theme !== void 0 ? patch.theme.trim().slice(0, 200) : current.theme,
+      scriptureVerse: patch.scriptureVerse !== void 0 ? patch.scriptureVerse.trim().slice(0, 200) : current.scriptureVerse,
+      date: patch.date !== void 0 ? patch.date.trim().slice(0, 32) : current.date,
+      startTime: patch.startTime !== void 0 ? patch.startTime.trim().slice(0, 20) : current.startTime,
+      endTime: patch.endTime !== void 0 ? patch.endTime.trim().slice(0, 20) : current.endTime,
+      venue: patch.venue !== void 0 ? patch.venue.trim().slice(0, 180) : current.venue,
+      officiatingMinister: patch.officiatingMinister !== void 0 ? patch.officiatingMinister.trim().slice(0, 140) : current.officiatingMinister,
+      templateId: patch.templateId && VALID_TEMPLATES.has(patch.templateId) ? patch.templateId : current.templateId,
+      format: patch.format && VALID_FORMATS.has(patch.format) ? patch.format : current.format,
+      fontStyle: patch.fontStyle === "modern_sans" || patch.fontStyle === "editorial_serif" ? patch.fontStyle : current.fontStyle,
+      items: patch.items !== void 0 ? sanitizeItems(patch.items) : current.items,
+      announcements: patch.announcements !== void 0 ? sanitizeAnnouncements(patch.announcements) : current.announcements,
+      givingNote: patch.givingNote !== void 0 ? patch.givingNote.trim().slice(0, 400) : current.givingNote,
+      footerBlessing: patch.footerBlessing !== void 0 ? patch.footerBlessing.trim().slice(0, 360) : current.footerBlessing,
+      contactLine: patch.contactLine !== void 0 ? patch.contactLine.trim().slice(0, 220) : current.contactLine,
+      displayOptions: patch.displayOptions ? sanitizeDisplayOptions({ ...current.displayOptions, ...patch.displayOptions }) : current.displayOptions,
+      status: patch.status === "ready" || patch.status === "archived" || patch.status === "draft" ? patch.status : current.status,
+      updatedAt: nowIso
+    };
+    const nextList = [...list];
+    nextList[idx] = updated;
+    this.fallbackByOrg.set(organizationId, nextList);
+    return updated;
+  }
+  async deleteOutline(organizationId, outlineId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("program_outlines").delete().eq("organization_id", organizationId).eq("id", outlineId).select("id");
+      if (error) {
+        if (this.isMissingTableError(error)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to delete program outline: ${error.message}`);
+      }
+      return Array.isArray(data) && data.length > 0;
+    }
+    const list = this.fallbackByOrg.get(organizationId) || [];
+    const nextList = list.filter((o) => o.id !== outlineId);
+    if (nextList.length === list.length) return false;
+    this.fallbackByOrg.set(organizationId, nextList);
+    return true;
+  }
+  resetForTests() {
+    this.fallbackByOrg.clear();
+  }
+};
+var programOutlinesStore = new ProgramOutlinesStore();
+
 // src/types/ekklesphere.ts
 var MEMBERSHIP_TABLE_HEADERS = [
   { header: "FIRST NAME", key: "firstName", label: "First Name" },
@@ -16792,7 +17378,7 @@ function generateMemberImportTemplate(options) {
 }
 
 // src/server/mediaProxy.ts
-var import_crypto6 = require("crypto");
+var import_crypto7 = require("crypto");
 var import_promises = __toESM(require("dns/promises"), 1);
 var import_net = __toESM(require("net"), 1);
 
@@ -17189,7 +17775,7 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
   }
 }
 function computeEtag(buffer) {
-  const hash = (0, import_crypto6.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
+  const hash = (0, import_crypto7.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
   return `"${hash}"`;
 }
 async function proxyExternalImage(rawUrl, options = {}) {
@@ -18030,7 +18616,7 @@ app.post(
     const providedSecret = ((typeof headerSecretRaw === "string" ? headerSecretRaw : "") || parsed.data.bootstrapSecret || "").trim();
     const expectedBuf = Buffer.from(expectedSecret, "utf8");
     const providedBuf = Buffer.from(providedSecret, "utf8");
-    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto7.timingSafeEqual)(providedBuf, expectedBuf);
+    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto8.timingSafeEqual)(providedBuf, expectedBuf);
     if (!matches) {
       return res.status(403).json({
         error: "forbidden",
@@ -21753,6 +22339,153 @@ app.post(
       return res.status(err?.status || 500).json({
         error: err?.code || "church_wall_amen_failed",
         message: err?.message || "Failed to update church wall reaction."
+      });
+    }
+  }
+);
+var programOutlineItemSchema = import_zod2.z.object({
+  id: import_zod2.z.string().trim().min(1).max(80),
+  type: import_zod2.z.enum(["segment", "divider"]).optional().default("segment"),
+  time: import_zod2.z.string().trim().max(40).optional().default(""),
+  durationMinutes: import_zod2.z.number().finite().min(0).max(600).optional(),
+  title: import_zod2.z.string().trim().min(1).max(160),
+  lead: import_zod2.z.string().trim().max(120).optional(),
+  category: import_zod2.z.string().trim().max(60).optional(),
+  scriptureOrSong: import_zod2.z.string().trim().max(160).optional(),
+  notes: import_zod2.z.string().trim().max(400).optional()
+});
+var programOutlineAnnouncementSchema = import_zod2.z.object({
+  id: import_zod2.z.string().trim().min(1).max(80),
+  title: import_zod2.z.string().trim().max(120).optional().default(""),
+  detail: import_zod2.z.string().trim().max(400).optional().default("")
+});
+var programOutlineDisplayOptionsSchema = import_zod2.z.object({
+  showLogo: import_zod2.z.boolean().optional(),
+  showTimes: import_zod2.z.boolean().optional(),
+  showDurations: import_zod2.z.boolean().optional(),
+  showLeads: import_zod2.z.boolean().optional(),
+  showScriptureOrSong: import_zod2.z.boolean().optional(),
+  showBorderFrame: import_zod2.z.boolean().optional(),
+  showCheckinQr: import_zod2.z.boolean().optional(),
+  showAnnouncements: import_zod2.z.boolean().optional(),
+  showGivingInfo: import_zod2.z.boolean().optional(),
+  showFooterContact: import_zod2.z.boolean().optional()
+}).optional();
+var programOutlineWriteSchema = import_zod2.z.object({
+  serviceId: import_zod2.z.string().trim().max(120).nullable().optional(),
+  title: import_zod2.z.string().trim().min(1, "Program title is required.").max(180),
+  subtitle: import_zod2.z.string().trim().max(160).optional(),
+  theme: import_zod2.z.string().trim().max(200).optional(),
+  scriptureVerse: import_zod2.z.string().trim().max(200).optional(),
+  date: import_zod2.z.string().trim().max(32).optional(),
+  startTime: import_zod2.z.string().trim().max(20).optional(),
+  endTime: import_zod2.z.string().trim().max(20).optional(),
+  venue: import_zod2.z.string().trim().max(180).optional(),
+  officiatingMinister: import_zod2.z.string().trim().max(140).optional(),
+  templateId: import_zod2.z.enum([
+    "royal_navy",
+    "ivory_classic",
+    "ekklesphere_indigo",
+    "sage_olive",
+    "burgundy_vespers",
+    "midnight_worship"
+  ]).optional(),
+  format: import_zod2.z.enum(["a4_portrait", "a5_card", "social_square", "story_vertical"]).optional(),
+  fontStyle: import_zod2.z.enum(["editorial_serif", "modern_sans"]).optional(),
+  items: import_zod2.z.array(programOutlineItemSchema).max(80).optional(),
+  announcements: import_zod2.z.array(programOutlineAnnouncementSchema).max(20).optional(),
+  givingNote: import_zod2.z.string().trim().max(400).optional(),
+  footerBlessing: import_zod2.z.string().trim().max(360).optional(),
+  contactLine: import_zod2.z.string().trim().max(220).optional(),
+  displayOptions: programOutlineDisplayOptionsSchema,
+  status: import_zod2.z.enum(["draft", "ready", "archived"]).optional()
+});
+app.get(
+  "/api/program-outlines",
+  requireAuthRole("admin", "pastor", "usher", "group_leader", "finance", "member", "super_admin", "creator"),
+  async (req, res) => {
+    try {
+      const result = await programOutlinesStore.listOutlines(req.organizationId);
+      return res.status(200).json(result);
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "program_outlines_fetch_failed",
+        message: err?.message || "Failed to load program outlines."
+      });
+    }
+  }
+);
+app.post(
+  "/api/program-outlines",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    const parsed = programOutlineWriteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid program outline data."
+      });
+    }
+    try {
+      const outline = await programOutlinesStore.createOutline(req.organizationId, {
+        ...parsed.data,
+        createdBy: req.user?.email || req.user?.name || req.user?.id
+      });
+      return res.status(201).json({ outline });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "program_outline_create_failed",
+        message: err?.message || "Failed to create program outline."
+      });
+    }
+  }
+);
+app.patch(
+  "/api/program-outlines/:id",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    const parsed = programOutlineWriteSchema.partial().safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid program outline update."
+      });
+    }
+    try {
+      const outline = await programOutlinesStore.updateOutline(
+        req.organizationId,
+        req.params.id,
+        parsed.data
+      );
+      if (!outline) {
+        return res.status(404).json({ error: "not_found", message: "Program outline not found." });
+      }
+      return res.status(200).json({ outline });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "program_outline_update_failed",
+        message: err?.message || "Failed to update program outline."
+      });
+    }
+  }
+);
+app.delete(
+  "/api/program-outlines/:id",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    try {
+      const deleted = await programOutlinesStore.deleteOutline(
+        req.organizationId,
+        req.params.id
+      );
+      if (!deleted) {
+        return res.status(404).json({ error: "not_found", message: "Program outline not found." });
+      }
+      return res.status(200).json({ ok: true, id: req.params.id });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "program_outline_delete_failed",
+        message: err?.message || "Failed to delete program outline."
       });
     }
   }

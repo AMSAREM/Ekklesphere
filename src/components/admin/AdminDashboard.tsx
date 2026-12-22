@@ -36,6 +36,7 @@ import {
   Scan,
   Zap,
   BarChart3,
+  FileText,
 } from 'lucide-react';
 import { UserManagement } from '../UserManagement';
 import { AddMemberModal } from './AddMemberModal';
@@ -61,6 +62,7 @@ import {
 } from './AdminDashboardModals';
 import { ServiceQrModal, ServiceQrTarget } from './ServiceQrModal';
 import { PastoralCareMonitorPanel } from './PastoralCareMonitorPanel';
+import { ProgramOutlinesPanel } from './ProgramOutlinesPanel';
 import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
 import { ChurchGroupCategory, Person } from '../../types/ekklesphere';
 import { MemberAvatar } from '../common/MemberAvatar';
@@ -79,6 +81,7 @@ type AdminNavTab =
   | 'insights'
   | 'analytics'
   | 'workflows'
+  | 'programs'
   | 'users'
   | 'members'
   | 'pastoral'
@@ -328,6 +331,7 @@ export const AdminDashboard: React.FC = () => {
   const [isVisitationCaptureOpen, setIsVisitationCaptureOpen] = useState(false);
   const [isVisitorQrOpen, setIsVisitorQrOpen] = useState(false);
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
+  const [programOutlineServiceId, setProgramOutlineServiceId] = useState<string | null>(null);
   const [confirmDeleteCalendarSvcId, setConfirmDeleteCalendarSvcId] = useState<string | null>(null);
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
   const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
@@ -407,6 +411,7 @@ export const AdminDashboard: React.FC = () => {
         | 'insights'
         | 'analytics'
         | 'workflows'
+        | 'programs'
         | 'users'
         | 'pastoral'
         | 'integrations'
@@ -897,6 +902,29 @@ export const AdminDashboard: React.FC = () => {
           </span>
         </div>
 
+        {/* Desktop #5b: Programs & Service Outlines */}
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+          <button
+            type="button"
+            onClick={() => {
+              setProgramOutlineServiceId(null);
+              navigateTab('programs');
+            }}
+            aria-label="Programs and Service Outlines"
+            aria-current={activeTab === 'programs' ? 'page' : undefined}
+            className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
+              activeTab === 'programs'
+                ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
+                : 'text-white/85 hover:text-white hover:bg-white/15'
+            }`}
+          >
+            <FileText className="w-4.5 h-4.5 shrink-0" />
+          </button>
+          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
+            Programs &amp; Outlines
+          </span>
+        </div>
+
         {/* 5. System Settings (Mobile #6, Desktop #6) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
@@ -1058,6 +1086,27 @@ export const AdminDashboard: React.FC = () => {
                   >
                     <QrCode className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
                     <span>Service QR</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    title={
+                      currentService?.id && !isPlaceholderServiceId(currentService.id)
+                        ? `Create or edit program outline for ${currentService.name}`
+                        : 'Open Programs & Service Outlines Studio'
+                    }
+                    onClick={() => {
+                      setProgramOutlineServiceId(
+                        currentService?.id && !isPlaceholderServiceId(currentService.id)
+                          ? currentService.id
+                          : null
+                      );
+                      navigateTab('programs');
+                    }}
+                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
+                    <span>Programs</span>
                   </button>
 
                   <button
@@ -2889,6 +2938,12 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
+        {activeTab === 'programs' && (
+          <div className="mt-4">
+            <ProgramOutlinesPanel initialServiceId={programOutlineServiceId} />
+          </div>
+        )}
+
         {(activeTab === 'settings' || activeTab === 'proximity') && (
           <div className="mt-4">
             <SystemSettingsPanel />
@@ -3357,6 +3412,32 @@ export const AdminDashboard: React.FC = () => {
                   </span>
                   <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5 tabular-nums">
                     {services.length} service{services.length === 1 ? '' : 's'}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  setProgramOutlineServiceId(
+                    currentService?.id && !isPlaceholderServiceId(currentService.id)
+                      ? currentService.id
+                      : null
+                  );
+                  navigateTab('programs');
+                }}
+                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <FileText className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Programs
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    PDF &amp; image outlines
                   </span>
                 </span>
               </button>

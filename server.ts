@@ -44,6 +44,7 @@ import {
 import { requireActiveLicense } from './src/server/licenseMiddleware.ts';
 import { consoleRouter } from './src/server/consoleRouter.ts';
 import { churchWallStore } from './src/server/churchWallStore.ts';
+import { programOutlinesStore } from './src/server/programOutlinesStore.ts';
 import type { ImportDuplicateMode } from './src/shared/memberImportValidation.ts';
 import {
   generateMemberImportTemplate,
@@ -5349,6 +5350,171 @@ app.post(
       return res.status(err?.status || 500).json({
         error: err?.code || 'church_wall_amen_failed',
         message: err?.message || 'Failed to update church wall reaction.',
+      });
+    }
+  }
+);
+
+// =========================================================================
+// SERVICE & PROGRAM OUTLINES STUDIO (AUTH + ORG SCOPED)
+// =========================================================================
+
+const programOutlineItemSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  type: z.enum(['segment', 'divider']).optional().default('segment'),
+  time: z.string().trim().max(40).optional().default(''),
+  durationMinutes: z.number().finite().min(0).max(600).optional(),
+  title: z.string().trim().min(1).max(160),
+  lead: z.string().trim().max(120).optional(),
+  category: z.string().trim().max(60).optional(),
+  scriptureOrSong: z.string().trim().max(160).optional(),
+  notes: z.string().trim().max(400).optional(),
+});
+
+const programOutlineAnnouncementSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  title: z.string().trim().max(120).optional().default(''),
+  detail: z.string().trim().max(400).optional().default(''),
+});
+
+const programOutlineDisplayOptionsSchema = z
+  .object({
+    showLogo: z.boolean().optional(),
+    showTimes: z.boolean().optional(),
+    showDurations: z.boolean().optional(),
+    showLeads: z.boolean().optional(),
+    showScriptureOrSong: z.boolean().optional(),
+    showBorderFrame: z.boolean().optional(),
+    showCheckinQr: z.boolean().optional(),
+    showAnnouncements: z.boolean().optional(),
+    showGivingInfo: z.boolean().optional(),
+    showFooterContact: z.boolean().optional(),
+  })
+  .optional();
+
+const programOutlineWriteSchema = z.object({
+  serviceId: z.string().trim().max(120).nullable().optional(),
+  title: z.string().trim().min(1, 'Program title is required.').max(180),
+  subtitle: z.string().trim().max(160).optional(),
+  theme: z.string().trim().max(200).optional(),
+  scriptureVerse: z.string().trim().max(200).optional(),
+  date: z.string().trim().max(32).optional(),
+  startTime: z.string().trim().max(20).optional(),
+  endTime: z.string().trim().max(20).optional(),
+  venue: z.string().trim().max(180).optional(),
+  officiatingMinister: z.string().trim().max(140).optional(),
+  templateId: z
+    .enum([
+      'royal_navy',
+      'ivory_classic',
+      'ekklesphere_indigo',
+      'sage_olive',
+      'burgundy_vespers',
+      'midnight_worship',
+    ])
+    .optional(),
+  format: z
+    .enum(['a4_portrait', 'a5_card', 'social_square', 'story_vertical'])
+    .optional(),
+  fontStyle: z.enum(['editorial_serif', 'modern_sans']).optional(),
+  items: z.array(programOutlineItemSchema).max(80).optional(),
+  announcements: z.array(programOutlineAnnouncementSchema).max(20).optional(),
+  givingNote: z.string().trim().max(400).optional(),
+  footerBlessing: z.string().trim().max(360).optional(),
+  contactLine: z.string().trim().max(220).optional(),
+  displayOptions: programOutlineDisplayOptionsSchema,
+  status: z.enum(['draft', 'ready', 'archived']).optional(),
+});
+
+app.get(
+  '/api/program-outlines',
+  requireAuthRole('admin', 'pastor', 'usher', 'group_leader', 'finance', 'member', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    try {
+      const result = await programOutlinesStore.listOutlines(req.organizationId!);
+      return res.status(200).json(result);
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'program_outlines_fetch_failed',
+        message: err?.message || 'Failed to load program outlines.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/program-outlines',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const parsed = programOutlineWriteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Invalid program outline data.',
+      });
+    }
+    try {
+      const outline = await programOutlinesStore.createOutline(req.organizationId!, {
+        ...parsed.data,
+        createdBy: req.user?.email || req.user?.name || req.user?.id,
+      });
+      return res.status(201).json({ outline });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'program_outline_create_failed',
+        message: err?.message || 'Failed to create program outline.',
+      });
+    }
+  }
+);
+
+app.patch(
+  '/api/program-outlines/:id',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const parsed = programOutlineWriteSchema.partial().safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Invalid program outline update.',
+      });
+    }
+    try {
+      const outline = await programOutlinesStore.updateOutline(
+        req.organizationId!,
+        req.params.id,
+        parsed.data
+      );
+      if (!outline) {
+        return res.status(404).json({ error: 'not_found', message: 'Program outline not found.' });
+      }
+      return res.status(200).json({ outline });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'program_outline_update_failed',
+        message: err?.message || 'Failed to update program outline.',
+      });
+    }
+  }
+);
+
+app.delete(
+  '/api/program-outlines/:id',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    try {
+      const deleted = await programOutlinesStore.deleteOutline(
+        req.organizationId!,
+        req.params.id
+      );
+      if (!deleted) {
+        return res.status(404).json({ error: 'not_found', message: 'Program outline not found.' });
+      }
+      return res.status(200).json({ ok: true, id: req.params.id });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'program_outline_delete_failed',
+        message: err?.message || 'Failed to delete program outline.',
       });
     }
   }
