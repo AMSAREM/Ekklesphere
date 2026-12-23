@@ -23,6 +23,7 @@ import { MinistryMosaic } from './MinistryMosaic';
 import { MissionStatement } from './MissionStatement';
 import { ServiceTimes } from './ServiceTimes';
 import { VisitCard } from './VisitCard';
+import { PublicYearCalendarModal } from './PublicYearCalendarModal';
 
 export const ChurchHomePage: React.FC = () => {
   const {
@@ -41,6 +42,7 @@ export const ChurchHomePage: React.FC = () => {
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isGiveOpen, setIsGiveOpen] = useState<boolean>(false);
   const [isWatchOpen, setIsWatchOpen] = useState<boolean>(false);
+  const [isYearCalendarOpen, setIsYearCalendarOpen] = useState<boolean>(false);
   const [checkInNotice, setCheckInNotice] = useState<{
     title: string;
     message: string;
@@ -270,6 +272,7 @@ export const ChurchHomePage: React.FC = () => {
           events={church.events}
           newsPosts={church.newsPosts}
           searchQuery={searchQuery}
+          onOpenFullCalendar={() => setIsYearCalendarOpen(true)}
         />
         <ServiceTimes
           serviceTimes={church.serviceTimes}
@@ -290,6 +293,15 @@ export const ChurchHomePage: React.FC = () => {
 
       {/* Mobile Money Giving Modal */}
       <GiveDialog isOpen={isGiveOpen} onClose={() => setIsGiveOpen(false)} church={church} />
+
+      {/* Public Year Calendar Modal */}
+      <PublicYearCalendarModal
+        isOpen={isYearCalendarOpen}
+        onClose={() => setIsYearCalendarOpen(false)}
+        churchName={church.name}
+        churchSlug={church.slug || resolveRequestedChurchSlug()}
+        fallbackEvents={church.events}
+      />
 
       {/* Watch Sanctuary Stream Dialog */}
       {isWatchOpen && (

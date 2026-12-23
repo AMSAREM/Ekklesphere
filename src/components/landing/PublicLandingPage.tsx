@@ -9,7 +9,7 @@ import { LandingImpactSection } from './LandingImpactSection';
 import { LandingStorySection } from './LandingStorySection';
 import { LandingDemoBanner } from './LandingDemoBanner';
 import { LandingFooter } from './LandingFooter';
-import { LandingDemoModal, LandingQuickPanel } from './LandingModals';
+import { LandingDemoModal, LandingQuickPanel, LandingVideoModal } from './LandingModals';
 import { isSafeAppRouteTarget } from '../../utils/authRoute';
 import { DEFAULT_SEO } from '../../shared/seoConfig';
 import { usePageSeo } from '../../utils/seoManager';
@@ -20,6 +20,8 @@ import type {
   PublicLandingOverview,
 } from '../../types/ekklesphere';
 
+const WALKTHROUGH_VIDEO_SRC = '/assets/aistudio/2026-12-20-234011370_eb726bf6.mp4';
+
 interface PublicLandingPageProps {
   onNavigate?: (path: string) => void;
 }
@@ -28,6 +30,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onNavigate
   usePageSeo(DEFAULT_SEO);
   const [isDemoOpen, setIsDemoOpen] = useState(false);
   const [modalMode, setModalMode] = useState<'demo' | 'contact'>('demo');
+  const [isVideoOpen, setIsVideoOpen] = useState(false);
   const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [landingConfig, setLandingConfig] = useState<LandingPageConfig | null>(null);
   const [plans, setPlans] = useState<ConsolePlan[]>([]);
@@ -89,6 +92,7 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onNavigate
       <main aria-label="Ekklesphere public landing page">
         <LandingHero
           onOpenDemo={() => openModal('demo')}
+          onWatchVideo={() => setIsVideoOpen(true)}
           onOpenQuickAdd={() => setIsQuickAddOpen(true)}
           landingConfig={landingConfig}
           liveStats={liveStats}
@@ -128,6 +132,15 @@ export const PublicLandingPage: React.FC<PublicLandingPageProps> = ({ onNavigate
       <LandingQuickPanel
         isOpen={isQuickAddOpen}
         onClose={() => setIsQuickAddOpen(false)}
+        onNavigate={handleNavigate}
+      />
+
+      <LandingVideoModal
+        isOpen={isVideoOpen}
+        videoSrc={WALKTHROUGH_VIDEO_SRC}
+        title="See Ekklesphere in action"
+        onClose={() => setIsVideoOpen(false)}
+        onOpenDemo={() => openModal('demo')}
         onNavigate={handleNavigate}
       />
     </div>

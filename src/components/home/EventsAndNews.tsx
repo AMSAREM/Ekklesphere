@@ -10,6 +10,7 @@ export interface EventsAndNewsProps {
   events: ChurchEvent[];
   newsPosts: NewsPost[];
   searchQuery?: string;
+  onOpenFullCalendar?: () => void;
 }
 
 function getDateParts(iso: string): { month: string; day: string; fullDate: string } {
@@ -31,6 +32,7 @@ export const EventsAndNews: React.FC<EventsAndNewsProps> = ({
   events,
   newsPosts,
   searchQuery = '',
+  onOpenFullCalendar,
 }) => {
   const query = searchQuery.trim().toLowerCase();
 
@@ -62,7 +64,7 @@ export const EventsAndNews: React.FC<EventsAndNewsProps> = ({
       aria-labelledby="whats-new-heading"
       className="mx-auto max-w-6xl px-4 py-14 sm:px-6 lg:px-8"
     >
-      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-sm font-semibold" style={{ color: 'var(--brand)' }}>
             What’s new
@@ -75,6 +77,21 @@ export const EventsAndNews: React.FC<EventsAndNewsProps> = ({
             Upcoming events & parish notes
           </h2>
         </div>
+        {onOpenFullCalendar && (
+          <button
+            type="button"
+            onClick={onOpenFullCalendar}
+            className="inline-flex items-center gap-2 self-start sm:self-auto rounded-xl border px-4 py-2 text-xs font-semibold transition-opacity hover:opacity-85 cursor-pointer whitespace-nowrap"
+            style={{
+              borderColor: 'var(--border)',
+              backgroundColor: 'var(--surface)',
+              color: 'var(--text)',
+            }}
+          >
+            <Calendar className="h-3.5 w-3.5" style={{ color: 'var(--brand)' }} />
+            <span>View Full Year Calendar</span>
+          </button>
+        )}
       </div>
 
       {filteredEvents.length === 0 && filteredNews.length === 0 ? (

@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowUpRight,
   CalendarDays,
@@ -536,3 +537,132 @@ export const LandingQuickPanel: React.FC<LandingQuickPanelProps> = ({
     </div>
   );
 };
+
+interface LandingVideoModalProps {
+  isOpen: boolean;
+  videoSrc: string;
+  title?: string;
+  onClose: () => void;
+  onOpenDemo?: () => void;
+  onNavigate?: (path: string) => void;
+}
+
+export const LandingVideoModal: React.FC<LandingVideoModalProps> = ({
+  isOpen,
+  videoSrc,
+  title = 'Ekklesphere product walkthrough',
+  onClose,
+  onOpenDemo,
+  onNavigate,
+}) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    const videoEl = videoRef.current;
+    if (videoEl) {
+      videoEl.currentTime = 0;
+      void videoEl.play().catch(() => {
+        // Browser may block unmuted autoplay in rare contexts; controls remain ready
+      });
+    }
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+      if (videoEl) {
+        videoEl.pause();
+      }
+    };
+  }, [isOpen, onClose]);
+
+  if (!isOpen || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6"
+    >
+      <div
+        onClick={onClose}
+        className="fixed inset-0 bg-[#071524]/85 backdrop-blur-sm"
+        aria-hidden="true"
+      />
+
+      <div className="relative z-10 flex flex-col items-center max-h-[94dvh] w-full max-w-[440px] rounded-2xl border border-white/15 bg-[#0b1f33] p-3 sm:p-4 shadow-2xl">
+        <div className="flex w-full items-center justify-between gap-3 pb-2.5 px-1">
+          <div className="min-w-0">
+            <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-[#f4d58b]">
+              Walkthrough Video
+            </p>
+            <h2 className="truncate text-sm font-bold text-white">{title}</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close video"
+            className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-white/25 text-white transition-colors hover:bg-white hover:text-[#071524] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="relative w-full overflow-hidden rounded-xl bg-black aspect-[9/16] max-h-[72dvh] flex items-center justify-center">
+          <video
+            ref={videoRef}
+            src={videoSrc}
+            controls
+            autoPlay
+            playsInline
+            preload="metadata"
+            className="h-full w-full object-contain bg-black"
+          >
+            Your browser does not support video playback.
+          </video>
+        </div>
+
+        {(onOpenDemo || onNavigate) && (
+          <div className="mt-3 flex w-full flex-wrap items-center justify-between gap-2 px-1">
+            {onOpenDemo && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenDemo();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/30 px-3.5 py-1.5 text-[11px] font-bold text-white transition-colors hover:border-white hover:bg-white/10 cursor-pointer whitespace-nowrap"
+              >
+                <span>Request a live demo</span>
+              </button>
+            )}
+            {onNavigate && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onNavigate('/app?auth=org_signup');
+                }}
+                className="inline-flex items-center gap-1 rounded-full bg-[#e1ad3f] px-4 py-1.5 text-[11px] font-bold text-[#071524] transition-colors hover:bg-[#f0bf55] cursor-pointer whitespace-nowrap"
+              >
+                <span>Start 14-day trial</span>
+                <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>,
+    document.body
+  );
+};
+

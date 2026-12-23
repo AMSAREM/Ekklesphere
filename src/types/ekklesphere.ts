@@ -1219,4 +1219,101 @@ export interface ProgramOutlineRecord {
   updatedAt: string;
 }
 
+// =========================================================================
+// ANNUAL CALENDAR OF ACTIVITIES
+// =========================================================================
 
+export type CalendarActivityCategory =
+  | 'worship_service'
+  | 'conference'
+  | 'ministry_program'
+  | 'fellowship'
+  | 'outreach'
+  | 'prayer_fasting'
+  | 'holiday'
+  | 'leadership'
+  | 'giving_harvest';
+
+export type CalendarActivityVisibility = 'public' | 'members' | 'leaders';
+
+export type CalendarActivityStatus = 'planned' | 'confirmed' | 'cancelled';
+
+export type CalendarRecurrenceFrequency =
+  | 'none'
+  | 'weekly'
+  | 'monthly'
+  | 'nth_weekday'
+  | 'yearly';
+
+export interface CalendarRecurrenceRule {
+  frequency: CalendarRecurrenceFrequency;
+  interval?: number;
+  /** 0 = Sunday ... 6 = Saturday (used for weekly and nth_weekday). */
+  weekday?: number;
+  /** 1..4 for 1st..4th, or -1 for Last (used for nth_weekday). */
+  ordinal?: number;
+  /** Optional inclusive YYYY-MM-DD end bound. */
+  endDate?: string;
+  /** Optional YYYY-MM-DD occurrences to skip. */
+  excludedDates?: string[];
+}
+
+export interface AnnualCalendarActivity {
+  id: string;
+  organizationId: string;
+  title: string;
+  description?: string;
+  category: CalendarActivityCategory;
+  groupId?: string | null;
+  groupName?: string | null;
+  startDate: string; // YYYY-MM-DD
+  endDate?: string; // YYYY-MM-DD (defaults to startDate)
+  allDay: boolean;
+  startTime?: string; // HH:mm
+  endTime?: string; // HH:mm
+  venue?: string;
+  leadPerson?: string;
+  visibility: CalendarActivityVisibility;
+  status: CalendarActivityStatus;
+  recurrence: CalendarRecurrenceRule;
+  linkedServiceId?: string | null;
+  linkedOutlineId?: string | null;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AnnualCalendarYearSettings {
+  organizationId: string;
+  year: number;
+  themeTitle: string;
+  scriptureVerse?: string;
+  pastoralNote?: string;
+  updatedAt: string;
+}
+
+export interface CalendarOccurrence {
+  occurrenceId: string;
+  source: 'activity' | 'service';
+  sourceId: string;
+  title: string;
+  description?: string;
+  category: CalendarActivityCategory;
+  groupId?: string | null;
+  groupName?: string | null;
+  date: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  isMultiDay: boolean;
+  allDay: boolean;
+  startTime?: string;
+  endTime?: string;
+  venue?: string;
+  leadPerson?: string;
+  visibility: CalendarActivityVisibility;
+  status: CalendarActivityStatus;
+  isRecurring: boolean;
+  linkedServiceId?: string | null;
+  linkedOutlineId?: string | null;
+  activityRef?: AnnualCalendarActivity;
+  serviceRef?: ServiceInstance;
+}

@@ -63,6 +63,8 @@ import {
 import { ServiceQrModal, ServiceQrTarget } from './ServiceQrModal';
 import { PastoralCareMonitorPanel } from './PastoralCareMonitorPanel';
 import { ProgramOutlinesPanel } from './ProgramOutlinesPanel';
+import { AnnualCalendarPanel } from './AnnualCalendarPanel';
+import { buildEventReminderMessage } from '../../shared/annualCalendar';
 import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
 import { ChurchGroupCategory, Person } from '../../types/ekklesphere';
 import { MemberAvatar } from '../common/MemberAvatar';
@@ -82,6 +84,7 @@ type AdminNavTab =
   | 'analytics'
   | 'workflows'
   | 'programs'
+  | 'calendar'
   | 'users'
   | 'members'
   | 'pastoral'
@@ -332,6 +335,11 @@ export const AdminDashboard: React.FC = () => {
   const [isVisitorQrOpen, setIsVisitorQrOpen] = useState(false);
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
   const [programOutlineServiceId, setProgramOutlineServiceId] = useState<string | null>(null);
+  const [broadcastInitialDraft, setBroadcastInitialDraft] = useState<{
+    subject: string;
+    body: string;
+    audience?: string;
+  } | null>(null);
   const [confirmDeleteCalendarSvcId, setConfirmDeleteCalendarSvcId] = useState<string | null>(null);
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
   const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
@@ -412,6 +420,7 @@ export const AdminDashboard: React.FC = () => {
         | 'analytics'
         | 'workflows'
         | 'programs'
+        | 'calendar'
         | 'users'
         | 'pastoral'
         | 'integrations'
@@ -735,11 +744,11 @@ export const AdminDashboard: React.FC = () => {
   }, [photoPreviewMember]);
 
   return (
-    <main className="relative max-w-[1440px] w-[calc(100%-10px)] sm:w-[calc(100%-20px)] lg:w-[calc(100%-24px)] mx-auto my-1.5 sm:my-2.5 lg:my-3 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl pt-3 sm:pt-4 pb-24 sm:pb-24 lg:pb-6 px-3 sm:px-5 lg:pl-[80px] lg:pr-5 shadow-xs border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-colors duration-200">
-      {/* Left Navigation Rail (Desktop) & 6-Item Bottom Dock (Small Screens) */}
+    <main className="relative max-w-[1440px] w-[calc(100%-10px)] sm:w-[calc(100%-20px)] lg:w-[calc(100%-24px)] mx-auto my-1.5 sm:my-2.5 lg:my-3 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl pt-3 sm:pt-4 pb-28 sm:pb-28 lg:pb-6 px-3 sm:px-5 lg:pl-[80px] lg:pr-5 shadow-xs border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-colors duration-200">
+      {/* Left Navigation Rail (Desktop) & 5-Item Bottom Dock (Small Screens) */}
       <aside
         aria-label="Admin Module Navigation"
-        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-lg lg:w-[64px] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-6 lg:flex lg:flex-col items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-3 px-1.5 py-1.5 sm:px-3 sm:py-2 lg:py-6 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-6 shadow-md border border-white/15 lg:border-none select-none touch-manipulation"
+        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-end lg:items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-3 px-2 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] sm:px-3 sm:pt-2 sm:pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:py-6 lg:px-0 lg:pb-6 shadow-[0_12px_30px_-8px_rgba(29,27,58,0.4)] lg:shadow-md border border-white/15 lg:border-none overflow-visible select-none touch-manipulation"
       >
         {/* 1. Dashboard Overview (Mobile #1, Desktop #1) */}
         <div className="relative group w-full min-w-0 flex justify-center">
@@ -787,31 +796,48 @@ export const AdminDashboard: React.FC = () => {
           </span>
         </div>
 
-        {/* Mobile #3: Quick Actions Drawer Trigger (Small screens only) */}
+        {/* Mobile #3: Standout Center Action Button (Opens Hidden Menus & Quick Actions) */}
         <div className="relative group w-full min-w-0 flex justify-center lg:hidden">
           <button
             type="button"
             onClick={() => setIsQuickActionsOpen((prev) => !prev)}
-            aria-label="Quick Actions"
+            aria-label={isQuickActionsOpen ? 'Close Actions and Menus' : 'More Actions and Menus'}
             aria-expanded={isQuickActionsOpen}
-            className={`w-full max-w-[58px] min-w-0 min-h-[44px] px-0.5 py-1 rounded-xl flex flex-col items-center justify-center gap-0.5 transition-colors cursor-pointer ${
-              isQuickActionsOpen ||
-              activeTab === 'pastoral' ||
-              activeTab === 'history' ||
-              isMessageModalOpen
-                ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
-                : 'text-white/95 bg-white/15 hover:bg-white/25'
-            }`}
+            className="relative -mt-6 sm:-mt-7 flex flex-col items-center justify-end gap-1 min-w-[58px] min-h-[44px] pb-0.5 cursor-pointer group/fab focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-2xl"
           >
-            <Zap className="w-4.5 h-4.5 shrink-0" />
-            <span className="text-[9.5px] sm:text-[10px] leading-tight font-semibold whitespace-nowrap truncate max-w-full">
+            <span
+              className={`relative w-[54px] h-[54px] sm:w-[58px] sm:h-[58px] rounded-full flex items-center justify-center ring-[4px] ring-[#F6F7FC] dark:ring-[#14142E] transition-all duration-200 group-active/fab:scale-95 ${
+                isQuickActionsOpen
+                  ? 'bg-[#1D1B3A] dark:bg-white text-white dark:text-[#1D1B3A] shadow-[0_10px_24px_-4px_rgba(29,27,58,0.55)]'
+                  : 'bg-gradient-to-br from-amber-300 via-amber-400 to-orange-400 text-[#1D1B3A] shadow-[0_10px_24px_-4px_rgba(245,158,11,0.55)] hover:brightness-105'
+              }`}
+            >
+              {isQuickActionsOpen ? (
+                <X className="w-6 h-6 shrink-0 stroke-[2.5]" />
+              ) : (
+                <Zap className="w-6 h-6 shrink-0 fill-current stroke-[1.75]" />
+              )}
+              {!isQuickActionsOpen &&
+                (activeTab === 'analytics' ||
+                  activeTab === 'pastoral' ||
+                  activeTab === 'history' ||
+                  activeTab === 'programs' ||
+                  activeTab === 'calendar' ||
+                  isMessageModalOpen) && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-[#6D5CF2] ring-2 ring-amber-300"
+                  />
+                )}
+            </span>
+            <span className="text-[9.5px] sm:text-[10px] leading-tight font-bold text-white whitespace-nowrap">
               Actions
             </span>
           </button>
         </div>
 
-        {/* 3. Congregation & Ministry Analytics (Mobile #4, Desktop #3) */}
-        <div className="relative group w-full min-w-0 flex justify-center">
+        {/* 3. Congregation & Ministry Analytics (Desktop #3; on mobile, inside center Actions menu) */}
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
           <button
             type="button"
             onClick={() => navigateTab('analytics')}
@@ -833,7 +859,7 @@ export const AdminDashboard: React.FC = () => {
           </span>
         </div>
 
-        {/* 4. Members Directory & Uploaded Photos (Mobile #5, Desktop #4) */}
+        {/* 4. Members Directory & Uploaded Photos (Mobile #4, Desktop #4) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
@@ -925,7 +951,27 @@ export const AdminDashboard: React.FC = () => {
           </span>
         </div>
 
-        {/* 5. System Settings (Mobile #6, Desktop #6) */}
+        {/* Desktop #5c: Year Calendar of Activities */}
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+          <button
+            type="button"
+            onClick={() => navigateTab('calendar')}
+            aria-label="Year Calendar of Activities"
+            aria-current={activeTab === 'calendar' ? 'page' : undefined}
+            className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
+              activeTab === 'calendar'
+                ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
+                : 'text-white/85 hover:text-white hover:bg-white/15'
+            }`}
+          >
+            <CalendarIcon className="w-4.5 h-4.5 shrink-0" />
+          </button>
+          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
+            Year Calendar
+          </span>
+        </div>
+
+        {/* 5. System Settings (Mobile #5, Desktop #6) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
             type="button"
@@ -1107,6 +1153,16 @@ export const AdminDashboard: React.FC = () => {
                   >
                     <FileText className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
                     <span>Programs</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    title="Open Year Calendar of Activities"
+                    onClick={() => navigateTab('calendar')}
+                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <CalendarIcon className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
+                    <span>Year Calendar</span>
                   </button>
 
                   <button
@@ -2944,6 +3000,54 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
+        {activeTab === 'calendar' && (
+          <div className="mt-4">
+            <AnnualCalendarPanel
+              onOpenProgramOutline={(serviceId) => {
+                setProgramOutlineServiceId(serviceId);
+                navigateTab('programs');
+              }}
+              onEditService={(serviceId) => {
+                const svc = services.find((s) => s.id === serviceId);
+                if (!svc) return;
+                const allowance = svc.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
+                const rawStatus =
+                  svc.status === 'closed' || svc.manualClosed ? 'closed' : 'active';
+                setEditingServiceTarget({
+                  id: svc.id,
+                  name: svc.name,
+                  date: svc.date || getLocalIsoDate(),
+                  startsAt: svc.startsAt,
+                  endsAt: svc.endsAt,
+                  expectedAttendance: svc.expectedAttendance,
+                  dwellMinutes: allowance,
+                  status: computeServiceBinaryStatus({
+                    date: svc.date,
+                    startsAt: svc.startsAt,
+                    endsAt: svc.endsAt,
+                    startTimeIso: svc.startTimeIso,
+                    endTimeIso: svc.endTimeIso,
+                    allowanceMinutes: allowance,
+                    rawStatus,
+                  }),
+                });
+              }}
+              onNotifyEvent={(occ) => {
+                const reminder = buildEventReminderMessage({
+                  occurrence: occ,
+                  churchName: systemSettings.churchName || 'church',
+                });
+                setBroadcastInitialDraft({
+                  subject: reminder.subject,
+                  body: reminder.body,
+                  audience: occ.visibility === 'leaders' ? 'officers' : 'all',
+                });
+                setIsMessageModalOpen(true);
+              }}
+            />
+          </div>
+        )}
+
         {(activeTab === 'settings' || activeTab === 'proximity') && (
           <div className="mt-4">
             <SystemSettingsPanel />
@@ -3089,7 +3193,11 @@ export const AdminDashboard: React.FC = () => {
 
       <BroadcastModal
         isOpen={isMessageModalOpen}
-        onClose={() => setIsMessageModalOpen(false)}
+        onClose={() => {
+          setIsMessageModalOpen(false);
+          setBroadcastInitialDraft(null);
+        }}
+        initialDraft={broadcastInitialDraft}
         members={members}
         churchGroups={churchGroups}
         churchName={systemSettings.churchName}
@@ -3186,25 +3294,25 @@ export const AdminDashboard: React.FC = () => {
         churchGroups={churchGroups}
       />
 
-      {/* Mobile Quick Actions Sheet (Small Screens & Viewports) */}
+      {/* Mobile Actions & Hidden Menus Sheet (Small Screens & Viewports) */}
       {isQuickActionsOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Quick Actions"
+          aria-label="Actions and Menus"
           onClick={() => setIsQuickActionsOpen(false)}
-          className="fixed inset-0 z-50 lg:hidden bg-black/55 backdrop-blur-xs flex items-end justify-center sm:items-center sm:p-4"
+          className="fixed inset-0 z-[60] lg:hidden bg-black/55 backdrop-blur-xs flex items-end justify-center sm:items-center sm:p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg sm:max-w-md bg-white dark:bg-[#1D1D3D] rounded-t-3xl sm:rounded-3xl border-t sm:border border-[#E9EBF5] dark:border-[#2D2D55] px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl"
+            className="w-full max-w-lg sm:max-w-md max-h-[85dvh] overflow-y-auto bg-white dark:bg-[#1D1D3D] rounded-t-3xl sm:rounded-3xl border-t sm:border border-[#E9EBF5] dark:border-[#2D2D55] px-4 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] shadow-2xl"
           >
             <div className="w-10 h-1.5 bg-slate-300 dark:bg-slate-600 rounded-full mx-auto mb-3 sm:hidden" />
 
             <div className="flex items-center justify-between gap-3 pb-3 border-b border-[#E9EBF5] dark:border-[#2D2D55]">
               <div className="min-w-0">
                 <h3 className="text-base font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
-                  Quick Actions
+                  Menus &amp; Quick Actions
                 </h3>
                 <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] truncate">
                   {currentService.name}
@@ -3213,14 +3321,152 @@ export const AdminDashboard: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsQuickActionsOpen(false)}
-                aria-label="Close Quick Actions"
+                aria-label="Close Actions and Menus"
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#666A86] dark:text-[#A9ACC8] hover:bg-[#F6F7FC] dark:hover:bg-white/10 transition-colors cursor-pointer shrink-0"
               >
                 <X className="w-4.5 h-4.5" />
               </button>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 pt-3.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#666A86] dark:text-[#A9ACC8] pt-3.5 pb-2">
+              More Modules
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  navigateTab('analytics');
+                }}
+                aria-current={activeTab === 'analytics' ? 'page' : undefined}
+                className={`min-h-[56px] flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'analytics'
+                    ? 'bg-[#EFEDFF] dark:bg-[#2B295F] border-[#6D5CF2] text-[#6D5CF2] dark:text-white'
+                    : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border-[#E9EBF5] dark:border-[#2D2D55]'
+                }`}
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <BarChart3 className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Analytics
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Ministry metrics
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  navigateTab('calendar');
+                }}
+                aria-current={activeTab === 'calendar' ? 'page' : undefined}
+                className={`min-h-[56px] flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'calendar'
+                    ? 'bg-[#EFEDFF] dark:bg-[#2B295F] border-[#6D5CF2] text-[#6D5CF2] dark:text-white'
+                    : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border-[#E9EBF5] dark:border-[#2D2D55]'
+                }`}
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <CalendarIcon className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Year Calendar
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Annual activities
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  navigateTab('pastoral');
+                }}
+                aria-current={activeTab === 'pastoral' ? 'page' : undefined}
+                className={`min-h-[56px] flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer tabular-nums ${
+                  activeTab === 'pastoral'
+                    ? 'bg-[#EFEDFF] dark:bg-[#2B295F] border-[#6D5CF2] text-[#6D5CF2] dark:text-white'
+                    : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border-[#E9EBF5] dark:border-[#2D2D55]'
+                }`}
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <HeartHandshake className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Pastoral Care
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    {openFollowupCount} open follow-up{openFollowupCount === 1 ? '' : 's'}
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  setProgramOutlineServiceId(
+                    currentService?.id && !isPlaceholderServiceId(currentService.id)
+                      ? currentService.id
+                      : null
+                  );
+                  navigateTab('programs');
+                }}
+                aria-current={activeTab === 'programs' ? 'page' : undefined}
+                className={`min-h-[56px] flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'programs'
+                    ? 'bg-[#EFEDFF] dark:bg-[#2B295F] border-[#6D5CF2] text-[#6D5CF2] dark:text-white'
+                    : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border-[#E9EBF5] dark:border-[#2D2D55]'
+                }`}
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <FileText className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    Programs
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    PDF &amp; image outlines
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  navigateTab('history');
+                }}
+                aria-current={activeTab === 'history' ? 'page' : undefined}
+                className={`min-h-[56px] flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'history'
+                    ? 'bg-[#EFEDFF] dark:bg-[#2B295F] border-[#6D5CF2] text-[#6D5CF2] dark:text-white'
+                    : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border-[#E9EBF5] dark:border-[#2D2D55]'
+                }`}
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <History className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    History
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5 tabular-nums">
+                    {services.length} service{services.length === 1 ? '' : 's'}
+                  </span>
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
@@ -3241,28 +3487,12 @@ export const AdminDashboard: React.FC = () => {
                   </span>
                 </span>
               </button>
+            </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setIsQuickActionsOpen(false);
-                  navigateTab('pastoral');
-                }}
-                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer tabular-nums"
-              >
-                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
-                  <HeartHandshake className="w-4.5 h-4.5" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
-                    Pastoral Care
-                  </span>
-                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
-                    {openFollowupCount} open follow-up{openFollowupCount === 1 ? '' : 's'}
-                  </span>
-                </span>
-              </button>
-
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#666A86] dark:text-[#A9ACC8] pt-4 pb-2">
+              Quick Actions
+            </p>
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
                 onClick={() => {
@@ -3405,67 +3635,13 @@ export const AdminDashboard: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setIsQuickActionsOpen(false);
-                  navigateTab('history');
-                }}
-                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
-              >
-                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
-                  <History className="w-4.5 h-4.5" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
-                    History
-                  </span>
-                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5 tabular-nums">
-                    {services.length} service{services.length === 1 ? '' : 's'}
-                  </span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsQuickActionsOpen(false);
-                  setProgramOutlineServiceId(
-                    currentService?.id && !isPlaceholderServiceId(currentService.id)
-                      ? currentService.id
-                      : null
-                  );
-                  navigateTab('programs');
-                }}
-                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
-              >
-                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
-                  <FileText className="w-4.5 h-4.5" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
-                    Programs
-                  </span>
-                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
-                    PDF &amp; image outlines
-                  </span>
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setIsQuickActionsOpen(false);
                   setIsExportModalOpen(true);
                 }}
-                className="min-h-[56px] flex items-center gap-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-left transition-colors cursor-pointer"
+                className="col-span-2 min-h-[52px] flex items-center justify-center gap-2.5 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border border-[#E9EBF5] dark:border-[#2D2D55] text-center transition-colors cursor-pointer"
               >
-                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
-                  <Download className="w-4.5 h-4.5" />
-                </span>
-                <span className="min-w-0">
-                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
-                    Export CSV
-                  </span>
-                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
-                    Attendance report
-                  </span>
+                <Download className="w-4 h-4 text-[#6D5CF2] dark:text-[#9D90FF] shrink-0" />
+                <span className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                  Export Attendance CSV
                 </span>
               </button>
             </div>

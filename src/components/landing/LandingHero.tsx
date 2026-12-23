@@ -5,6 +5,7 @@ import heroBannerImg from '../../assets/images/ekklesphere_app_banner_1797529001
 
 interface LandingHeroProps {
   onOpenDemo: () => void;
+  onWatchVideo?: () => void;
   onOpenQuickAdd: () => void;
   landingConfig?: LandingPageConfig | null;
   liveStats?: PublicLandingOverview['liveStats'] | null;
@@ -12,6 +13,7 @@ interface LandingHeroProps {
 
 export const LandingHero: React.FC<LandingHeroProps> = ({
   onOpenDemo,
+  onWatchVideo,
   onOpenQuickAdd,
   landingConfig,
   liveStats,
@@ -95,7 +97,7 @@ export const LandingHero: React.FC<LandingHeroProps> = ({
           <div className="mt-8 flex flex-wrap items-center gap-3.5 sm:gap-4">
             <button
               type="button"
-              onClick={onOpenDemo}
+              onClick={onWatchVideo || onOpenDemo}
               className="inline-flex min-h-[46px] items-center gap-3 rounded-full bg-[#e1ad3f] px-7 py-3.5 text-xs sm:text-sm font-bold text-[#071524] shadow-[0_10px_28px_rgba(7,21,36,0.35)] transition-all hover:-translate-y-0.5 hover:bg-[#f0bf55] cursor-pointer"
             >
               <span>See Ekklesphere in action</span>

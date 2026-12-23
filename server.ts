@@ -45,6 +45,7 @@ import { requireActiveLicense } from './src/server/licenseMiddleware.ts';
 import { consoleRouter } from './src/server/consoleRouter.ts';
 import { churchWallStore } from './src/server/churchWallStore.ts';
 import { programOutlinesStore } from './src/server/programOutlinesStore.ts';
+import { annualCalendarStore } from './src/server/annualCalendarStore.ts';
 import type { ImportDuplicateMode } from './src/shared/memberImportValidation.ts';
 import {
   generateMemberImportTemplate,
@@ -5519,6 +5520,277 @@ app.delete(
     }
   }
 );
+
+// =========================================================================
+// ANNUAL CALENDAR OF ACTIVITIES (AUTH + ORG SCOPED + PUBLIC SLUG FEED)
+// =========================================================================
+
+const calendarRecurrenceSchema = z
+  .object({
+    frequency: z.enum(['none', 'weekly', 'monthly', 'nth_weekday', 'yearly']).default('none'),
+    interval: z.number().int().min(1).max(52).optional(),
+    weekday: z.number().int().min(0).max(6).optional(),
+    ordinal: z
+      .number()
+      .int()
+      .refine((v) => v === -1 || (v >= 1 && v <= 4), 'Ordinal must be 1–4 or -1 (Last).')
+      .optional(),
+    endDate: z.string().trim().max(16).optional(),
+    excludedDates: z.array(z.string().trim().max(16)).max(100).optional(),
+  })
+  .optional();
+
+const calendarActivityWriteSchema = z.object({
+  title: z.string().trim().min(1, 'Activity title is required.').max(180),
+  description: z.string().trim().max(1000).optional(),
+  category: z
+    .enum([
+      'worship_service',
+      'conference',
+      'ministry_program',
+      'fellowship',
+      'outreach',
+      'prayer_fasting',
+      'holiday',
+      'leadership',
+      'giving_harvest',
+    ])
+    .optional(),
+  groupId: z.string().trim().max(120).nullable().optional(),
+  groupName: z.string().trim().max(120).nullable().optional(),
+  startDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Start date must be YYYY-MM-DD.'),
+  endDate: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'End date must be YYYY-MM-DD.')
+    .optional(),
+  allDay: z.boolean().optional(),
+  startTime: z.string().trim().max(16).optional(),
+  endTime: z.string().trim().max(16).optional(),
+  venue: z.string().trim().max(180).optional(),
+  leadPerson: z.string().trim().max(140).optional(),
+  visibility: z.enum(['public', 'members', 'leaders']).optional(),
+  status: z.enum(['planned', 'confirmed', 'cancelled']).optional(),
+  recurrence: calendarRecurrenceSchema,
+  linkedServiceId: z.string().trim().max(120).nullable().optional(),
+  linkedOutlineId: z.string().trim().max(120).nullable().optional(),
+});
+
+const calendarBulkWriteSchema = z.object({
+  activities: z.array(calendarActivityWriteSchema).min(1).max(40),
+});
+
+const calendarYearSettingsSchema = z.object({
+  themeTitle: z.string().trim().max(180).optional().default(''),
+  scriptureVerse: z.string().trim().max(260).optional(),
+  pastoralNote: z.string().trim().max(600).optional(),
+});
+
+function parseCalendarYear(raw: unknown): number {
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 2000 && n <= 2100) return n;
+  return new Date().getFullYear();
+}
+
+app.get('/api/public/annual-calendar', async (req: Request, res: Response) => {
+  const slug = typeof req.query.slug === 'string' ? req.query.slug.trim().toLowerCase() : '';
+  const year = parseCalendarYear(req.query.year);
+  if (!slug) {
+    return res.status(200).json({ activities: [], yearSettings: null, publicAvailable: false });
+  }
+  try {
+    const orgId = await annualCalendarStore.resolveOrganizationIdBySlug(slug);
+    if (!orgId) {
+      return res.status(200).json({ activities: [], yearSettings: null, publicAvailable: false });
+    }
+    const result = await annualCalendarStore.listCalendarData(orgId, year);
+    const publicActivities = result.activities.filter(
+      (a) => a.visibility === 'public' && a.status !== 'cancelled'
+    );
+    return res.status(200).json({
+      activities: publicActivities,
+      yearSettings: result.yearSettings,
+      publicAvailable: true,
+    });
+  } catch (err: any) {
+    return res.status(err?.status || 500).json({
+      error: err?.code || 'public_annual_calendar_fetch_failed',
+      message: err?.message || 'Failed to load public annual calendar.',
+    });
+  }
+});
+
+app.get(
+  '/api/annual-calendar',
+  requireAuthRole('admin', 'pastor', 'usher', 'group_leader', 'finance', 'member', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const year = parseCalendarYear(req.query.year);
+    try {
+      const result = await annualCalendarStore.listCalendarData(req.organizationId!, year);
+      const role = req.user?.role || 'member';
+      const canSeeLeadersOnly =
+        role === 'admin' ||
+        role === 'pastor' ||
+        role === 'group_leader' ||
+        role === 'finance' ||
+        role === 'super_admin' ||
+        role === 'creator';
+      const activities = canSeeLeadersOnly
+        ? result.activities
+        : result.activities.filter((a) => a.visibility !== 'leaders');
+      return res.status(200).json({
+        activities,
+        yearSettings: result.yearSettings,
+        migrationRequired: result.migrationRequired,
+      });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'annual_calendar_fetch_failed',
+        message: err?.message || 'Failed to load annual calendar.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/annual-calendar/activities',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const parsed = calendarActivityWriteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Invalid calendar activity data.',
+      });
+    }
+    try {
+      const activity = await annualCalendarStore.createActivity(req.organizationId!, {
+        ...parsed.data,
+        createdBy: req.user?.email || req.user?.name || req.user?.id,
+      });
+      return res.status(201).json({ activity });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'annual_calendar_create_failed',
+        message: err?.message || 'Failed to create calendar activity.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/annual-calendar/activities/bulk',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const parsed = calendarBulkWriteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Invalid bulk calendar payload.',
+      });
+    }
+    try {
+      const createdBy = req.user?.email || req.user?.name || req.user?.id;
+      const activities = await annualCalendarStore.createActivitiesBulk(
+        req.organizationId!,
+        parsed.data.activities.map((item) => ({ ...item, createdBy }))
+      );
+      return res.status(201).json({ activities });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'annual_calendar_bulk_create_failed',
+        message: err?.message || 'Failed to import starter activities.',
+      });
+    }
+  }
+);
+
+app.patch(
+  '/api/annual-calendar/activities/:id',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const parsed = calendarActivityWriteSchema.partial().safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Invalid calendar activity update.',
+      });
+    }
+    try {
+      const activity = await annualCalendarStore.updateActivity(
+        req.organizationId!,
+        req.params.id,
+        parsed.data
+      );
+      if (!activity) {
+        return res.status(404).json({ error: 'not_found', message: 'Calendar activity not found.' });
+      }
+      return res.status(200).json({ activity });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'annual_calendar_update_failed',
+        message: err?.message || 'Failed to update calendar activity.',
+      });
+    }
+  }
+);
+
+app.delete(
+  '/api/annual-calendar/activities/:id',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    try {
+      const deleted = await annualCalendarStore.deleteActivity(
+        req.organizationId!,
+        req.params.id
+      );
+      if (!deleted) {
+        return res.status(404).json({ error: 'not_found', message: 'Calendar activity not found.' });
+      }
+      return res.status(200).json({ ok: true, id: req.params.id });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'annual_calendar_delete_failed',
+        message: err?.message || 'Failed to delete calendar activity.',
+      });
+    }
+  }
+);
+
+app.put(
+  '/api/annual-calendar/settings/:year',
+  requireAuthRole('admin', 'pastor', 'super_admin', 'creator'),
+  async (req: Request, res: Response) => {
+    const year = Number(req.params.year);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'validation_error', message: 'Invalid calendar year.' });
+    }
+    const parsed = calendarYearSettingsSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Invalid year settings.',
+      });
+    }
+    try {
+      const yearSettings = await annualCalendarStore.upsertYearSettings(
+        req.organizationId!,
+        year,
+        parsed.data
+      );
+      return res.status(200).json({ yearSettings });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'annual_calendar_settings_failed',
+        message: err?.message || 'Failed to save year theme settings.',
+      });
+    }
+  }
+);
+
 
 // =========================================================================
 // PUSH NOTIFICATIONS & SUBSCRIBED DEVICES (AUTH + ORG SCOPED)

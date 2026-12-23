@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import {
   Home,
@@ -41,6 +41,16 @@ import { MemberQrScannerModal } from './MemberQrScannerModal';
 import { QuickQrCheckInWidget } from './QuickQrCheckInWidget';
 import { MemberProfileEditorModal } from './MemberProfileEditorModal';
 import { ChurchLocationMiniMap } from './ChurchLocationMiniMap';
+import { AnnualCalendarView } from '../calendar/AnnualCalendarView';
+import {
+  buildUnifiedYearOccurrences,
+  readLocalActivities,
+  readLocalYearSettings,
+} from '../../shared/annualCalendar';
+import type {
+  AnnualCalendarActivity,
+  AnnualCalendarYearSettings,
+} from '../../types/ekklesphere';
 import { DigitalMemberCard, getCanonicalMemberId } from './DigitalMemberCard';
 import { MemberAttendanceStreakCard } from './MemberAttendanceStreakCard';
 import {
@@ -143,6 +153,75 @@ export const MemberApp: React.FC = () => {
   const [isVisitorQrOpen, setIsVisitorQrOpen] = useState(false);
   const [confirmDeleteMyRecord, setConfirmDeleteMyRecord] = useState(false);
   const [isSubmittingPrivacyReq, setIsSubmittingPrivacyReq] = useState(false);
+
+  // Member Events <-> Year Calendar toggle & state
+  const [eventsViewMode, setEventsViewMode] = useState<'upcoming' | 'calendar'>('upcoming');
+  const [calendarYear, setCalendarYear] = useState<number>(() => new Date().getFullYear());
+  const [memberCalendarActivities, setMemberCalendarActivities] = useState<
+    AnnualCalendarActivity[]
+  >([]);
+  const [memberCalendarSettings, setMemberCalendarSettings] =
+    useState<AnnualCalendarYearSettings | null>(null);
+  const [isLoadingMemberCalendar, setIsLoadingMemberCalendar] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== 'events' || eventsViewMode !== 'calendar') return;
+    let active = true;
+    const orgId = currentUser?.organization_id || currentUser?.tenant_id || 'local-church';
+    const token =
+      currentUser?.token ||
+      (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
+    setIsLoadingMemberCalendar(true);
+    fetch(`/api/annual-calendar?year=${calendarYear}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active) return;
+        if (data && !data.migrationRequired && Array.isArray(data.activities)) {
+          setMemberCalendarActivities(
+            data.activities.filter((a: AnnualCalendarActivity) => a.visibility !== 'leaders')
+          );
+          setMemberCalendarSettings(data.yearSettings || null);
+        } else {
+          setMemberCalendarActivities(
+            readLocalActivities(orgId).filter((a) => a.visibility !== 'leaders')
+          );
+          setMemberCalendarSettings(readLocalYearSettings(orgId, calendarYear));
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setMemberCalendarActivities(
+          readLocalActivities(orgId).filter((a) => a.visibility !== 'leaders')
+        );
+        setMemberCalendarSettings(readLocalYearSettings(orgId, calendarYear));
+      })
+      .finally(() => {
+        if (active) setIsLoadingMemberCalendar(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, eventsViewMode, calendarYear, currentUser?.organization_id, currentUser?.tenant_id, currentUser?.token]);
+
+  const memberCalendarOccurrences = useMemo(
+    () =>
+      buildUnifiedYearOccurrences({
+        activities: memberCalendarActivities,
+        services,
+        year: calendarYear,
+        includeServices: true,
+        defaultVenue: systemSettings.campusName || systemSettings.campusAddress || undefined,
+      }),
+    [
+      memberCalendarActivities,
+      services,
+      calendarYear,
+      systemSettings.campusName,
+      systemSettings.campusAddress,
+    ]
+  );
 
   // Live Hardware GPS Proximity & Verification State
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'acquiring' | 'watching' | 'verifying' | 'error'>('idle');
@@ -2351,20 +2430,68 @@ export const MemberApp: React.FC = () => {
 
   const renderEventsContent = () => (
     <div className="space-y-4 sm:space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[#1D1B3A] dark:text-[#F2F2FA]">
-            Church Events & Services
+            Church Events &amp; Calendar
           </h1>
           <p className="text-xs sm:text-sm text-[#5B5F7A] dark:text-[#A9ACC8]">
-            RSVP helps pastoral leadership plan seating, children's ministry, and hospitality.
+            {eventsViewMode === 'calendar' && memberCalendarSettings?.themeTitle
+              ? `“${memberCalendarSettings.themeTitle}”${
+                  memberCalendarSettings.scriptureVerse
+                    ? ` · ${memberCalendarSettings.scriptureVerse}`
+                    : ''
+                }`
+              : 'Browse upcoming services, RSVP for seating, or view the full year calendar.'}
           </p>
         </div>
-        <span className="text-xs font-semibold text-[#5B5F7A] dark:text-[#A9ACC8]">
-          {systemSettings.churchName} · {systemSettings.campusName}
-        </span>
+
+        <div className="inline-flex items-center gap-0.5 rounded-xl bg-[#EFEEF8] dark:bg-[#14142E] p-1 border border-[#E3E5F2] dark:border-[#2D2D55] self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => setEventsViewMode('upcoming')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              eventsViewMode === 'upcoming'
+                ? 'bg-white dark:bg-[#2A2A55] text-[#1D1B3A] dark:text-[#F2F2FA] shadow-xs'
+                : 'text-[#5B5F7A] dark:text-[#A9ACC8]'
+            }`}
+          >
+            Upcoming
+          </button>
+          <button
+            type="button"
+            onClick={() => setEventsViewMode('calendar')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+              eventsViewMode === 'calendar'
+                ? 'bg-white dark:bg-[#2A2A55] text-[#1D1B3A] dark:text-[#F2F2FA] shadow-xs'
+                : 'text-[#5B5F7A] dark:text-[#A9ACC8]'
+            }`}
+          >
+            Year Calendar
+          </button>
+        </div>
       </div>
 
+      {eventsViewMode === 'calendar' ? (
+        <AnnualCalendarView
+          mode="member"
+          churchName={systemSettings.churchName || 'Church'}
+          year={calendarYear}
+          onYearChange={setCalendarYear}
+          occurrences={memberCalendarOccurrences}
+          groups={churchGroups}
+          isLoading={isLoadingMemberCalendar}
+          rsvpMap={memberRsvps}
+          onRsvpService={(occ) => {
+            if (occ.source === 'service') toggleRsvp(occ.title, occ.sourceId);
+          }}
+          onScanServiceQr={(occ) => {
+            setQrInitialMode('scanner');
+            setQrInitialContext(occ.title);
+            setIsQrSheetOpen(true);
+          }}
+        />
+      ) : (
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4">
         {eventsList.map((ev) => (
           <div
@@ -2429,6 +2556,7 @@ export const MemberApp: React.FC = () => {
           </div>
         ))}
       </div>
+      )}
     </div>
   );
 

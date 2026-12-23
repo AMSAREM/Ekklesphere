@@ -232,6 +232,11 @@ const ADMIN_TAB_SEO_MAP: Record<string, { label: string; description: string }> 
     description:
       'Configure church campus GPS coordinates, geofence radii, dwell times, and proximity check-in windows.',
   },
+  calendar: {
+    label: 'Year Calendar of Activities',
+    description:
+      'Plan the entire church year with worship services, ministry programs, observances, PDF/PNG exports, and SMS/Email reminders.',
+  },
   settings: {
     label: 'System Settings',
     description:

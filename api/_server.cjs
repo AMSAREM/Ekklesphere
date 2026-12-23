@@ -46,7 +46,7 @@ var import_express2 = __toESM(require("express"), 1);
 var import_http = require("http");
 var import_express_rate_limit2 = __toESM(require("express-rate-limit"), 1);
 var import_zod2 = require("zod");
-var import_crypto8 = require("crypto");
+var import_crypto9 = require("crypto");
 var import_path = __toESM(require("path"), 1);
 var import_url = require("url");
 
@@ -16945,6 +16945,516 @@ var ProgramOutlinesStore = class {
 };
 var programOutlinesStore = new ProgramOutlinesStore();
 
+// src/server/annualCalendarStore.ts
+var import_supabase_js4 = require("@supabase/supabase-js");
+var import_crypto7 = require("crypto");
+
+// src/shared/annualCalendar.ts
+var CALENDAR_CATEGORIES = [
+  {
+    id: "worship_service",
+    label: "Worship Service",
+    shortLabel: "Service",
+    dotColor: "#6D5CF2",
+    lightBg: "#EFEDFF",
+    lightText: "#4F3FD6",
+    darkBg: "#2A2A55",
+    darkText: "#B7ADFF",
+    pdfRgb: [109, 92, 242]
+  },
+  {
+    id: "conference",
+    label: "Conference & Revival",
+    shortLabel: "Conference",
+    dotColor: "#D97706",
+    lightBg: "#FEF3C7",
+    lightText: "#92400E",
+    darkBg: "#3B2B11",
+    darkText: "#FCD34D",
+    pdfRgb: [217, 119, 6]
+  },
+  {
+    id: "ministry_program",
+    label: "Ministry Program",
+    shortLabel: "Ministry",
+    dotColor: "#0284C7",
+    lightBg: "#E0F2FE",
+    lightText: "#075985",
+    darkBg: "#122E40",
+    darkText: "#7DD3FC",
+    pdfRgb: [2, 132, 199]
+  },
+  {
+    id: "prayer_fasting",
+    label: "Prayer & Fasting",
+    shortLabel: "Prayer",
+    dotColor: "#7C3AED",
+    lightBg: "#F3E8FF",
+    lightText: "#5B21B6",
+    darkBg: "#2E1F47",
+    darkText: "#D8B4FE",
+    pdfRgb: [124, 58, 237]
+  },
+  {
+    id: "fellowship",
+    label: "Fellowship & Family",
+    shortLabel: "Fellowship",
+    dotColor: "#059669",
+    lightBg: "#D1FAE5",
+    lightText: "#065F46",
+    darkBg: "#13352B",
+    darkText: "#6EE7B7",
+    pdfRgb: [5, 150, 105]
+  },
+  {
+    id: "outreach",
+    label: "Outreach & Missions",
+    shortLabel: "Outreach",
+    dotColor: "#EA580C",
+    lightBg: "#FFEDD5",
+    lightText: "#9A3412",
+    darkBg: "#3D2114",
+    darkText: "#FDBA74",
+    pdfRgb: [234, 88, 12]
+  },
+  {
+    id: "giving_harvest",
+    label: "Harvest & Thanksgiving",
+    shortLabel: "Harvest",
+    dotColor: "#B45309",
+    lightBg: "#FEF3C7",
+    lightText: "#78350F",
+    darkBg: "#3A280E",
+    darkText: "#FBBF24",
+    pdfRgb: [180, 83, 9]
+  },
+  {
+    id: "holiday",
+    label: "Church Holiday & Observance",
+    shortLabel: "Holiday",
+    dotColor: "#BE123C",
+    lightBg: "#FFE4E6",
+    lightText: "#9F1239",
+    darkBg: "#421D27",
+    darkText: "#FDA4AF",
+    pdfRgb: [190, 18, 60]
+  },
+  {
+    id: "leadership",
+    label: "Leadership & Governance",
+    shortLabel: "Leadership",
+    dotColor: "#475569",
+    lightBg: "#F1F5F9",
+    lightText: "#334155",
+    darkBg: "#252B3B",
+    darkText: "#CBD5E1",
+    pdfRgb: [71, 85, 105]
+  }
+];
+var CALENDAR_CATEGORY_MAP = Object.fromEntries(CALENDAR_CATEGORIES.map((c) => [c.id, c]));
+var ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+function isValidIsoDate(value) {
+  if (!value || !ISO_DATE_RE.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+}
+
+// src/server/annualCalendarStore.ts
+var VALID_CATEGORIES2 = /* @__PURE__ */ new Set([
+  "worship_service",
+  "conference",
+  "ministry_program",
+  "fellowship",
+  "outreach",
+  "prayer_fasting",
+  "holiday",
+  "leadership",
+  "giving_harvest"
+]);
+var VALID_VISIBILITIES = /* @__PURE__ */ new Set(["public", "members", "leaders"]);
+var VALID_STATUSES = /* @__PURE__ */ new Set(["planned", "confirmed", "cancelled"]);
+var VALID_FREQUENCIES = /* @__PURE__ */ new Set([
+  "none",
+  "weekly",
+  "monthly",
+  "nth_weekday",
+  "yearly"
+]);
+var UUID_REGEX4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function buildServiceClient3() {
+  const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
+  if (!url || !key) return null;
+  return (0, import_supabase_js4.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+}
+function sanitizeRecurrence(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const freq = String(src.frequency || "none");
+  const frequency = VALID_FREQUENCIES.has(freq) ? freq : "none";
+  if (frequency === "none") return { frequency: "none" };
+  const interval = typeof src.interval === "number" && Number.isFinite(src.interval) ? Math.max(1, Math.min(52, Math.round(src.interval))) : 1;
+  const weekday = typeof src.weekday === "number" && Number.isFinite(src.weekday) && src.weekday >= 0 && src.weekday <= 6 ? Math.round(src.weekday) : void 0;
+  const ordinal = src.ordinal === -1 || typeof src.ordinal === "number" && Number.isFinite(src.ordinal) && src.ordinal >= 1 && src.ordinal <= 4 ? Math.round(src.ordinal) : void 0;
+  const endDate = typeof src.endDate === "string" && isValidIsoDate(src.endDate.trim()) ? src.endDate.trim() : void 0;
+  const excludedDates = Array.isArray(src.excludedDates) ? src.excludedDates.filter((d) => typeof d === "string" && isValidIsoDate(d.trim())).map((d) => d.trim()).slice(0, 100) : void 0;
+  return {
+    frequency,
+    interval,
+    ...weekday !== void 0 ? { weekday } : {},
+    ...ordinal !== void 0 ? { ordinal } : {},
+    ...endDate ? { endDate } : {},
+    ...excludedDates && excludedDates.length > 0 ? { excludedDates } : {}
+  };
+}
+function mapActivityRow(row) {
+  const cat = String(row.category || "ministry_program");
+  const vis = String(row.visibility || "members");
+  const status = String(row.status || "planned");
+  const startDate = String(row.start_date || "");
+  const endDate = row.end_date ? String(row.end_date) : startDate;
+  return {
+    id: String(row.id),
+    organizationId: String(row.organization_id),
+    title: String(row.title || "Untitled Activity"),
+    description: row.description ? String(row.description) : "",
+    category: VALID_CATEGORIES2.has(cat) ? cat : "ministry_program",
+    groupId: row.group_id ? String(row.group_id) : null,
+    groupName: row.group_name ? String(row.group_name) : null,
+    startDate,
+    endDate,
+    allDay: Boolean(row.all_day),
+    startTime: row.start_time ? String(row.start_time) : "",
+    endTime: row.end_time ? String(row.end_time) : "",
+    venue: row.venue ? String(row.venue) : "",
+    leadPerson: row.lead_person ? String(row.lead_person) : "",
+    visibility: VALID_VISIBILITIES.has(vis) ? vis : "members",
+    status: VALID_STATUSES.has(status) ? status : "planned",
+    recurrence: sanitizeRecurrence(row.recurrence),
+    linkedServiceId: row.linked_service_id ? String(row.linked_service_id) : null,
+    linkedOutlineId: row.linked_outline_id ? String(row.linked_outline_id) : null,
+    createdBy: row.created_by ? String(row.created_by) : void 0,
+    createdAt: String(row.created_at || (/* @__PURE__ */ new Date()).toISOString()),
+    updatedAt: String(row.updated_at || row.created_at || (/* @__PURE__ */ new Date()).toISOString())
+  };
+}
+function mapSettingsRow(row) {
+  return {
+    organizationId: String(row.organization_id),
+    year: Number(row.year) || (/* @__PURE__ */ new Date()).getFullYear(),
+    themeTitle: String(row.theme_title || ""),
+    scriptureVerse: row.scripture_verse ? String(row.scripture_verse) : "",
+    pastoralNote: row.pastoral_note ? String(row.pastoral_note) : "",
+    updatedAt: String(row.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+  };
+}
+var AnnualCalendarStore = class {
+  constructor() {
+    this.fallbackActivities = /* @__PURE__ */ new Map();
+    this.fallbackSettings = /* @__PURE__ */ new Map();
+    this.isTestRuntime = Boolean(
+      process.env.VITEST || process.env.NODE_ENV === "test"
+    );
+    this.supabase = this.isTestRuntime ? null : buildServiceClient3();
+  }
+  isMissingTableError(error) {
+    if (!error) return false;
+    if (error.code === "PGRST205" || error.code === "42P01") return true;
+    return /Could not find the table .*annual_calendar|relation "?(?:public\.)?annual_calendar_(?:activities|year_settings)"? does not exist|schema cache/i.test(
+      error.message || ""
+    );
+  }
+  createMissingTableError() {
+    const err = new Error(
+      "Annual calendar tables are not initialized in Supabase yet. Run supabase/migrations/20261223000000_annual_calendar.sql in the Supabase SQL Editor."
+    );
+    err.code = "ANNUAL_CALENDAR_TABLE_MISSING";
+    err.status = 503;
+    return err;
+  }
+  buildActivityRecord(organizationId, input) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const id = input.id && UUID_REGEX4.test(input.id) ? input.id : (0, import_crypto7.randomUUID)();
+    const category = input.category && VALID_CATEGORIES2.has(input.category) ? input.category : "ministry_program";
+    const visibility = input.visibility && VALID_VISIBILITIES.has(input.visibility) ? input.visibility : "members";
+    const status = input.status && VALID_STATUSES.has(input.status) ? input.status : "planned";
+    const startDate = input.startDate.trim();
+    const endDate = input.endDate && isValidIsoDate(input.endDate.trim()) && input.endDate.trim() >= startDate ? input.endDate.trim() : startDate;
+    const allDay = Boolean(input.allDay);
+    return {
+      id,
+      organizationId,
+      title: input.title.trim().slice(0, 180),
+      description: (input.description || "").trim().slice(0, 1e3),
+      category,
+      groupId: input.groupId ? String(input.groupId).trim().slice(0, 120) : null,
+      groupName: input.groupName ? String(input.groupName).trim().slice(0, 120) : null,
+      startDate,
+      endDate,
+      allDay,
+      startTime: allDay ? "" : (input.startTime || "").trim().slice(0, 16),
+      endTime: allDay ? "" : (input.endTime || "").trim().slice(0, 16),
+      venue: (input.venue || "").trim().slice(0, 180),
+      leadPerson: (input.leadPerson || "").trim().slice(0, 140),
+      visibility,
+      status,
+      recurrence: sanitizeRecurrence(input.recurrence),
+      linkedServiceId: input.linkedServiceId ? String(input.linkedServiceId).trim().slice(0, 120) : null,
+      linkedOutlineId: input.linkedOutlineId ? String(input.linkedOutlineId).trim().slice(0, 120) : null,
+      createdBy: input.createdBy,
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+  }
+  async resolveOrganizationIdBySlug(slug) {
+    const clean = slug.trim().toLowerCase();
+    if (!clean) return null;
+    if (!this.supabase) return null;
+    const { data, error } = await this.supabase.from("organizations").select("id").eq("slug", clean).maybeSingle();
+    if (error || !data?.id) return null;
+    return String(data.id);
+  }
+  async listCalendarData(organizationId, year) {
+    if (this.supabase) {
+      const [actRes, setRes] = await Promise.all([
+        this.supabase.from("annual_calendar_activities").select("*").eq("organization_id", organizationId).order("start_date", { ascending: true }).limit(500),
+        this.supabase.from("annual_calendar_year_settings").select("*").eq("organization_id", organizationId).eq("year", year).maybeSingle()
+      ]);
+      if (actRes.error) {
+        if (this.isMissingTableError(actRes.error)) {
+          return { activities: [], yearSettings: null, migrationRequired: true };
+        }
+        throw new Error(`Failed to load annual calendar activities: ${actRes.error.message}`);
+      }
+      const settingsMissing = setRes.error && this.isMissingTableError(setRes.error);
+      if (setRes.error && !settingsMissing) {
+        throw new Error(`Failed to load annual calendar settings: ${setRes.error.message}`);
+      }
+      return {
+        activities: Array.isArray(actRes.data) ? actRes.data.map(mapActivityRow) : [],
+        yearSettings: setRes.data ? mapSettingsRow(setRes.data) : null,
+        migrationRequired: Boolean(settingsMissing)
+      };
+    }
+    const list = [...this.fallbackActivities.get(organizationId) || []];
+    list.sort((a, b) => a.startDate.localeCompare(b.startDate));
+    const settings = this.fallbackSettings.get(`${organizationId}:${year}`) || null;
+    return {
+      activities: list,
+      yearSettings: settings,
+      migrationRequired: !this.isTestRuntime
+    };
+  }
+  async createActivity(organizationId, input) {
+    const record = this.buildActivityRecord(organizationId, input);
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("annual_calendar_activities").insert({
+        id: record.id,
+        organization_id: record.organizationId,
+        title: record.title,
+        description: record.description || null,
+        category: record.category,
+        group_id: record.groupId || null,
+        group_name: record.groupName || null,
+        start_date: record.startDate,
+        end_date: record.endDate || record.startDate,
+        all_day: record.allDay,
+        start_time: record.startTime || null,
+        end_time: record.endTime || null,
+        venue: record.venue || null,
+        lead_person: record.leadPerson || null,
+        visibility: record.visibility,
+        status: record.status,
+        recurrence: record.recurrence,
+        linked_service_id: record.linkedServiceId || null,
+        linked_outline_id: record.linkedOutlineId || null,
+        created_by: record.createdBy || null,
+        created_at: record.createdAt,
+        updated_at: record.updatedAt
+      }).select("*").single();
+      if (error) {
+        if (this.isMissingTableError(error)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to create calendar activity: ${error.message}`);
+      }
+      return mapActivityRow(data);
+    }
+    const existing = this.fallbackActivities.get(organizationId) || [];
+    this.fallbackActivities.set(organizationId, [...existing, record].slice(0, 500));
+    return record;
+  }
+  async createActivitiesBulk(organizationId, inputs) {
+    const records = inputs.slice(0, 40).map((item) => this.buildActivityRecord(organizationId, item));
+    if (records.length === 0) return [];
+    if (this.supabase) {
+      const rows = records.map((record) => ({
+        id: record.id,
+        organization_id: record.organizationId,
+        title: record.title,
+        description: record.description || null,
+        category: record.category,
+        group_id: record.groupId || null,
+        group_name: record.groupName || null,
+        start_date: record.startDate,
+        end_date: record.endDate || record.startDate,
+        all_day: record.allDay,
+        start_time: record.startTime || null,
+        end_time: record.endTime || null,
+        venue: record.venue || null,
+        lead_person: record.leadPerson || null,
+        visibility: record.visibility,
+        status: record.status,
+        recurrence: record.recurrence,
+        linked_service_id: record.linkedServiceId || null,
+        linked_outline_id: record.linkedOutlineId || null,
+        created_by: record.createdBy || null,
+        created_at: record.createdAt,
+        updated_at: record.updatedAt
+      }));
+      const { data, error } = await this.supabase.from("annual_calendar_activities").insert(rows).select("*");
+      if (error) {
+        if (this.isMissingTableError(error)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to import calendar activities: ${error.message}`);
+      }
+      return Array.isArray(data) ? data.map(mapActivityRow) : records;
+    }
+    const existing = this.fallbackActivities.get(organizationId) || [];
+    this.fallbackActivities.set(organizationId, [...existing, ...records].slice(0, 500));
+    return records;
+  }
+  async updateActivity(organizationId, activityId, patch) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const mergeRecord = (current) => {
+      const startDate = patch.startDate !== void 0 && isValidIsoDate(patch.startDate.trim()) ? patch.startDate.trim() : current.startDate;
+      const candidateEnd = patch.endDate !== void 0 ? patch.endDate.trim() : current.endDate || startDate;
+      const endDate = isValidIsoDate(candidateEnd) && candidateEnd >= startDate ? candidateEnd : startDate;
+      const allDay = patch.allDay !== void 0 ? Boolean(patch.allDay) : current.allDay;
+      return {
+        ...current,
+        title: patch.title !== void 0 ? patch.title.trim().slice(0, 180) : current.title,
+        description: patch.description !== void 0 ? patch.description.trim().slice(0, 1e3) : current.description,
+        category: patch.category && VALID_CATEGORIES2.has(patch.category) ? patch.category : current.category,
+        groupId: patch.groupId !== void 0 ? patch.groupId || null : current.groupId,
+        groupName: patch.groupName !== void 0 ? patch.groupName || null : current.groupName,
+        startDate,
+        endDate,
+        allDay,
+        startTime: allDay ? "" : patch.startTime !== void 0 ? patch.startTime.trim().slice(0, 16) : current.startTime,
+        endTime: allDay ? "" : patch.endTime !== void 0 ? patch.endTime.trim().slice(0, 16) : current.endTime,
+        venue: patch.venue !== void 0 ? patch.venue.trim().slice(0, 180) : current.venue,
+        leadPerson: patch.leadPerson !== void 0 ? patch.leadPerson.trim().slice(0, 140) : current.leadPerson,
+        visibility: patch.visibility && VALID_VISIBILITIES.has(patch.visibility) ? patch.visibility : current.visibility,
+        status: patch.status && VALID_STATUSES.has(patch.status) ? patch.status : current.status,
+        recurrence: patch.recurrence !== void 0 ? sanitizeRecurrence(patch.recurrence) : current.recurrence,
+        linkedServiceId: patch.linkedServiceId !== void 0 ? patch.linkedServiceId || null : current.linkedServiceId,
+        linkedOutlineId: patch.linkedOutlineId !== void 0 ? patch.linkedOutlineId || null : current.linkedOutlineId,
+        updatedAt: nowIso
+      };
+    };
+    if (this.supabase) {
+      const { data: existing, error: fetchErr } = await this.supabase.from("annual_calendar_activities").select("*").eq("organization_id", organizationId).eq("id", activityId).maybeSingle();
+      if (fetchErr) {
+        if (this.isMissingTableError(fetchErr)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to load calendar activity: ${fetchErr.message}`);
+      }
+      if (!existing) return null;
+      const next = mergeRecord(mapActivityRow(existing));
+      const { data: updated2, error: updErr } = await this.supabase.from("annual_calendar_activities").update({
+        title: next.title,
+        description: next.description || null,
+        category: next.category,
+        group_id: next.groupId || null,
+        group_name: next.groupName || null,
+        start_date: next.startDate,
+        end_date: next.endDate || next.startDate,
+        all_day: next.allDay,
+        start_time: next.startTime || null,
+        end_time: next.endTime || null,
+        venue: next.venue || null,
+        lead_person: next.leadPerson || null,
+        visibility: next.visibility,
+        status: next.status,
+        recurrence: next.recurrence,
+        linked_service_id: next.linkedServiceId || null,
+        linked_outline_id: next.linkedOutlineId || null,
+        updated_at: next.updatedAt
+      }).eq("organization_id", organizationId).eq("id", activityId).select("*").single();
+      if (updErr || !updated2) {
+        throw new Error(`Failed to update calendar activity: ${updErr?.message || "unknown error"}`);
+      }
+      return mapActivityRow(updated2);
+    }
+    const list = this.fallbackActivities.get(organizationId) || [];
+    const idx = list.findIndex((a) => a.id === activityId);
+    if (idx === -1) return null;
+    const updated = mergeRecord(list[idx]);
+    const nextList = [...list];
+    nextList[idx] = updated;
+    this.fallbackActivities.set(organizationId, nextList);
+    return updated;
+  }
+  async deleteActivity(organizationId, activityId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("annual_calendar_activities").delete().eq("organization_id", organizationId).eq("id", activityId).select("id");
+      if (error) {
+        if (this.isMissingTableError(error)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to delete calendar activity: ${error.message}`);
+      }
+      return Array.isArray(data) && data.length > 0;
+    }
+    const list = this.fallbackActivities.get(organizationId) || [];
+    const nextList = list.filter((a) => a.id !== activityId);
+    if (nextList.length === list.length) return false;
+    this.fallbackActivities.set(organizationId, nextList);
+    return true;
+  }
+  async upsertYearSettings(organizationId, year, input) {
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    const record = {
+      organizationId,
+      year,
+      themeTitle: (input.themeTitle || "").trim().slice(0, 180),
+      scriptureVerse: (input.scriptureVerse || "").trim().slice(0, 260),
+      pastoralNote: (input.pastoralNote || "").trim().slice(0, 600),
+      updatedAt: nowIso
+    };
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("annual_calendar_year_settings").upsert(
+        {
+          organization_id: record.organizationId,
+          year: record.year,
+          theme_title: record.themeTitle,
+          scripture_verse: record.scriptureVerse || null,
+          pastoral_note: record.pastoralNote || null,
+          updated_at: record.updatedAt
+        },
+        { onConflict: "organization_id,year" }
+      ).select("*").single();
+      if (error) {
+        if (this.isMissingTableError(error)) {
+          throw this.createMissingTableError();
+        }
+        throw new Error(`Failed to save year theme settings: ${error.message}`);
+      }
+      return mapSettingsRow(data);
+    }
+    this.fallbackSettings.set(`${organizationId}:${year}`, record);
+    return record;
+  }
+  resetForTests() {
+    this.fallbackActivities.clear();
+    this.fallbackSettings.clear();
+  }
+};
+var annualCalendarStore = new AnnualCalendarStore();
+
 // src/types/ekklesphere.ts
 var MEMBERSHIP_TABLE_HEADERS = [
   { header: "FIRST NAME", key: "firstName", label: "First Name" },
@@ -17378,7 +17888,7 @@ function generateMemberImportTemplate(options) {
 }
 
 // src/server/mediaProxy.ts
-var import_crypto7 = require("crypto");
+var import_crypto8 = require("crypto");
 var import_promises = __toESM(require("dns/promises"), 1);
 var import_net = __toESM(require("net"), 1);
 
@@ -17775,7 +18285,7 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
   }
 }
 function computeEtag(buffer) {
-  const hash = (0, import_crypto7.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
+  const hash = (0, import_crypto8.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
   return `"${hash}"`;
 }
 async function proxyExternalImage(rawUrl, options = {}) {
@@ -18616,7 +19126,7 @@ app.post(
     const providedSecret = ((typeof headerSecretRaw === "string" ? headerSecretRaw : "") || parsed.data.bootstrapSecret || "").trim();
     const expectedBuf = Buffer.from(expectedSecret, "utf8");
     const providedBuf = Buffer.from(providedSecret, "utf8");
-    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto8.timingSafeEqual)(providedBuf, expectedBuf);
+    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto9.timingSafeEqual)(providedBuf, expectedBuf);
     if (!matches) {
       return res.status(403).json({
         error: "forbidden",
@@ -22486,6 +22996,237 @@ app.delete(
       return res.status(err?.status || 500).json({
         error: err?.code || "program_outline_delete_failed",
         message: err?.message || "Failed to delete program outline."
+      });
+    }
+  }
+);
+var calendarRecurrenceSchema = import_zod2.z.object({
+  frequency: import_zod2.z.enum(["none", "weekly", "monthly", "nth_weekday", "yearly"]).default("none"),
+  interval: import_zod2.z.number().int().min(1).max(52).optional(),
+  weekday: import_zod2.z.number().int().min(0).max(6).optional(),
+  ordinal: import_zod2.z.number().int().refine((v) => v === -1 || v >= 1 && v <= 4, "Ordinal must be 1\u20134 or -1 (Last).").optional(),
+  endDate: import_zod2.z.string().trim().max(16).optional(),
+  excludedDates: import_zod2.z.array(import_zod2.z.string().trim().max(16)).max(100).optional()
+}).optional();
+var calendarActivityWriteSchema = import_zod2.z.object({
+  title: import_zod2.z.string().trim().min(1, "Activity title is required.").max(180),
+  description: import_zod2.z.string().trim().max(1e3).optional(),
+  category: import_zod2.z.enum([
+    "worship_service",
+    "conference",
+    "ministry_program",
+    "fellowship",
+    "outreach",
+    "prayer_fasting",
+    "holiday",
+    "leadership",
+    "giving_harvest"
+  ]).optional(),
+  groupId: import_zod2.z.string().trim().max(120).nullable().optional(),
+  groupName: import_zod2.z.string().trim().max(120).nullable().optional(),
+  startDate: import_zod2.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD."),
+  endDate: import_zod2.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD.").optional(),
+  allDay: import_zod2.z.boolean().optional(),
+  startTime: import_zod2.z.string().trim().max(16).optional(),
+  endTime: import_zod2.z.string().trim().max(16).optional(),
+  venue: import_zod2.z.string().trim().max(180).optional(),
+  leadPerson: import_zod2.z.string().trim().max(140).optional(),
+  visibility: import_zod2.z.enum(["public", "members", "leaders"]).optional(),
+  status: import_zod2.z.enum(["planned", "confirmed", "cancelled"]).optional(),
+  recurrence: calendarRecurrenceSchema,
+  linkedServiceId: import_zod2.z.string().trim().max(120).nullable().optional(),
+  linkedOutlineId: import_zod2.z.string().trim().max(120).nullable().optional()
+});
+var calendarBulkWriteSchema = import_zod2.z.object({
+  activities: import_zod2.z.array(calendarActivityWriteSchema).min(1).max(40)
+});
+var calendarYearSettingsSchema = import_zod2.z.object({
+  themeTitle: import_zod2.z.string().trim().max(180).optional().default(""),
+  scriptureVerse: import_zod2.z.string().trim().max(260).optional(),
+  pastoralNote: import_zod2.z.string().trim().max(600).optional()
+});
+function parseCalendarYear(raw) {
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 2e3 && n <= 2100) return n;
+  return (/* @__PURE__ */ new Date()).getFullYear();
+}
+app.get("/api/public/annual-calendar", async (req, res) => {
+  const slug = typeof req.query.slug === "string" ? req.query.slug.trim().toLowerCase() : "";
+  const year = parseCalendarYear(req.query.year);
+  if (!slug) {
+    return res.status(200).json({ activities: [], yearSettings: null, publicAvailable: false });
+  }
+  try {
+    const orgId = await annualCalendarStore.resolveOrganizationIdBySlug(slug);
+    if (!orgId) {
+      return res.status(200).json({ activities: [], yearSettings: null, publicAvailable: false });
+    }
+    const result = await annualCalendarStore.listCalendarData(orgId, year);
+    const publicActivities = result.activities.filter(
+      (a) => a.visibility === "public" && a.status !== "cancelled"
+    );
+    return res.status(200).json({
+      activities: publicActivities,
+      yearSettings: result.yearSettings,
+      publicAvailable: true
+    });
+  } catch (err) {
+    return res.status(err?.status || 500).json({
+      error: err?.code || "public_annual_calendar_fetch_failed",
+      message: err?.message || "Failed to load public annual calendar."
+    });
+  }
+});
+app.get(
+  "/api/annual-calendar",
+  requireAuthRole("admin", "pastor", "usher", "group_leader", "finance", "member", "super_admin", "creator"),
+  async (req, res) => {
+    const year = parseCalendarYear(req.query.year);
+    try {
+      const result = await annualCalendarStore.listCalendarData(req.organizationId, year);
+      const role = req.user?.role || "member";
+      const canSeeLeadersOnly = role === "admin" || role === "pastor" || role === "group_leader" || role === "finance" || role === "super_admin" || role === "creator";
+      const activities = canSeeLeadersOnly ? result.activities : result.activities.filter((a) => a.visibility !== "leaders");
+      return res.status(200).json({
+        activities,
+        yearSettings: result.yearSettings,
+        migrationRequired: result.migrationRequired
+      });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "annual_calendar_fetch_failed",
+        message: err?.message || "Failed to load annual calendar."
+      });
+    }
+  }
+);
+app.post(
+  "/api/annual-calendar/activities",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    const parsed = calendarActivityWriteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid calendar activity data."
+      });
+    }
+    try {
+      const activity = await annualCalendarStore.createActivity(req.organizationId, {
+        ...parsed.data,
+        createdBy: req.user?.email || req.user?.name || req.user?.id
+      });
+      return res.status(201).json({ activity });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "annual_calendar_create_failed",
+        message: err?.message || "Failed to create calendar activity."
+      });
+    }
+  }
+);
+app.post(
+  "/api/annual-calendar/activities/bulk",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    const parsed = calendarBulkWriteSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid bulk calendar payload."
+      });
+    }
+    try {
+      const createdBy = req.user?.email || req.user?.name || req.user?.id;
+      const activities = await annualCalendarStore.createActivitiesBulk(
+        req.organizationId,
+        parsed.data.activities.map((item) => ({ ...item, createdBy }))
+      );
+      return res.status(201).json({ activities });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "annual_calendar_bulk_create_failed",
+        message: err?.message || "Failed to import starter activities."
+      });
+    }
+  }
+);
+app.patch(
+  "/api/annual-calendar/activities/:id",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    const parsed = calendarActivityWriteSchema.partial().safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid calendar activity update."
+      });
+    }
+    try {
+      const activity = await annualCalendarStore.updateActivity(
+        req.organizationId,
+        req.params.id,
+        parsed.data
+      );
+      if (!activity) {
+        return res.status(404).json({ error: "not_found", message: "Calendar activity not found." });
+      }
+      return res.status(200).json({ activity });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "annual_calendar_update_failed",
+        message: err?.message || "Failed to update calendar activity."
+      });
+    }
+  }
+);
+app.delete(
+  "/api/annual-calendar/activities/:id",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    try {
+      const deleted = await annualCalendarStore.deleteActivity(
+        req.organizationId,
+        req.params.id
+      );
+      if (!deleted) {
+        return res.status(404).json({ error: "not_found", message: "Calendar activity not found." });
+      }
+      return res.status(200).json({ ok: true, id: req.params.id });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "annual_calendar_delete_failed",
+        message: err?.message || "Failed to delete calendar activity."
+      });
+    }
+  }
+);
+app.put(
+  "/api/annual-calendar/settings/:year",
+  requireAuthRole("admin", "pastor", "super_admin", "creator"),
+  async (req, res) => {
+    const year = Number(req.params.year);
+    if (!Number.isInteger(year) || year < 2e3 || year > 2100) {
+      return res.status(400).json({ error: "validation_error", message: "Invalid calendar year." });
+    }
+    const parsed = calendarYearSettingsSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid year settings."
+      });
+    }
+    try {
+      const yearSettings = await annualCalendarStore.upsertYearSettings(
+        req.organizationId,
+        year,
+        parsed.data
+      );
+      return res.status(200).json({ yearSettings });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "annual_calendar_settings_failed",
+        message: err?.message || "Failed to save year theme settings."
       });
     }
   }

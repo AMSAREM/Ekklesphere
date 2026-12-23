@@ -1365,6 +1365,7 @@ export interface BroadcastModalProps {
   onOpenGatewaySettings?: () => void;
   onOpenTemplateSettings?: () => void;
   onOpenPilotCredentialSms?: () => void;
+  initialDraft?: { subject: string; body: string; audience?: string } | null;
   onNotify: (msg: string) => void;
 }
 
@@ -1394,6 +1395,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
     onOpenGatewaySettings,
     onOpenTemplateSettings,
     onOpenPilotCredentialSms,
+    initialDraft,
     onNotify,
   }) => {
     const [channel, setChannel] = useState<'push' | 'sms' | 'email'>('push');
@@ -1416,11 +1418,18 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
         setShowSaveTemplateInput(false);
         setNewTemplateName('');
         setTemplateSaveError(null);
-        setBody(
-          `Welcome to ${churchName || 'church'}! Service begins at ${serviceStartsAt}. If you have auto check-in enabled, your arrival will be marked automatically.`
-        );
+        if (initialDraft) {
+          setSubject(initialDraft.subject);
+          setBody(initialDraft.body);
+          if (initialDraft.audience) setAudience(initialDraft.audience);
+        } else {
+          setSubject('Service Reminder');
+          setBody(
+            `Welcome to ${churchName || 'church'}! Service begins at ${serviceStartsAt}. If you have auto check-in enabled, your arrival will be marked automatically.`
+          );
+        }
       }
-    }, [isOpen, churchName, serviceStartsAt]);
+    }, [isOpen, churchName, serviceStartsAt, initialDraft]);
 
     if (!isOpen) return null;
 

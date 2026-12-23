@@ -39,31 +39,52 @@ create index if not exists idx_program_outlines_org_updated
 
 alter table public.program_outlines enable row level security;
 
+revoke all on table public.program_outlines from public, anon;
+grant select, insert, update, delete on table public.program_outlines to authenticated;
+grant all on table public.program_outlines to service_role;
+
 drop policy if exists "Org members can read program outlines" on public.program_outlines;
 create policy "Org members can read program outlines"
   on public.program_outlines
   for select
   to authenticated
-  using (public.has_organization_access(organization_id, null));
+  using (
+    public.is_platform_creator()
+    or public.has_organization_access(organization_id)
+  );
 
 drop policy if exists "Org stewards can create program outlines" on public.program_outlines;
 create policy "Org stewards can create program outlines"
   on public.program_outlines
   for insert
   to authenticated
-  with check (public.has_organization_access(organization_id, array['admin', 'pastor', 'owner', 'super_admin']));
+  with check (
+    public.is_platform_creator()
+    or public.has_organization_any_role(organization_id, array['admin', 'pastor', 'owner', 'super_admin'])
+  );
 
 drop policy if exists "Org stewards can update program outlines" on public.program_outlines;
 create policy "Org stewards can update program outlines"
   on public.program_outlines
   for update
   to authenticated
-  using (public.has_organization_access(organization_id, array['admin', 'pastor', 'owner', 'super_admin']))
-  with check (public.has_organization_access(organization_id, array['admin', 'pastor', 'owner', 'super_admin']));
+  using (
+    public.is_platform_creator()
+    or public.has_organization_any_role(organization_id, array['admin', 'pastor', 'owner', 'super_admin'])
+  )
+  with check (
+    public.is_platform_creator()
+    or public.has_organization_any_role(organization_id, array['admin', 'pastor', 'owner', 'super_admin'])
+  );
 
 drop policy if exists "Org stewards can delete program outlines" on public.program_outlines;
 create policy "Org stewards can delete program outlines"
   on public.program_outlines
   for delete
   to authenticated
-  using (public.has_organization_access(organization_id, array['admin', 'pastor', 'owner', 'super_admin']));
+  using (
+    public.is_platform_creator()
+    or public.has_organization_any_role(organization_id, array['admin', 'pastor', 'owner', 'super_admin'])
+  );
+
+notify pgrst, 'reload schema';
