@@ -1470,7 +1470,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
       emailFromAddress ||
       resendOverview?.fromEmail ||
       communicationStatus?.defaultFromEmail ||
-      'onboarding@resend.dev';
+      'contact@ekklesphere.xyz';
     const effectiveFromName =
       emailSenderName || churchName || communicationStatus?.defaultFromName || 'Church Office';
     const smsFullText =

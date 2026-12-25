@@ -15,7 +15,12 @@ import {
   resolveVerifiedUserFromToken,
 } from '../../lib/auth.ts';
 import { platformStore } from './platformStore.ts';
-import { buildHtmlFromPlainText, sendResendEmail } from './communicationsService.ts';
+import {
+  buildHtmlFromPlainText,
+  normalizeArkeselPhone,
+  sendArkeselSms,
+  sendResendEmail,
+} from './communicationsService.ts';
 import type { LicenseTier } from '../types/ekklesphere.ts';
 
 export const consoleRouter = express.Router();
@@ -1205,10 +1210,49 @@ const UpdateLandingLeadSchema = z.object({
   creatorNotes: z.string().trim().max(2000).nullable().optional(),
 });
 
-const ReplyLandingLeadSchema = z.object({
-  subject: z.string().trim().min(2).max(160),
-  message: z.string().trim().min(2).max(4000),
-});
+const ReplyLandingLeadSchema = z
+  .object({
+    channel: z.enum(['email', 'sms', 'both']).default('email'),
+    subject: z.string().trim().max(160).optional(),
+    message: z.string().trim().min(2).max(4000).optional(),
+    smsMessage: z.string().trim().max(960).optional(),
+    phoneOverride: z.string().trim().max(40).optional(),
+  })
+  .superRefine((data, ctx) => {
+    const needsEmail = data.channel === 'email' || data.channel === 'both';
+    const needsSms = data.channel === 'sms' || data.channel === 'both';
+
+    if (needsEmail && (!data.subject || data.subject.trim().length < 2)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['subject'],
+        message: 'Subject is required when sending an email reply.',
+      });
+    }
+    if (needsEmail && (!data.message || data.message.trim().length < 2)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['message'],
+        message: 'Email message is required.',
+      });
+    }
+    if (needsSms) {
+      const effectiveSms = (data.smsMessage?.trim() || data.message?.trim() || '').trim();
+      if (effectiveSms.length < 2) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['smsMessage'],
+          message: 'SMS message must be at least 2 characters.',
+        });
+      } else if (effectiveSms.length > 960) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['smsMessage'],
+          message: 'SMS message must be 960 characters or fewer.',
+        });
+      }
+    }
+  });
 
 consoleRouter.get('/landing-leads', async (req: Request, res: Response) => {
   const status = typeof req.query.status === 'string' ? req.query.status : undefined;
@@ -1280,7 +1324,11 @@ consoleRouter.post('/landing-leads/:id/convert', async (req: Request, res: Respo
 consoleRouter.post('/landing-leads/:id/reply', async (req: Request, res: Response) => {
   const parsed = ReplyLandingLeadSchema.safeParse(req.body || {});
   if (!parsed.success) {
-    return res.status(400).json({ error: 'validation_error', details: parsed.error.flatten() });
+    return res.status(400).json({
+      error: 'validation_error',
+      message: parsed.error.issues[0]?.message || 'Invalid reply payload.',
+      details: parsed.error.flatten(),
+    });
   }
 
   try {
@@ -1290,19 +1338,66 @@ consoleRouter.post('/landing-leads/:id/reply', async (req: Request, res: Respons
       return res.status(404).json({ error: 'not_found', message: 'Landing lead not found.' });
     }
 
-    const emailResult = await sendResendEmail({
-      to: [lead.email],
-      subject: parsed.data.subject,
-      text: parsed.data.message,
-      html: buildHtmlFromPlainText(parsed.data.subject, parsed.data.message, 'Ekklesphere Platform'),
-      replyTo: req.user!.email,
-    });
+    const channel = parsed.data.channel;
+    const sendsEmail = channel === 'email' || channel === 'both';
+    const sendsSms = channel === 'sms' || channel === 'both';
+    const rawPhone = (parsed.data.phoneOverride || lead.phone || '').trim();
+    const normalizedPhone = sendsSms ? normalizeArkeselPhone(rawPhone) : null;
+
+    if (sendsSms && !normalizedPhone) {
+      return res.status(400).json({
+        error: 'invalid_phone',
+        message: rawPhone
+          ? 'Enter a valid recipient phone number (e.g. 0241234567 or +233241234567).'
+          : 'This lead has no phone number yet. Enter a phone number to send SMS.',
+      });
+    }
+
+    let emailResult = null;
+    if (sendsEmail) {
+      emailResult = await sendResendEmail({
+        to: [lead.email],
+        subject: parsed.data.subject!.trim(),
+        text: parsed.data.message!.trim(),
+        html: buildHtmlFromPlainText(
+          parsed.data.subject!.trim(),
+          parsed.data.message!.trim(),
+          'Ekklesphere Platform'
+        ),
+        replyTo: req.user!.email,
+      });
+    }
+
+    let smsResult = null;
+    if (sendsSms && normalizedPhone) {
+      const orgId = (req.user?.organization_id || req.user?.tenant_id || '').trim();
+      const [arkeselResolved, settingsRes] = await Promise.all([
+        platformStore.getResolvedArkeselApiKey(orgId).catch(() => ({ apiKey: '', source: 'none' as const })),
+        orgId ? platformStore.getSystemSettings(orgId).catch(() => null) : Promise.resolve(null),
+      ]);
+      const smsText = (parsed.data.smsMessage?.trim() || parsed.data.message?.trim() || '').trim();
+      smsResult = await sendArkeselSms({
+        senderId: settingsRes?.settings?.smsSenderId || undefined,
+        recipients: [normalizedPhone],
+        message: smsText,
+        apiKey: arkeselResolved.apiKey || undefined,
+      });
+    }
+
+    const noteSnippet =
+      channel === 'sms'
+        ? `Replied via SMS by ${req.user!.email}: "${(
+            parsed.data.smsMessage ||
+            parsed.data.message ||
+            ''
+          ).slice(0, 80)}"`
+        : channel === 'both'
+        ? `Replied via email & SMS by ${req.user!.email}: "${parsed.data.subject}"`
+        : `Replied by ${req.user!.email}: "${parsed.data.subject}"`;
 
     const updated = await platformStore.updateLandingLead(lead.id, {
       status: lead.status === 'converted' ? 'converted' : 'contacted',
-      creatorNotes:
-        lead.creatorNotes ||
-        `Replied by ${req.user!.email}: "${parsed.data.subject}"`,
+      creatorNotes: lead.creatorNotes || noteSnippet,
     });
 
     await platformStore.appendAuditLog({
@@ -1313,13 +1408,16 @@ consoleRouter.post('/landing-leads/:id/reply', async (req: Request, res: Respons
       targetType: 'landing_lead',
       targetId: lead.id,
       metadata: {
-        subject: parsed.data.subject,
-        emailSent: emailResult.ok,
+        channel,
+        subject: parsed.data.subject || null,
+        emailSent: Boolean(emailResult?.ok),
+        smsSent: Boolean(smsResult?.ok),
+        smsRecipientCount: smsResult?.sentCount ?? 0,
       },
       ipAddress: clientIp(req),
     });
 
-    return res.status(200).json({ lead: updated, emailResult });
+    return res.status(200).json({ lead: updated, channel, emailResult, smsResult });
   } catch (err: any) {
     return res.status(err?.status || 500).json({
       error: err?.code || 'reply_failed',

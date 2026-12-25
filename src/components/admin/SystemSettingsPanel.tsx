@@ -5579,7 +5579,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                       <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate">
                         {permissionScope === 'sending_only'
                           ? 'Least-privilege sending scope'
-                          : verifiedDomains[0] || 'onboarding@resend.dev ready'}
+                          : verifiedDomains[0] || 'contact@ekklesphere.xyz'}
                       </div>
                     </div>
 
@@ -5633,6 +5633,17 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                         </span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleChange('emailFromAddress', 'contact@ekklesphere.xyz')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-mono border transition-all cursor-pointer ${
+                            typedFromEmail === 'contact@ekklesphere.xyz'
+                              ? 'border-[#6D5CF2] bg-[#6D5CF2]/10 text-[#6D5CF2] dark:text-[#9D90FF] font-bold'
+                              : 'border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F6F7FC] dark:bg-[#14142E] text-[#5B5F7A] dark:text-[#A9ACC8] hover:border-[#6D5CF2]/50'
+                          }`}
+                        >
+                          contact@ekklesphere.xyz
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleChange('emailFromAddress', 'onboarding@resend.dev')}
@@ -5710,7 +5721,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                         type="email"
                         value={formData.emailFromAddress || ''}
                         onChange={(e) => handleChange('emailFromAddress', e.target.value)}
-                        placeholder={communicationStatus.defaultFromEmail || 'onboarding@resend.dev'}
+                        placeholder={communicationStatus.defaultFromEmail || 'contact@ekklesphere.xyz'}
                         className="w-full px-3.5 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none focus:ring-2 focus:ring-[#6D5CF2] font-mono"
                       />
                     </div>

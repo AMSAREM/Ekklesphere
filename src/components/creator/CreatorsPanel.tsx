@@ -360,8 +360,11 @@ export const CreatorsPanel: React.FC = () => {
   const [savingLeadId, setSavingLeadId] = useState<string | null>(null);
   const [convertingLeadId, setConvertingLeadId] = useState<string | null>(null);
   const [replyTargetLead, setReplyTargetLead] = useState<LandingLeadRecord | null>(null);
+  const [replyChannel, setReplyChannel] = useState<'email' | 'sms' | 'both'>('email');
   const [replySubject, setReplySubject] = useState<string>('');
   const [replyMessage, setReplyMessage] = useState<string>('');
+  const [replySmsMessage, setReplySmsMessage] = useState<string>('');
+  const [replyPhone, setReplyPhone] = useState<string>('');
   const [sendingReplyLead, setSendingReplyLead] = useState<boolean>(false);
 
   // Selected Organisation 6-Tab Workspace
@@ -1594,41 +1597,102 @@ export const CreatorsPanel: React.FC = () => {
     }
   };
 
-  const openLeadReplyModal = (lead: LandingLeadRecord) => {
+  const openLeadReplyModal = (
+    lead: LandingLeadRecord,
+    initialChannel: 'email' | 'sms' | 'both' = 'email'
+  ) => {
     setReplyTargetLead(lead);
+    setReplyChannel(initialChannel);
+    setReplyPhone(lead.phone || '');
     setReplySubject(
       `Re: ${lead.churchName ? `${lead.churchName} — ` : ''}Ekklesphere Walkthrough`
     );
     setReplyMessage(
       `Hello ${lead.fullName || 'Pastor / Ministry Team'},\n\nThank you for reaching out from the Ekklesphere platform page regarding "${lead.interest || 'Church Workspace'}".\n\nWe would love to help set up ${lead.churchName || 'your church'} on a 14-day trial or schedule a guided walkthrough.\n\nWarm regards,\nEkklesphere Platform Team`
     );
+    setReplySmsMessage(
+      `Hello ${lead.fullName || 'Team'}, thank you for contacting Ekklesphere${
+        lead.churchName ? ` for ${lead.churchName}` : ''
+      }. We'd love to schedule your guided walkthrough or set up your 14-day trial. Reply here or check your email for details.`
+    );
   };
 
   const handleSendLeadReply = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!replyTargetLead) return;
+
+    const sendsEmail = replyChannel === 'email' || replyChannel === 'both';
+    const sendsSms = replyChannel === 'sms' || replyChannel === 'both';
+    const cleanPhone = replyPhone.trim();
+
+    if (sendsSms && !cleanPhone) {
+      showToast('Enter a valid phone number to send an SMS.');
+      return;
+    }
+
     setSendingReplyLead(true);
     try {
       const headers = await getConsoleHeaders();
+      const payload: Record<string, string> = { channel: replyChannel };
+      if (sendsEmail) {
+        payload.subject = replySubject.trim();
+        payload.message = replyMessage.trim();
+      }
+      if (sendsSms) {
+        payload.smsMessage = replySmsMessage.trim();
+        payload.phoneOverride = cleanPhone;
+      }
+
       const res = await fetch(`/api/console/landing-leads/${replyTargetLead.id}/reply`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          subject: replySubject.trim(),
-          message: replyMessage.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data?.lead) {
         setLandingLeads((prev) =>
           prev.map((l) => (l.id === replyTargetLead.id ? data.lead : l))
         );
-        const sentOk = Boolean(data?.emailResult?.ok);
-        showToast(
-          sentOk
-            ? `Email sent via Resend to ${replyTargetLead.email} and marked contacted.`
-            : 'Reply logged & lead marked contacted (configure RESEND_API_KEY for live email delivery).'
-        );
+        const emailOk = Boolean(data?.emailResult?.ok);
+        const smsOk = Boolean(data?.smsResult?.ok);
+
+        if (replyChannel === 'both') {
+          if (emailOk && smsOk) {
+            showToast(
+              `Email & SMS sent to ${replyTargetLead.email} and ${cleanPhone} — marked contacted.`
+            );
+          } else {
+            const notes: string[] = [];
+            notes.push(
+              emailOk
+                ? 'Email sent'
+                : `Email logged (${data?.emailResult?.error === 'RESEND_NOT_CONFIGURED' ? 'configure RESEND_API_KEY' : data?.emailResult?.message || 'not delivered'})`
+            );
+            notes.push(
+              smsOk
+                ? 'SMS sent'
+                : `SMS logged (${data?.smsResult?.error === 'ARKESEL_NOT_CONFIGURED' ? 'configure ARKESEL_API_KEY' : data?.smsResult?.message || 'not delivered'})`
+            );
+            showToast(`${notes.join(' · ')}. Lead marked contacted.`);
+          }
+        } else if (replyChannel === 'sms') {
+          showToast(
+            smsOk
+              ? `SMS sent via Arkesel to ${cleanPhone} and marked contacted.`
+              : `SMS logged & lead marked contacted (${
+                  data?.smsResult?.error === 'ARKESEL_NOT_CONFIGURED'
+                    ? 'configure ARKESEL_API_KEY for live SMS delivery'
+                    : data?.smsResult?.message || 'delivery pending'
+                }).`
+          );
+        } else {
+          showToast(
+            emailOk
+              ? `Email sent via Resend to ${replyTargetLead.email} and marked contacted.`
+              : 'Reply logged & lead marked contacted (configure RESEND_API_KEY for live email delivery).'
+          );
+        }
+
         setReplyTargetLead(null);
         loadConsoleData(true);
       } else {
@@ -4467,11 +4531,20 @@ export const CreatorsPanel: React.FC = () => {
 
                           <button
                             type="button"
-                            onClick={() => openLeadReplyModal(lead)}
+                            onClick={() => openLeadReplyModal(lead, 'email')}
                             className="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-white/10 hover:bg-slate-200 dark:hover:bg-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                           >
-                            <Send className="w-3.5 h-3.5 text-[#6D5CF2]" />
-                            <span>Reply</span>
+                            <Mail className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                            <span>Email</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openLeadReplyModal(lead, 'sms')}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800/40 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5" />
+                            <span>SMS</span>
                           </button>
 
                           {lead.assignedOrganizationId ? (
@@ -6336,85 +6409,216 @@ export const CreatorsPanel: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: REPLY TO LANDING LEAD VIA RESEND */}
-      {replyTargetLead && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="max-w-lg w-full bg-white dark:bg-[#181838] rounded-3xl p-5 sm:p-6 shadow-2xl border border-[#D8DAE8] dark:border-[#25254A] space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Send className="w-5 h-5 text-[#6D5CF2]" />
-                <div>
-                  <h3 className="font-black text-base text-[#1D1B3A] dark:text-white">
-                    Reply to {replyTargetLead.churchName || replyTargetLead.email}
-                  </h3>
-                  <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-                    Sends directly via Resend &amp; marks lead as contacted
-                  </p>
+      {/* MODAL: REPLY TO LANDING LEAD VIA EMAIL (RESEND) &/OR SMS (ARKESEL) */}
+      {replyTargetLead && (() => {
+        const sendsEmail = replyChannel === 'email' || replyChannel === 'both';
+        const sendsSms = replyChannel === 'sms' || replyChannel === 'both';
+        const smsLen = replySmsMessage.length;
+        const smsSegments = Math.max(1, Math.ceil((smsLen || 1) / 160));
+        return (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
+            <div className="max-w-lg w-full max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#181838] rounded-3xl p-5 sm:p-6 shadow-2xl border border-[#D8DAE8] dark:border-[#25254A] space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 min-w-0">
+                  {replyChannel === 'sms' ? (
+                    <MessageSquare className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  ) : (
+                    <Send className="w-5 h-5 text-[#6D5CF2] shrink-0" />
+                  )}
+                  <div className="min-w-0">
+                    <h3 className="font-black text-base text-[#1D1B3A] dark:text-white truncate">
+                      Contact {replyTargetLead.churchName || replyTargetLead.email}
+                    </h3>
+                    <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                      {replyChannel === 'sms'
+                        ? 'Sends directly via Arkesel SMS & marks lead as contacted'
+                        : replyChannel === 'both'
+                        ? 'Sends via Resend Email & Arkesel SMS, then marks contacted'
+                        : 'Sends directly via Resend & marks lead as contacted'}
+                    </p>
+                  </div>
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setReplyTargetLead(null)}
-                className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSendLeadReply} className="space-y-3 text-xs">
-              <div>
-                <label className="font-bold block mb-1">Recipient</label>
-                <input
-                  type="text"
-                  readOnly
-                  value={replyTargetLead.email}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-mono text-[#666A86]"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold block mb-1">Subject *</label>
-                <input
-                  type="text"
-                  required
-                  value={replySubject}
-                  onChange={(e) => setReplySubject(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold"
-                />
-              </div>
-
-              <div>
-                <label className="font-bold block mb-1">Message *</label>
-                <textarea
-                  rows={6}
-                  required
-                  value={replyMessage}
-                  onChange={(e) => setReplyMessage(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 leading-relaxed"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setReplyTargetLead(null)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
+                  className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer shrink-0"
                 >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={sendingReplyLead}
-                  className="px-4 py-2 rounded-xl bg-[#6D5CF2] text-white text-xs font-black hover:bg-[#5b4be0] disabled:opacity-60 cursor-pointer flex items-center gap-1.5"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{sendingReplyLead ? 'Sending...' : 'Send Reply'}</span>
+                  <X className="w-4 h-4" />
                 </button>
               </div>
-            </form>
+
+              {/* Channel Selector */}
+              <div
+                role="tablist"
+                aria-label="Reply channel"
+                className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-white/5 border border-slate-200/70 dark:border-white/10"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={replyChannel === 'email'}
+                  onClick={() => setReplyChannel('email')}
+                  className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    replyChannel === 'email'
+                      ? 'bg-white dark:bg-[#25254A] text-[#6D5CF2] dark:text-white shadow-xs'
+                      : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                  }`}
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Email</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={replyChannel === 'sms'}
+                  onClick={() => setReplyChannel('sms')}
+                  className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    replyChannel === 'sms'
+                      ? 'bg-white dark:bg-[#25254A] text-emerald-700 dark:text-emerald-300 shadow-xs'
+                      : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>SMS</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={replyChannel === 'both'}
+                  onClick={() => setReplyChannel('both')}
+                  className={`py-2 px-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                    replyChannel === 'both'
+                      ? 'bg-[#6D5CF2] text-white shadow-xs'
+                      : 'text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white'
+                  }`}
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Email + SMS</span>
+                </button>
+              </div>
+
+              <form onSubmit={handleSendLeadReply} className="space-y-3 text-xs">
+                {sendsEmail && (
+                  <div>
+                    <label className="font-bold block mb-1">Email Recipient</label>
+                    <input
+                      type="text"
+                      readOnly
+                      value={replyTargetLead.email}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-mono text-[#666A86]"
+                    />
+                  </div>
+                )}
+
+                {sendsSms && (
+                  <div>
+                    <label className="font-bold block mb-1">
+                      Phone Number (SMS) *
+                    </label>
+                    <input
+                      type="tel"
+                      required
+                      value={replyPhone}
+                      onChange={(e) => setReplyPhone(e.target.value)}
+                      placeholder="e.g. 0241234567 or +233241234567"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-mono"
+                    />
+                    {!replyTargetLead.phone && (
+                      <p className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
+                        No phone was provided on the form — enter the lead&apos;s mobile number above.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {sendsEmail && (
+                  <>
+                    <div>
+                      <label className="font-bold block mb-1">Subject *</label>
+                      <input
+                        type="text"
+                        required
+                        value={replySubject}
+                        onChange={(e) => setReplySubject(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-semibold"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="font-bold block mb-1">Email Message *</label>
+                      <textarea
+                        rows={replyChannel === 'both' ? 4 : 6}
+                        required
+                        value={replyMessage}
+                        onChange={(e) => setReplyMessage(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 leading-relaxed"
+                      />
+                    </div>
+                  </>
+                )}
+
+                {sendsSms && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="font-bold">SMS Message *</label>
+                      <span
+                        className={`text-[10px] font-mono ${
+                          smsLen > 960 ? 'text-rose-600 font-bold' : 'text-[#666A86] dark:text-[#A9ACC8]'
+                        }`}
+                      >
+                        {smsLen}/960 chars · {smsSegments} segment{smsSegments === 1 ? '' : 's'}
+                      </span>
+                    </div>
+                    <textarea
+                      rows={replyChannel === 'both' ? 3 : 5}
+                      required
+                      maxLength={960}
+                      value={replySmsMessage}
+                      onChange={(e) => setReplySmsMessage(e.target.value)}
+                      placeholder="Write a concise SMS message..."
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 leading-relaxed"
+                    />
+                  </div>
+                )}
+
+                <div className="pt-2 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReplyTargetLead(null)}
+                    className="px-4 py-2 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={sendingReplyLead}
+                    className={`px-4 py-2 rounded-xl text-white text-xs font-black disabled:opacity-60 cursor-pointer flex items-center gap-1.5 ${
+                      replyChannel === 'sms'
+                        ? 'bg-emerald-600 hover:bg-emerald-700'
+                        : 'bg-[#6D5CF2] hover:bg-[#5b4be0]'
+                    }`}
+                  >
+                    {replyChannel === 'sms' ? (
+                      <MessageSquare className="w-3.5 h-3.5" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {sendingReplyLead
+                        ? 'Sending...'
+                        : replyChannel === 'sms'
+                        ? 'Send SMS'
+                        : replyChannel === 'both'
+                        ? 'Send Email & SMS'
+                        : 'Send Email'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

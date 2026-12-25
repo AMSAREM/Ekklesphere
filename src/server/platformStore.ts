@@ -5771,7 +5771,7 @@ class PlatformStore {
       ]);
 
     const defaultFromEmail =
-      (process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev').trim() || 'onboarding@resend.dev';
+      (process.env.RESEND_FROM_EMAIL || 'contact@ekklesphere.xyz').trim() || 'contact@ekklesphere.xyz';
     const fromEmail =
       (settingsRes?.settings?.emailFromAddress || '').trim() || defaultFromEmail;
     const fromName =

@@ -1,5 +1,5 @@
 // tests/landing-supabase-creator.test.ts
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import request from 'supertest';
@@ -218,6 +218,47 @@ describe('Landing Page <-> Supabase <-> Creator Console Bridge', () => {
       });
     expect(replyRes.status).toBe(200);
     expect(replyRes.body.lead.status).toBe('contacted');
+
+    // SMS without a phone number returns 400
+    const missingPhoneRes = await request(app)
+      .post(`/api/console/landing-leads/${leadId}/reply`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({
+        channel: 'sms',
+        smsMessage: 'Hello Elder Kojo, checking in from Ekklesphere.',
+      });
+    expect(missingPhoneRes.status).toBe(400);
+    expect(missingPhoneRes.body.error).toBe('invalid_phone');
+
+    // SMS with a valid phone override dispatches cleanly via Arkesel
+    const origArkeselKey = process.env.ARKESEL_API_KEY;
+    const origFetch = globalThis.fetch;
+    process.env.ARKESEL_API_KEY = 'ark_test_lead_sms_key';
+    globalThis.fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'success', data: [{ id: 'sms_lead_1' }] }),
+    })) as unknown as typeof fetch;
+
+    try {
+      const smsRes = await request(app)
+        .post(`/api/console/landing-leads/${leadId}/reply`)
+        .set('Authorization', `Bearer ${creatorToken}`)
+        .send({
+          channel: 'sms',
+          phoneOverride: '0241234567',
+          smsMessage: 'Hello Elder Kojo, Thursday 2pm works for your walkthrough.',
+        });
+      expect(smsRes.status).toBe(200);
+      expect(smsRes.body.channel).toBe('sms');
+      expect(smsRes.body.smsResult?.ok).toBe(true);
+      expect(smsRes.body.smsResult?.recipients).toEqual(['233241234567']);
+      expect(smsRes.body.emailResult).toBeNull();
+    } finally {
+      globalThis.fetch = origFetch;
+      if (origArkeselKey === undefined) delete process.env.ARKESEL_API_KEY;
+      else process.env.ARKESEL_API_KEY = origArkeselKey;
+    }
 
     const convertRes = await request(app)
       .post(`/api/console/landing-leads/${leadId}/convert`)

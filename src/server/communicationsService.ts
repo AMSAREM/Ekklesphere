@@ -118,7 +118,7 @@ export function getCommunicationGatewayStatus(): CommunicationGatewayStatus {
     .toUpperCase()
     .slice(0, 11);
   const defaultFromEmail =
-    (process.env.RESEND_FROM_EMAIL || 'onboarding@resend.dev').trim() || 'onboarding@resend.dev';
+    (process.env.RESEND_FROM_EMAIL || 'contact@ekklesphere.xyz').trim() || 'contact@ekklesphere.xyz';
   const defaultFromName =
     (process.env.RESEND_FROM_NAME || 'Ekklesphere Church').trim() || 'Ekklesphere Church';
 
@@ -556,7 +556,7 @@ export async function sendResendEmail(params: {
   const status = getCommunicationGatewayStatus();
   const apiKey = (params.apiKey ?? process.env.RESEND_API_KEY ?? '').trim();
   const cleanFromEmail = sanitizeEmailHeaderText(
-    params.fromEmail || status.defaultFromEmail || 'onboarding@resend.dev',
+    params.fromEmail || status.defaultFromEmail || 'contact@ekklesphere.xyz',
     160
   ).toLowerCase();
   const cleanFromName = sanitizeEmailDisplayName(
@@ -575,7 +575,7 @@ export async function sendResendEmail(params: {
       sentCount: 0,
       failedCount: 0,
       emailIds: [],
-      message: 'Valid From email address is required (e.g. onboarding@resend.dev or noreply@yourchurch.org).',
+      message: 'Valid From email address is required (e.g. contact@ekklesphere.xyz or noreply@yourchurch.org).',
       error: 'INVALID_FROM_EMAIL',
     };
   }
@@ -978,7 +978,7 @@ export async function fetchResendRecentEmails(params: {
       return {
         id: `resend-api-${String(item?.id || idx)}`,
         source: 'resend_api',
-        from: String(item?.from || 'onboarding@resend.dev'),
+        from: String(item?.from || 'contact@ekklesphere.xyz'),
         recipientLabel,
         recipientCount: Math.max(1, toList.length || 1),
         subject: String(item?.subject || 'Resend Email'),

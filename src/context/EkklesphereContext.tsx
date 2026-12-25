@@ -2546,7 +2546,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     paystackSecretMasked: null,
     paystackMode: 'unconfigured',
     defaultSmsSenderId: 'EKKLESPHERE',
-    defaultFromEmail: 'onboarding@resend.dev',
+    defaultFromEmail: 'contact@ekklesphere.xyz',
     defaultFromName: 'Ekklesphere Church',
   });
   const [arkeselOverview, setArkeselOverview] = useState<ArkeselOverviewSummary | null>(null);
@@ -5179,7 +5179,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
           paystackSecretMasked: data.paystackSecretMasked ?? null,
           paystackMode: data.paystackMode || 'unconfigured',
           defaultSmsSenderId: String(data.defaultSmsSenderId || 'EKKLESPHERE'),
-          defaultFromEmail: String(data.defaultFromEmail || 'onboarding@resend.dev'),
+          defaultFromEmail: String(data.defaultFromEmail || 'contact@ekklesphere.xyz'),
           defaultFromName: String(data.defaultFromName || 'Ekklesphere Church'),
         });
       }
