@@ -48,6 +48,8 @@ import { LiveAttendanceInsights } from './LiveAttendanceInsights';
 import { WeeklyAttendanceTrendChart } from './WeeklyAttendanceTrendChart';
 import { VisitorTrendsAnalysis } from './VisitorTrendsAnalysis';
 import { MemberAttendanceFrequencyChart } from './MemberAttendanceFrequencyChart';
+import { RecentlyAddedPanel } from './RecentlyAddedPanel';
+import { formatAdditionActionLabel } from '../../utils/recentlyAdded';
 import { DashboardDeepAnalytics, AnalyticsLens } from './DashboardDeepAnalytics';
 import type { DirectoryStatusFilter } from '../../shared/memberStatus';
 import { ServiceHistoryPanel } from './ServiceHistoryPanel';
@@ -286,7 +288,10 @@ export const AdminDashboard: React.FC = () => {
     setActiveServiceId,
     activeServiceId,
     currentUser,
+    updateMember,
     deleteMember,
+    refreshMembers,
+    refreshAuditLogs,
     validateMemberImportRemote,
     batchImportMembers,
     attendanceRecords,
@@ -685,6 +690,30 @@ export const AdminDashboard: React.FC = () => {
         : 'Add members first to begin recording live check-ins.'
     );
   }, [hasScheduledService, checkInEligibility.message, setIsAddServiceOpen, openFilteredDirectory, showToast, members.length]);
+
+  const handlePromoteVisitorToMember = useCallback(
+    async (person: Person) => {
+      try {
+        await updateMember(person.id, {
+          status: 'member',
+          dateOfMembership: person.dateOfMembership || getLocalIsoDate(),
+        });
+        showToast(`${person.firstName} ${person.lastName} converted to church member.`);
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : 'Unable to convert visitor to member right now.'
+        );
+      }
+    },
+    [updateMember, showToast]
+  );
+
+  const handleRefreshAdditionUpdates = useCallback(async () => {
+    await Promise.all([
+      refreshMembers().catch(() => {}),
+      refreshAuditLogs().catch(() => {}),
+    ]);
+  }, [refreshMembers, refreshAuditLogs]);
 
   const handleSelectServiceFromChild = useCallback(
     (svcId: string) => {
@@ -1738,6 +1767,30 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
 
+            {/* 3B. NEW MEMBER & VISITOR ADDITION UPDATES PANEL */}
+            <RecentlyAddedPanel
+              members={members}
+              auditLogs={auditLogs}
+              organizationKey={
+                currentUser?.organization_id ||
+                systemSettings.churchName ||
+                'default'
+              }
+              onRefreshUpdates={handleRefreshAdditionUpdates}
+              onNotify={showToast}
+              onEditMember={(member) => {
+                setEditingMember(member);
+                setIsAddMemberOpen(true);
+              }}
+              onOpenDirectory={openFilteredDirectory}
+              onPromoteVisitor={handlePromoteVisitorToMember}
+              onAddMember={() => {
+                setEditingMember(null);
+                setIsAddMemberOpen(true);
+              }}
+              onLogVisitor={() => setIsVisitationCaptureOpen(true)}
+            />
+
             {/* 4. COMPACT UPLOADED PORTRAITS STRIP */}
             <CongregationPortraitsStrip
               uploadedPhotoMembers={uploadedPhotoMembers}
@@ -2219,7 +2272,7 @@ export const AdminDashboard: React.FC = () => {
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
-                                {log.action}
+                                {formatAdditionActionLabel(log.action)}
                               </span>
                               <span className="text-[10px] font-mono text-[#666A86] dark:text-[#A9ACC8] tabular-nums shrink-0">
                                 {log.timestamp}

@@ -377,6 +377,7 @@ const CREATOR_TAB_SEO_MAP: Record<string, string> = {
   audit_log: 'Platform Audit Log',
   landing_leads: 'Demo & Sales Leads',
   landing_cms: 'Landing Page CMS',
+  gateways: 'Platform SMS & Email Gateways',
   profile: 'Creator Profile & Security',
 };
 

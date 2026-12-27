@@ -80,6 +80,7 @@ import {
   interpolateBroadcastTemplate,
 } from './src/shared/messageTemplates.ts';
 import { parseMemberStatusInput } from './src/shared/memberStatus.ts';
+import { canCollectVisitorDataPortfolio } from './src/constants/portfolios.ts';
 
 // Fail closed at startup in production if JWT_SECRET, SUPABASE_URL, or SUPABASE_SERVICE_ROLE_KEY are missing.
 assertProductionAuthConfig();
@@ -4942,6 +4943,34 @@ app.post(
 
     try {
       const created = await platformStore.createMember(req.organizationId!, body);
+      const isVisitor = String(created?.status || '').toLowerCase() === 'visitor';
+      const fullName = `${created?.firstName || firstName} ${created?.lastName || lastName}`.trim();
+      await platformStore
+        .appendAuditLog({
+          organizationId: req.organizationId!,
+          actorId: req.user?.id || null,
+          actorEmail: req.user?.email || 'admin@ekklesphere.church',
+          actorRole: req.user?.role || 'admin',
+          action: isVisitor ? 'visitor.added' : 'member.added',
+          targetType: 'Person',
+          targetId: created?.id ? String(created.id) : null,
+          reason: isVisitor
+            ? `New visitor added: ${fullName}`
+            : `New member added: ${fullName}`,
+          metadata: {
+            fullName,
+            actorName: req.user?.name || req.user?.email || 'Administrator',
+            status: created?.status || (isVisitor ? 'visitor' : 'member'),
+            groupName: created?.groupName || '',
+            department: created?.department || '',
+            phone: created?.phoneE164 || created?.phoneNumber || '',
+            visitChannel: created?.visitChannel || (isVisitor ? 'admin' : ''),
+            invitedBy: created?.invitedBy || '',
+            howHeard: created?.howHeard || '',
+          },
+          ipAddress: getClientIpKey(req),
+        })
+        .catch(() => {});
       return res.status(201).json(created);
     } catch (err: any) {
       if (err?.code === 'SEAT_LIMIT_REACHED') {
@@ -4955,6 +4984,227 @@ app.post(
       return res.status(err?.status || 500).json({
         error: err?.code || 'member_create_failed',
         message: err?.message || 'Could not register member.',
+      });
+    }
+  }
+);
+
+const publicConnectCardLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => getClientIpKey(req),
+});
+
+app.get('/api/public/connect-card', async (req: Request, res: Response) => {
+  try {
+    const church = typeof req.query.church === 'string' ? req.query.church.trim() : undefined;
+    const config = await platformStore.getPublicVisitorConnectConfig(church);
+    if (!config) {
+      return res.status(404).json({
+        error: 'church_not_found',
+        message: 'Unable to locate an active church connect card.',
+      });
+    }
+    return res.status(200).json(config);
+  } catch (err: any) {
+    return res.status(err?.status || 500).json({
+      error: err?.code || 'connect_card_failed',
+      message: err?.message || 'Could not load Visitor Connect Card.',
+    });
+  }
+});
+
+app.post(
+  '/api/public/connect-card',
+  publicConnectCardLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      const body = req.body || {};
+      const church = typeof body.church === 'string' ? body.church.trim() : undefined;
+      const config = await platformStore.getPublicVisitorConnectConfig(church);
+      if (!config) {
+        return res.status(404).json({
+          error: 'church_not_found',
+          message: 'Unable to locate this church.',
+        });
+      }
+      const fullName = String(body.fullName || '').trim();
+      const firstName = String(body.firstName || '').trim();
+      const lastName = String(body.lastName || '').trim();
+      if (!fullName && !firstName) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message: 'Visitor name is required.',
+        });
+      }
+      const result = await platformStore.registerVisitorWithFollowup(
+        config.organizationId,
+        {
+          fullName: fullName || undefined,
+          firstName: firstName || undefined,
+          lastName: lastName || undefined,
+          phone: typeof body.phone === 'string' ? body.phone.trim() : undefined,
+          email: typeof body.email === 'string' ? body.email.trim() : undefined,
+          gender: typeof body.gender === 'string' ? body.gender.trim() : undefined,
+          howHeard: typeof body.howHeard === 'string' ? body.howHeard.trim() : undefined,
+          invitedBy: typeof body.invitedBy === 'string' ? body.invitedBy.trim() : undefined,
+          preferredGroupName:
+            typeof body.preferredGroupName === 'string' ? body.preferredGroupName.trim() : undefined,
+          placeOfResidence:
+            typeof body.placeOfResidence === 'string' ? body.placeOfResidence.trim() : undefined,
+          specificLocation:
+            typeof body.specificLocation === 'string' ? body.specificLocation.trim() : undefined,
+          residentialDigitalAddress:
+            typeof body.residentialDigitalAddress === 'string'
+              ? body.residentialDigitalAddress.trim()
+              : undefined,
+          prayerRequest:
+            typeof body.prayerRequest === 'string' ? body.prayerRequest.trim() : undefined,
+          visitNotes: typeof body.visitNotes === 'string' ? body.visitNotes.trim() : undefined,
+          preferredVisitTime:
+            typeof body.preferredVisitTime === 'string' ? body.preferredVisitTime.trim() : undefined,
+          visitChannel: 'qr_connect_card',
+          collectedBy: 'Visitor Connect Card (QR)',
+          checkInNow: body.checkInNow !== false,
+        },
+        { name: 'Visitor Connect Card (QR)', role: 'public_visitor' }
+      );
+      const visitorName =
+        `${result.visitor?.firstName || firstName} ${result.visitor?.lastName || lastName}`.trim() ||
+        fullName;
+      await platformStore
+        .appendAuditLog({
+          organizationId: config.organizationId,
+          actorId: null,
+          actorEmail: 'qr-connect@ekklesphere.church',
+          actorRole: 'public_visitor',
+          action: 'visitor.added',
+          targetType: 'Person',
+          targetId: result.visitor?.id ? String(result.visitor.id) : null,
+          reason: `New visitor added via QR Connect Card: ${visitorName}`,
+          metadata: {
+            fullName: visitorName,
+            actorName: 'QR Connect Card',
+            status: 'visitor',
+            groupName: result.visitor?.groupName || 'First-time Visitor',
+            phone: result.visitor?.phoneE164 || '',
+            visitChannel: 'qr_connect_card',
+            invitedBy: result.visitor?.invitedBy || '',
+            howHeard: result.visitor?.howHeard || '',
+            checkedIn: result.checkedIn,
+          },
+          ipAddress: getClientIpKey(req),
+        })
+        .catch(() => {});
+
+      return res.status(201).json({
+        success: true,
+        churchName: config.churchName,
+        ...result,
+      });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'connect_card_submit_failed',
+        message: err?.message || 'Could not submit visitor connect card.',
+      });
+    }
+  }
+);
+
+app.post(
+  '/api/visitors/capture',
+  requireAuthRole(
+    'admin',
+    'pastor',
+    'usher',
+    'group_leader',
+    'member',
+    'super_admin',
+    'creator'
+  ),
+  requireActiveLicense,
+  async (req: Request, res: Response) => {
+    const role = String(req.user?.role || '').toLowerCase();
+    const isMemberOnly = role === 'member';
+    if (isMemberOnly && !canCollectVisitorDataPortfolio(req.user?.designation)) {
+      return res.status(403).json({
+        error: 'forbidden',
+        message: 'Only staff, group leaders, or visitation team members can capture visitors.',
+      });
+    }
+
+    const body = req.body || {};
+    const fullName = String(body.fullName || '').trim();
+    const firstName = String(body.firstName || '').trim();
+    const lastName = String(body.lastName || '').trim();
+    if (!fullName && !firstName) {
+      return res.status(400).json({
+        error: 'validation_error',
+        message: 'Visitor name is required.',
+      });
+    }
+
+    try {
+      const actorName = req.user?.name || req.user?.email || 'Visitation Team';
+      const result = await platformStore.registerVisitorWithFollowup(
+        req.organizationId!,
+        {
+          ...body,
+          collectedBy:
+            typeof body.collectedBy === 'string' && body.collectedBy.trim()
+              ? body.collectedBy.trim()
+              : actorName,
+          visitChannel:
+            typeof body.visitChannel === 'string' && body.visitChannel.trim()
+              ? body.visitChannel.trim()
+              : role === 'usher'
+              ? 'usher_desk'
+              : role === 'group_leader'
+              ? 'group_leader'
+              : isMemberOnly
+              ? 'visitation_team'
+              : 'admin',
+        },
+        { name: actorName, role }
+      );
+      const visitorName =
+        `${result.visitor?.firstName || firstName} ${result.visitor?.lastName || lastName}`.trim() ||
+        fullName;
+      await platformStore
+        .appendAuditLog({
+          organizationId: req.organizationId!,
+          actorId: req.user?.id || null,
+          actorEmail: req.user?.email || 'visitation@ekklesphere.church',
+          actorRole: role || 'staff',
+          action: 'visitor.added',
+          targetType: 'Person',
+          targetId: result.visitor?.id ? String(result.visitor.id) : null,
+          reason: `New visitor added: ${visitorName}`,
+          metadata: {
+            fullName: visitorName,
+            actorName,
+            status: 'visitor',
+            groupName: result.visitor?.groupName || 'First-time Visitor',
+            phone: result.visitor?.phoneE164 || '',
+            visitChannel: result.visitor?.visitChannel || '',
+            invitedBy: result.visitor?.invitedBy || '',
+            howHeard: result.visitor?.howHeard || '',
+            checkedIn: result.checkedIn,
+          },
+          ipAddress: getClientIpKey(req),
+        })
+        .catch(() => {});
+
+      return res.status(201).json({
+        success: true,
+        ...result,
+      });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || 'visitor_capture_failed',
+        message: err?.message || 'Could not capture visitor.',
       });
     }
   }
@@ -5088,6 +5338,29 @@ app.post(
         duplicateMode,
         dryRun,
       });
+      if (!dryRun && (result.importedCount > 0 || result.updatedCount > 0)) {
+        await platformStore
+          .appendAuditLog({
+            organizationId: req.organizationId!,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || 'admin@ekklesphere.church',
+            actorRole: req.user?.role || 'admin',
+            action: 'members.imported',
+            targetType: 'Person',
+            targetId: req.organizationId!,
+            reason: `Imported ${result.importedCount} new member(s)${
+              result.updatedCount ? `, updated ${result.updatedCount}` : ''
+            }`,
+            metadata: {
+              actorName: req.user?.name || req.user?.email || 'Administrator',
+              imported: result.importedCount,
+              updated: result.updatedCount,
+              skipped: result.skippedCount,
+            },
+            ipAddress: getClientIpKey(req),
+          })
+          .catch(() => {});
+      }
       return res.status(200).json({
         success: true,
         duplicateMode,

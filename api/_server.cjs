@@ -1990,6 +1990,14 @@ function isPastoralOfficerOrLeader(person) {
     role
   );
 }
+function canCollectVisitorDataPortfolio(portfolio) {
+  const clean = normalizePortfolioLabel(portfolio).toLowerCase();
+  if (!clean) return false;
+  if (PASTORAL_ELIGIBLE_SET.has(clean)) return true;
+  return /\b(visitation|evangelism|outreach|welcome|hospitality|greeter|usher|steward|deaconess|deacon|elder|pastor|bishop|reverend|leader|head|coordinator|overseer)\b/i.test(
+    clean
+  );
+}
 function isSeniorPastoralPortfolio(portfolio) {
   const clean = normalizePortfolioLabel(portfolio).toLowerCase();
   if (!clean) return false;
@@ -3456,6 +3464,7 @@ var PlatformStore = class {
     this.tempPasswordByCredId = /* @__PURE__ */ new Map();
     this.gatewaySecretsByOrg = /* @__PURE__ */ new Map();
     this.arkeselPurchasesByOrg = /* @__PURE__ */ new Map();
+    this.platformGatewaySecrets = {};
     this.createOrganization = this.createOrganisation.bind(this);
     this.getOrganizationById = this.getOrganisationById.bind(this);
     this.listOrganizations = this.listOrganisations.bind(this);
@@ -6947,6 +6956,189 @@ var PlatformStore = class {
       ipAddress: actor?.ipAddress || null
     });
     return this.getTenantGatewayConfigSummary(orgId);
+  }
+  async readPlatformGatewaySecretsRow() {
+    const sb = this.activeSupabase;
+    if (sb) {
+      const { data, error } = await sb.from("platform_gateway_secrets").select("*").eq("id", "default").maybeSingle();
+      if (error) {
+        const msg = String(error.message || "");
+        if (/does not exist|schema cache|42P01|PGRST205/i.test(msg)) {
+          return this.platformGatewaySecrets;
+        }
+        throw new Error(`Failed to read platform gateway secrets: ${error.message}`);
+      }
+      if (data) {
+        return {
+          arkeselApiKeyEnc: data.arkesel_api_key_enc || null,
+          arkeselApiKeyMasked: data.arkesel_api_key_masked || null,
+          arkeselSenderId: data.arkesel_sender_id || null,
+          resendApiKeyEnc: data.resend_api_key_enc || null,
+          resendApiKeyMasked: data.resend_api_key_masked || null,
+          resendFromEmail: data.resend_from_email || null,
+          resendFromName: data.resend_from_name || null,
+          updatedBy: data.updated_by || null,
+          updatedAt: data.updated_at ? String(data.updated_at) : null
+        };
+      }
+      return this.platformGatewaySecrets;
+    }
+    return this.platformGatewaySecrets;
+  }
+  async getPlatformGatewaySummary() {
+    this.assertDatabaseAvailable();
+    const row = await this.readPlatformGatewaySecretsRow();
+    const savedArkesel = unsealTenantSecret(row.arkeselApiKeyEnc);
+    const envArkesel = (process.env.ARKESEL_API_KEY || "").trim();
+    const arkeselSource = savedArkesel ? "platform_saved" : envArkesel ? "platform_env" : "none";
+    const savedResend = unsealTenantSecret(row.resendApiKeyEnc);
+    const envResend = (process.env.RESEND_API_KEY || "").trim();
+    const resendSource = savedResend ? "platform_saved" : envResend ? "platform_env" : "none";
+    const defaultSender = (row.arkeselSenderId || process.env.ARKESEL_SENDER_ID || "EKKLESPHERE").replace(/[^A-Za-z0-9 ]/g, "").toUpperCase().slice(0, 11) || "EKKLESPHERE";
+    const defaultFromEmail = (row.resendFromEmail || process.env.RESEND_FROM_EMAIL || "contact@ekklesphere.xyz").trim() || "contact@ekklesphere.xyz";
+    const defaultFromName = (row.resendFromName || process.env.RESEND_FROM_NAME || "Ekklesphere Platform").trim() || "Ekklesphere Platform";
+    return {
+      arkeselConfigured: arkeselSource !== "none",
+      arkeselSource,
+      arkeselKeyMasked: savedArkesel ? row.arkeselApiKeyMasked || maskSecretTail(savedArkesel) : envArkesel ? maskSecretTail(envArkesel) : null,
+      arkeselSenderId: defaultSender,
+      resendConfigured: resendSource !== "none",
+      resendSource,
+      resendKeyMasked: savedResend ? row.resendApiKeyMasked || maskSecretTail(savedResend) : envResend ? maskSecretTail(envResend) : null,
+      resendFromEmail: defaultFromEmail,
+      resendFromName: defaultFromName,
+      updatedBy: row.updatedBy || null,
+      updatedAt: row.updatedAt || null
+    };
+  }
+  async getResolvedPlatformArkeselConfig(fallbackOrgId) {
+    this.assertDatabaseAvailable();
+    const row = await this.readPlatformGatewaySecretsRow();
+    const senderId = (row.arkeselSenderId || process.env.ARKESEL_SENDER_ID || "EKKLESPHERE").replace(/[^A-Za-z0-9 ]/g, "").toUpperCase().slice(0, 11) || "EKKLESPHERE";
+    const savedKey = unsealTenantSecret(row.arkeselApiKeyEnc);
+    if (savedKey) {
+      return { apiKey: savedKey, senderId, source: "platform_saved" };
+    }
+    const cleanOrgId = String(fallbackOrgId || "").trim().toLowerCase();
+    if (cleanOrgId) {
+      const orgRow = await this.readEncryptedGatewayRow(cleanOrgId).catch(() => null);
+      const orgKey = unsealTenantSecret(orgRow?.arkeselApiKeyEnc);
+      if (orgKey) {
+        return { apiKey: orgKey, senderId, source: "tenant" };
+      }
+    }
+    const envKey = (process.env.ARKESEL_API_KEY || "").trim();
+    if (envKey) {
+      return { apiKey: envKey, senderId, source: "platform_env" };
+    }
+    return { apiKey: "", senderId, source: "none" };
+  }
+  async getResolvedPlatformResendConfig() {
+    this.assertDatabaseAvailable();
+    const row = await this.readPlatformGatewaySecretsRow();
+    const fromEmail = (row.resendFromEmail || process.env.RESEND_FROM_EMAIL || "contact@ekklesphere.xyz").trim() || "contact@ekklesphere.xyz";
+    const fromName = (row.resendFromName || process.env.RESEND_FROM_NAME || "Ekklesphere Platform").trim() || "Ekklesphere Platform";
+    const savedKey = unsealTenantSecret(row.resendApiKeyEnc);
+    if (savedKey) {
+      return { apiKey: savedKey, fromEmail, fromName, source: "platform_saved" };
+    }
+    const envKey = (process.env.RESEND_API_KEY || "").trim();
+    if (envKey) {
+      return { apiKey: envKey, fromEmail, fromName, source: "platform_env" };
+    }
+    return { apiKey: "", fromEmail, fromName, source: "none" };
+  }
+  async savePlatformGatewayConfig(patch, actor) {
+    this.assertDatabaseAvailable();
+    const existing = await this.readPlatformGatewaySecretsRow();
+    const nowIso = (/* @__PURE__ */ new Date()).toISOString();
+    let nextArkeselEnc = existing.arkeselApiKeyEnc || null;
+    let nextArkeselMasked = existing.arkeselApiKeyMasked || null;
+    if (patch.clearArkeselApiKey) {
+      nextArkeselEnc = null;
+      nextArkeselMasked = null;
+    } else if (typeof patch.arkeselApiKey === "string" && patch.arkeselApiKey.trim()) {
+      const clean = patch.arkeselApiKey.trim();
+      nextArkeselEnc = sealTenantSecret(clean);
+      nextArkeselMasked = maskSecretTail(clean);
+    }
+    const nextSenderId = patch.arkeselSenderId !== void 0 ? patch.arkeselSenderId.replace(/[^A-Za-z0-9 ]/g, "").toUpperCase().slice(0, 11) || null : existing.arkeselSenderId || null;
+    let nextResendEnc = existing.resendApiKeyEnc || null;
+    let nextResendMasked = existing.resendApiKeyMasked || null;
+    if (patch.clearResendApiKey) {
+      nextResendEnc = null;
+      nextResendMasked = null;
+    } else if (typeof patch.resendApiKey === "string" && patch.resendApiKey.trim()) {
+      const clean = patch.resendApiKey.trim();
+      nextResendEnc = sealTenantSecret(clean);
+      nextResendMasked = maskSecretTail(clean);
+    }
+    const nextFromEmail = patch.resendFromEmail !== void 0 ? patch.resendFromEmail.trim().toLowerCase() || null : existing.resendFromEmail || null;
+    const nextFromName = patch.resendFromName !== void 0 ? patch.resendFromName.trim() || null : existing.resendFromName || null;
+    const updatedBy = actor?.email || "Creator";
+    const nextRow = {
+      arkeselApiKeyEnc: nextArkeselEnc,
+      arkeselApiKeyMasked: nextArkeselMasked,
+      arkeselSenderId: nextSenderId,
+      resendApiKeyEnc: nextResendEnc,
+      resendApiKeyMasked: nextResendMasked,
+      resendFromEmail: nextFromEmail,
+      resendFromName: nextFromName,
+      updatedBy,
+      updatedAt: nowIso
+    };
+    const sb = this.activeSupabase;
+    let migrationPending = false;
+    if (sb) {
+      const { error } = await sb.from("platform_gateway_secrets").upsert(
+        {
+          id: "default",
+          arkesel_api_key_enc: nextArkeselEnc,
+          arkesel_api_key_masked: nextArkeselMasked,
+          arkesel_sender_id: nextSenderId,
+          resend_api_key_enc: nextResendEnc,
+          resend_api_key_masked: nextResendMasked,
+          resend_from_email: nextFromEmail,
+          resend_from_name: nextFromName,
+          updated_by: updatedBy,
+          updated_at: nowIso
+        },
+        { onConflict: "id" }
+      );
+      if (error) {
+        const msg = String(error.message || "");
+        if (/does not exist|schema cache|42P01|PGRST205/i.test(msg)) {
+          this.platformGatewaySecrets = nextRow;
+          migrationPending = true;
+        } else {
+          throw new Error(`Failed to persist platform gateway config in Supabase: ${error.message}`);
+        }
+      } else {
+        this.platformGatewaySecrets = nextRow;
+      }
+    } else {
+      this.platformGatewaySecrets = nextRow;
+    }
+    await this.appendAuditLog({
+      actorId: actor?.id || null,
+      actorEmail: actor?.email || "creator@ekklesphere.church",
+      actorRole: actor?.role || "creator",
+      action: "platform_gateways.updated",
+      targetType: "platform_gateway_secrets",
+      targetId: "default",
+      metadata: {
+        arkeselUpdated: Boolean(patch.arkeselApiKey || patch.clearArkeselApiKey),
+        arkeselCleared: Boolean(patch.clearArkeselApiKey),
+        senderIdUpdated: patch.arkeselSenderId !== void 0,
+        resendUpdated: Boolean(patch.resendApiKey || patch.clearResendApiKey),
+        resendCleared: Boolean(patch.clearResendApiKey),
+        fromEmailUpdated: patch.resendFromEmail !== void 0,
+        migrationPending
+      },
+      ipAddress: actor?.ipAddress || null
+    });
+    const summary = await this.getPlatformGatewaySummary();
+    return { ...summary, migrationPending };
   }
   normalizeArkeselPurchasesList(raw, fallbackOrgId) {
     if (!Array.isArray(raw)) return [];
@@ -16528,6 +16720,7 @@ consoleRouter.post("/landing-leads/:id/reply", async (req, res) => {
     }
     let emailResult = null;
     if (sendsEmail) {
+      const resendCfg = await platformStore.getResolvedPlatformResendConfig();
       emailResult = await sendResendEmail({
         to: [lead.email],
         subject: parsed.data.subject.trim(),
@@ -16535,24 +16728,24 @@ consoleRouter.post("/landing-leads/:id/reply", async (req, res) => {
         html: buildHtmlFromPlainText(
           parsed.data.subject.trim(),
           parsed.data.message.trim(),
-          "Ekklesphere Platform"
+          resendCfg.fromName || "Ekklesphere Platform"
         ),
+        fromEmail: resendCfg.fromEmail,
+        fromName: resendCfg.fromName,
+        apiKey: resendCfg.apiKey || void 0,
         replyTo: req.user.email
       });
     }
     let smsResult = null;
     if (sendsSms && normalizedPhone) {
       const orgId = (req.user?.organization_id || req.user?.tenant_id || "").trim();
-      const [arkeselResolved, settingsRes] = await Promise.all([
-        platformStore.getResolvedArkeselApiKey(orgId).catch(() => ({ apiKey: "", source: "none" })),
-        orgId ? platformStore.getSystemSettings(orgId).catch(() => null) : Promise.resolve(null)
-      ]);
+      const arkeselCfg = await platformStore.getResolvedPlatformArkeselConfig(orgId);
       const smsText = (parsed.data.smsMessage?.trim() || parsed.data.message?.trim() || "").trim();
       smsResult = await sendArkeselSms({
-        senderId: settingsRes?.settings?.smsSenderId || void 0,
+        senderId: arkeselCfg.senderId,
         recipients: [normalizedPhone],
         message: smsText,
-        apiKey: arkeselResolved.apiKey || void 0
+        apiKey: arkeselCfg.apiKey || void 0
       });
     }
     const noteSnippet = channel === "sms" ? `Replied via SMS by ${req.user.email}: "${(parsed.data.smsMessage || parsed.data.message || "").slice(0, 80)}"` : channel === "both" ? `Replied via email & SMS by ${req.user.email}: "${parsed.data.subject}"` : `Replied by ${req.user.email}: "${parsed.data.subject}"`;
@@ -16581,6 +16774,243 @@ consoleRouter.post("/landing-leads/:id/reply", async (req, res) => {
     return res.status(err?.status || 500).json({
       error: err?.code || "reply_failed",
       message: err?.message || "Failed to reply to landing lead."
+    });
+  }
+});
+var PlatformGatewayConfigSchema = import_zod.z.object({
+  arkeselApiKey: import_zod.z.string().trim().max(300).refine((val) => !val || val.length >= 6, "Arkesel API key must be at least 6 characters.").optional(),
+  clearArkeselApiKey: import_zod.z.boolean().optional(),
+  arkeselSenderId: import_zod.z.string().trim().max(11).optional(),
+  resendApiKey: import_zod.z.string().trim().max(300).refine(
+    (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val),
+    "Resend API Key must start with re_ followed by your key characters."
+  ).optional(),
+  clearResendApiKey: import_zod.z.boolean().optional(),
+  resendFromEmail: import_zod.z.string().trim().max(160).refine(
+    (val) => !val || /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(val),
+    "Enter a valid sender email address (e.g. contact@ekklesphere.xyz)."
+  ).optional(),
+  resendFromName: import_zod.z.string().trim().max(120).optional()
+});
+var PlatformTestSmsSchema = import_zod.z.object({
+  phone: import_zod.z.string().trim().min(7).max(32),
+  senderId: import_zod.z.string().trim().max(11).optional(),
+  message: import_zod.z.string().trim().min(2).max(480).optional()
+});
+var PlatformTestEmailSchema = import_zod.z.object({
+  email: import_zod.z.string().trim().email().max(160),
+  subject: import_zod.z.string().trim().min(2).max(160).optional(),
+  message: import_zod.z.string().trim().min(2).max(2e3).optional()
+});
+consoleRouter.get("/communications/gateways", async (_req, res) => {
+  try {
+    const gateways = await platformStore.getPlatformGatewaySummary();
+    return res.status(200).json({ success: true, gateways });
+  } catch (err) {
+    return res.status(500).json({
+      error: "platform_gateways_load_failed",
+      message: err?.message || "Unable to load platform SMS & email gateway configuration."
+    });
+  }
+});
+consoleRouter.put("/communications/gateways", async (req, res) => {
+  const parsed = PlatformGatewayConfigSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "validation_error",
+      message: parsed.error.issues[0]?.message || "Invalid gateway configuration.",
+      details: parsed.error.flatten()
+    });
+  }
+  try {
+    const gateways = await platformStore.savePlatformGatewayConfig(parsed.data, {
+      id: req.user.id,
+      email: req.user.email,
+      role: req.user.role,
+      ipAddress: clientIp(req)
+    });
+    return res.status(200).json({ success: true, gateways });
+  } catch (err) {
+    return res.status(500).json({
+      error: "platform_gateways_save_failed",
+      message: err?.message || "Failed to save platform gateway configuration."
+    });
+  }
+});
+consoleRouter.post("/communications/gateways/test-arkesel", async (req, res) => {
+  try {
+    const orgId = (req.user?.organization_id || req.user?.tenant_id || "").trim();
+    const resolved = await platformStore.getResolvedPlatformArkeselConfig(orgId);
+    if (!resolved.apiKey) {
+      return res.status(400).json({
+        success: false,
+        configured: false,
+        source: "none",
+        error: "ARKESEL_NOT_CONFIGURED",
+        message: "No Arkesel API key is saved yet. Enter and save your key first."
+      });
+    }
+    const result = await fetchArkeselBalanceDetails({ apiKey: resolved.apiKey });
+    await platformStore.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: result.ok ? "platform_gateways.arkesel_verified" : "platform_gateways.arkesel_failed",
+      targetType: "platform_gateway_secrets",
+      targetId: "default",
+      metadata: {
+        source: resolved.source,
+        ok: result.ok,
+        smsCredits: result.smsCredits
+      },
+      ipAddress: clientIp(req)
+    });
+    return res.status(result.ok ? 200 : 502).json({
+      success: result.ok,
+      configured: true,
+      source: resolved.source,
+      smsCredits: result.smsCredits,
+      mainBalance: result.mainBalance,
+      currency: result.currency,
+      message: result.ok ? `Arkesel SMS API verified${result.smsCredits !== null ? ` (${result.smsCredits.toLocaleString()} SMS credits available)` : ""}.` : result.error || "Arkesel rejected the API key."
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      error: "arkesel_test_failed",
+      message: err?.message || "Unable to verify Arkesel SMS API."
+    });
+  }
+});
+consoleRouter.post("/communications/gateways/test-sms", async (req, res) => {
+  const parsed = PlatformTestSmsSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "validation_error",
+      message: parsed.error.issues[0]?.message || "Enter a valid recipient phone number."
+    });
+  }
+  const normalizedPhone = normalizeArkeselPhone(parsed.data.phone);
+  if (!normalizedPhone) {
+    return res.status(400).json({
+      error: "invalid_phone",
+      message: "Enter a valid mobile number (e.g. 0241234567 or +233241234567)."
+    });
+  }
+  try {
+    const orgId = (req.user?.organization_id || req.user?.tenant_id || "").trim();
+    const resolved = await platformStore.getResolvedPlatformArkeselConfig(orgId);
+    const result = await sendArkeselSms({
+      senderId: parsed.data.senderId || resolved.senderId,
+      recipients: [normalizedPhone],
+      message: parsed.data.message || "Ekklesphere Creator Console test SMS: Arkesel SMS gateway is live and ready.",
+      apiKey: resolved.apiKey || void 0
+    });
+    await platformStore.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: "platform_gateways.test_sms_sent",
+      targetType: "platform_gateway_secrets",
+      targetId: "default",
+      metadata: {
+        ok: result.ok,
+        source: resolved.source,
+        recipient: normalizedPhone,
+        senderId: result.senderId
+      },
+      ipAddress: clientIp(req)
+    });
+    return res.status(result.ok ? 200 : result.configured ? 502 : 400).json({
+      success: result.ok,
+      ...result
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      error: "test_sms_failed",
+      message: err?.message || "Unable to send test SMS."
+    });
+  }
+});
+consoleRouter.post("/communications/gateways/test-resend", async (req, res) => {
+  try {
+    const resolved = await platformStore.getResolvedPlatformResendConfig();
+    const result = await testResendConnection({ apiKey: resolved.apiKey || void 0 });
+    await platformStore.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: result.ok ? "platform_gateways.resend_verified" : "platform_gateways.resend_failed",
+      targetType: "platform_gateway_secrets",
+      targetId: "default",
+      metadata: {
+        source: resolved.source,
+        ok: result.ok,
+        permissionScope: result.permissionScope,
+        domainsCount: result.domainsCount
+      },
+      ipAddress: clientIp(req)
+    });
+    return res.status(result.ok ? 200 : result.configured ? 502 : 400).json({
+      success: result.ok,
+      source: resolved.source,
+      ...result
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      error: "resend_test_failed",
+      message: err?.message || "Unable to verify Resend Email API."
+    });
+  }
+});
+consoleRouter.post("/communications/gateways/test-email", async (req, res) => {
+  const parsed = PlatformTestEmailSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: "validation_error",
+      message: parsed.error.issues[0]?.message || "Enter a valid recipient email address."
+    });
+  }
+  try {
+    const resolved = await platformStore.getResolvedPlatformResendConfig();
+    const subject = parsed.data.subject || "Ekklesphere Creator Console \u2014 Resend Test Email";
+    const message = parsed.data.message || "This confirms your Ekklesphere Creator Console Resend Email gateway is connected and sending live.";
+    const result = await sendResendEmail({
+      to: [parsed.data.email],
+      subject,
+      text: message,
+      html: buildHtmlFromPlainText(subject, message, resolved.fromName),
+      fromEmail: resolved.fromEmail,
+      fromName: resolved.fromName,
+      apiKey: resolved.apiKey || void 0,
+      replyTo: req.user.email
+    });
+    await platformStore.appendAuditLog({
+      actorId: req.user.id,
+      actorEmail: req.user.email,
+      actorRole: req.user.role,
+      action: "platform_gateways.test_email_sent",
+      targetType: "platform_gateway_secrets",
+      targetId: "default",
+      metadata: {
+        ok: result.ok,
+        source: resolved.source,
+        fromEmail: resolved.fromEmail,
+        recipient: parsed.data.email
+      },
+      ipAddress: clientIp(req)
+    });
+    return res.status(result.ok ? 200 : result.configured ? 502 : 400).json({
+      success: result.ok,
+      ...result
+    });
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      error: "test_email_failed",
+      message: err?.message || "Unable to send test email."
     });
   }
 });
@@ -22570,6 +23000,31 @@ app.post(
     }
     try {
       const created = await platformStore.createMember(req.organizationId, body);
+      const isVisitor = String(created?.status || "").toLowerCase() === "visitor";
+      const fullName = `${created?.firstName || firstName} ${created?.lastName || lastName}`.trim();
+      await platformStore.appendAuditLog({
+        organizationId: req.organizationId,
+        actorId: req.user?.id || null,
+        actorEmail: req.user?.email || "admin@ekklesphere.church",
+        actorRole: req.user?.role || "admin",
+        action: isVisitor ? "visitor.added" : "member.added",
+        targetType: "Person",
+        targetId: created?.id ? String(created.id) : null,
+        reason: isVisitor ? `New visitor added: ${fullName}` : `New member added: ${fullName}`,
+        metadata: {
+          fullName,
+          actorName: req.user?.name || req.user?.email || "Administrator",
+          status: created?.status || (isVisitor ? "visitor" : "member"),
+          groupName: created?.groupName || "",
+          department: created?.department || "",
+          phone: created?.phoneE164 || created?.phoneNumber || "",
+          visitChannel: created?.visitChannel || (isVisitor ? "admin" : ""),
+          invitedBy: created?.invitedBy || "",
+          howHeard: created?.howHeard || ""
+        },
+        ipAddress: getClientIpKey(req)
+      }).catch(() => {
+      });
       return res.status(201).json(created);
     } catch (err) {
       if (err?.code === "SEAT_LIMIT_REACHED") {
@@ -22583,6 +23038,193 @@ app.post(
       return res.status(err?.status || 500).json({
         error: err?.code || "member_create_failed",
         message: err?.message || "Could not register member."
+      });
+    }
+  }
+);
+var publicConnectCardLimiter = (0, import_express_rate_limit2.default)({
+  windowMs: 15 * 60 * 1e3,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => getClientIpKey(req)
+});
+app.get("/api/public/connect-card", async (req, res) => {
+  try {
+    const church = typeof req.query.church === "string" ? req.query.church.trim() : void 0;
+    const config = await platformStore.getPublicVisitorConnectConfig(church);
+    if (!config) {
+      return res.status(404).json({
+        error: "church_not_found",
+        message: "Unable to locate an active church connect card."
+      });
+    }
+    return res.status(200).json(config);
+  } catch (err) {
+    return res.status(err?.status || 500).json({
+      error: err?.code || "connect_card_failed",
+      message: err?.message || "Could not load Visitor Connect Card."
+    });
+  }
+});
+app.post(
+  "/api/public/connect-card",
+  publicConnectCardLimiter,
+  async (req, res) => {
+    try {
+      const body = req.body || {};
+      const church = typeof body.church === "string" ? body.church.trim() : void 0;
+      const config = await platformStore.getPublicVisitorConnectConfig(church);
+      if (!config) {
+        return res.status(404).json({
+          error: "church_not_found",
+          message: "Unable to locate this church."
+        });
+      }
+      const fullName = String(body.fullName || "").trim();
+      const firstName = String(body.firstName || "").trim();
+      const lastName = String(body.lastName || "").trim();
+      if (!fullName && !firstName) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: "Visitor name is required."
+        });
+      }
+      const result = await platformStore.registerVisitorWithFollowup(
+        config.organizationId,
+        {
+          fullName: fullName || void 0,
+          firstName: firstName || void 0,
+          lastName: lastName || void 0,
+          phone: typeof body.phone === "string" ? body.phone.trim() : void 0,
+          email: typeof body.email === "string" ? body.email.trim() : void 0,
+          gender: typeof body.gender === "string" ? body.gender.trim() : void 0,
+          howHeard: typeof body.howHeard === "string" ? body.howHeard.trim() : void 0,
+          invitedBy: typeof body.invitedBy === "string" ? body.invitedBy.trim() : void 0,
+          preferredGroupName: typeof body.preferredGroupName === "string" ? body.preferredGroupName.trim() : void 0,
+          placeOfResidence: typeof body.placeOfResidence === "string" ? body.placeOfResidence.trim() : void 0,
+          specificLocation: typeof body.specificLocation === "string" ? body.specificLocation.trim() : void 0,
+          residentialDigitalAddress: typeof body.residentialDigitalAddress === "string" ? body.residentialDigitalAddress.trim() : void 0,
+          prayerRequest: typeof body.prayerRequest === "string" ? body.prayerRequest.trim() : void 0,
+          visitNotes: typeof body.visitNotes === "string" ? body.visitNotes.trim() : void 0,
+          preferredVisitTime: typeof body.preferredVisitTime === "string" ? body.preferredVisitTime.trim() : void 0,
+          visitChannel: "qr_connect_card",
+          collectedBy: "Visitor Connect Card (QR)",
+          checkInNow: body.checkInNow !== false
+        },
+        { name: "Visitor Connect Card (QR)", role: "public_visitor" }
+      );
+      const visitorName = `${result.visitor?.firstName || firstName} ${result.visitor?.lastName || lastName}`.trim() || fullName;
+      await platformStore.appendAuditLog({
+        organizationId: config.organizationId,
+        actorId: null,
+        actorEmail: "qr-connect@ekklesphere.church",
+        actorRole: "public_visitor",
+        action: "visitor.added",
+        targetType: "Person",
+        targetId: result.visitor?.id ? String(result.visitor.id) : null,
+        reason: `New visitor added via QR Connect Card: ${visitorName}`,
+        metadata: {
+          fullName: visitorName,
+          actorName: "QR Connect Card",
+          status: "visitor",
+          groupName: result.visitor?.groupName || "First-time Visitor",
+          phone: result.visitor?.phoneE164 || "",
+          visitChannel: "qr_connect_card",
+          invitedBy: result.visitor?.invitedBy || "",
+          howHeard: result.visitor?.howHeard || "",
+          checkedIn: result.checkedIn
+        },
+        ipAddress: getClientIpKey(req)
+      }).catch(() => {
+      });
+      return res.status(201).json({
+        success: true,
+        churchName: config.churchName,
+        ...result
+      });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "connect_card_submit_failed",
+        message: err?.message || "Could not submit visitor connect card."
+      });
+    }
+  }
+);
+app.post(
+  "/api/visitors/capture",
+  requireAuthRole(
+    "admin",
+    "pastor",
+    "usher",
+    "group_leader",
+    "member",
+    "super_admin",
+    "creator"
+  ),
+  requireActiveLicense,
+  async (req, res) => {
+    const role = String(req.user?.role || "").toLowerCase();
+    const isMemberOnly = role === "member";
+    if (isMemberOnly && !canCollectVisitorDataPortfolio(req.user?.designation)) {
+      return res.status(403).json({
+        error: "forbidden",
+        message: "Only staff, group leaders, or visitation team members can capture visitors."
+      });
+    }
+    const body = req.body || {};
+    const fullName = String(body.fullName || "").trim();
+    const firstName = String(body.firstName || "").trim();
+    const lastName = String(body.lastName || "").trim();
+    if (!fullName && !firstName) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: "Visitor name is required."
+      });
+    }
+    try {
+      const actorName = req.user?.name || req.user?.email || "Visitation Team";
+      const result = await platformStore.registerVisitorWithFollowup(
+        req.organizationId,
+        {
+          ...body,
+          collectedBy: typeof body.collectedBy === "string" && body.collectedBy.trim() ? body.collectedBy.trim() : actorName,
+          visitChannel: typeof body.visitChannel === "string" && body.visitChannel.trim() ? body.visitChannel.trim() : role === "usher" ? "usher_desk" : role === "group_leader" ? "group_leader" : isMemberOnly ? "visitation_team" : "admin"
+        },
+        { name: actorName, role }
+      );
+      const visitorName = `${result.visitor?.firstName || firstName} ${result.visitor?.lastName || lastName}`.trim() || fullName;
+      await platformStore.appendAuditLog({
+        organizationId: req.organizationId,
+        actorId: req.user?.id || null,
+        actorEmail: req.user?.email || "visitation@ekklesphere.church",
+        actorRole: role || "staff",
+        action: "visitor.added",
+        targetType: "Person",
+        targetId: result.visitor?.id ? String(result.visitor.id) : null,
+        reason: `New visitor added: ${visitorName}`,
+        metadata: {
+          fullName: visitorName,
+          actorName,
+          status: "visitor",
+          groupName: result.visitor?.groupName || "First-time Visitor",
+          phone: result.visitor?.phoneE164 || "",
+          visitChannel: result.visitor?.visitChannel || "",
+          invitedBy: result.visitor?.invitedBy || "",
+          howHeard: result.visitor?.howHeard || "",
+          checkedIn: result.checkedIn
+        },
+        ipAddress: getClientIpKey(req)
+      }).catch(() => {
+      });
+      return res.status(201).json({
+        success: true,
+        ...result
+      });
+    } catch (err) {
+      return res.status(err?.status || 500).json({
+        error: err?.code || "visitor_capture_failed",
+        message: err?.message || "Could not capture visitor."
       });
     }
   }
@@ -22701,6 +23343,26 @@ app.post(
         duplicateMode,
         dryRun
       });
+      if (!dryRun && (result.summary?.imported > 0 || result.summary?.updated > 0)) {
+        await platformStore.appendAuditLog({
+          organizationId: req.organizationId,
+          actorId: req.user?.id || null,
+          actorEmail: req.user?.email || "admin@ekklesphere.church",
+          actorRole: req.user?.role || "admin",
+          action: "members.imported",
+          targetType: "Person",
+          targetId: req.organizationId,
+          reason: `Imported ${result.summary?.imported || 0} new member(s)${result.summary?.updated ? `, updated ${result.summary.updated}` : ""}`,
+          metadata: {
+            actorName: req.user?.name || req.user?.email || "Administrator",
+            imported: result.summary?.imported || 0,
+            updated: result.summary?.updated || 0,
+            skipped: result.summary?.skipped || 0
+          },
+          ipAddress: getClientIpKey(req)
+        }).catch(() => {
+        });
+      }
       return res.status(200).json({
         success: true,
         duplicateMode,

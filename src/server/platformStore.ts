@@ -573,6 +573,17 @@ class PlatformStore {
     }
   >();
   private arkeselPurchasesByOrg = new Map<string, ArkeselCreditPurchase[]>();
+  private platformGatewaySecrets: {
+    arkeselApiKeyEnc?: string | null;
+    arkeselApiKeyMasked?: string | null;
+    arkeselSenderId?: string | null;
+    resendApiKeyEnc?: string | null;
+    resendApiKeyMasked?: string | null;
+    resendFromEmail?: string | null;
+    resendFromName?: string | null;
+    updatedBy?: string | null;
+    updatedAt?: string | null;
+  } = {};
 
   constructor() {
     this.isTestRuntime = Boolean(process.env.VITEST || process.env.NODE_ENV === 'test');
@@ -5300,6 +5311,304 @@ class PlatformStore {
     });
 
     return this.getTenantGatewayConfigSummary(orgId);
+  }
+
+  private async readPlatformGatewaySecretsRow(): Promise<{
+    arkeselApiKeyEnc?: string | null;
+    arkeselApiKeyMasked?: string | null;
+    arkeselSenderId?: string | null;
+    resendApiKeyEnc?: string | null;
+    resendApiKeyMasked?: string | null;
+    resendFromEmail?: string | null;
+    resendFromName?: string | null;
+    updatedBy?: string | null;
+    updatedAt?: string | null;
+  }> {
+    const sb = this.activeSupabase;
+    if (sb) {
+      const { data, error } = await sb
+        .from('platform_gateway_secrets')
+        .select('*')
+        .eq('id', 'default')
+        .maybeSingle();
+      if (error) {
+        const msg = String(error.message || '');
+        if (/does not exist|schema cache|42P01|PGRST205/i.test(msg)) {
+          return this.platformGatewaySecrets;
+        }
+        throw new Error(`Failed to read platform gateway secrets: ${error.message}`);
+      }
+      if (data) {
+        return {
+          arkeselApiKeyEnc: data.arkesel_api_key_enc || null,
+          arkeselApiKeyMasked: data.arkesel_api_key_masked || null,
+          arkeselSenderId: data.arkesel_sender_id || null,
+          resendApiKeyEnc: data.resend_api_key_enc || null,
+          resendApiKeyMasked: data.resend_api_key_masked || null,
+          resendFromEmail: data.resend_from_email || null,
+          resendFromName: data.resend_from_name || null,
+          updatedBy: data.updated_by || null,
+          updatedAt: data.updated_at ? String(data.updated_at) : null,
+        };
+      }
+      return this.platformGatewaySecrets;
+    }
+    return this.platformGatewaySecrets;
+  }
+
+  public async getPlatformGatewaySummary(): Promise<{
+    arkeselConfigured: boolean;
+    arkeselSource: 'platform_saved' | 'platform_env' | 'none';
+    arkeselKeyMasked: string | null;
+    arkeselSenderId: string;
+    resendConfigured: boolean;
+    resendSource: 'platform_saved' | 'platform_env' | 'none';
+    resendKeyMasked: string | null;
+    resendFromEmail: string;
+    resendFromName: string;
+    updatedBy: string | null;
+    updatedAt: string | null;
+  }> {
+    this.assertDatabaseAvailable();
+    const row = await this.readPlatformGatewaySecretsRow();
+
+    const savedArkesel = unsealTenantSecret(row.arkeselApiKeyEnc);
+    const envArkesel = (process.env.ARKESEL_API_KEY || '').trim();
+    const arkeselSource: 'platform_saved' | 'platform_env' | 'none' = savedArkesel
+      ? 'platform_saved'
+      : envArkesel
+      ? 'platform_env'
+      : 'none';
+
+    const savedResend = unsealTenantSecret(row.resendApiKeyEnc);
+    const envResend = (process.env.RESEND_API_KEY || '').trim();
+    const resendSource: 'platform_saved' | 'platform_env' | 'none' = savedResend
+      ? 'platform_saved'
+      : envResend
+      ? 'platform_env'
+      : 'none';
+
+    const defaultSender =
+      (row.arkeselSenderId || process.env.ARKESEL_SENDER_ID || 'EKKLESPHERE')
+        .replace(/[^A-Za-z0-9 ]/g, '')
+        .toUpperCase()
+        .slice(0, 11) || 'EKKLESPHERE';
+    const defaultFromEmail =
+      (row.resendFromEmail || process.env.RESEND_FROM_EMAIL || 'contact@ekklesphere.xyz').trim() ||
+      'contact@ekklesphere.xyz';
+    const defaultFromName =
+      (row.resendFromName || process.env.RESEND_FROM_NAME || 'Ekklesphere Platform').trim() ||
+      'Ekklesphere Platform';
+
+    return {
+      arkeselConfigured: arkeselSource !== 'none',
+      arkeselSource,
+      arkeselKeyMasked: savedArkesel
+        ? row.arkeselApiKeyMasked || maskSecretTail(savedArkesel)
+        : envArkesel
+        ? maskSecretTail(envArkesel)
+        : null,
+      arkeselSenderId: defaultSender,
+      resendConfigured: resendSource !== 'none',
+      resendSource,
+      resendKeyMasked: savedResend
+        ? row.resendApiKeyMasked || maskSecretTail(savedResend)
+        : envResend
+        ? maskSecretTail(envResend)
+        : null,
+      resendFromEmail: defaultFromEmail,
+      resendFromName: defaultFromName,
+      updatedBy: row.updatedBy || null,
+      updatedAt: row.updatedAt || null,
+    };
+  }
+
+  public async getResolvedPlatformArkeselConfig(fallbackOrgId?: string): Promise<{
+    apiKey: string;
+    senderId: string;
+    source: 'platform_saved' | 'tenant' | 'platform_env' | 'none';
+  }> {
+    this.assertDatabaseAvailable();
+    const row = await this.readPlatformGatewaySecretsRow();
+    const senderId =
+      (row.arkeselSenderId || process.env.ARKESEL_SENDER_ID || 'EKKLESPHERE')
+        .replace(/[^A-Za-z0-9 ]/g, '')
+        .toUpperCase()
+        .slice(0, 11) || 'EKKLESPHERE';
+
+    const savedKey = unsealTenantSecret(row.arkeselApiKeyEnc);
+    if (savedKey) {
+      return { apiKey: savedKey, senderId, source: 'platform_saved' };
+    }
+
+    const cleanOrgId = String(fallbackOrgId || '').trim().toLowerCase();
+    if (cleanOrgId) {
+      const orgRow = await this.readEncryptedGatewayRow(cleanOrgId).catch(() => null);
+      const orgKey = unsealTenantSecret(orgRow?.arkeselApiKeyEnc);
+      if (orgKey) {
+        return { apiKey: orgKey, senderId, source: 'tenant' };
+      }
+    }
+
+    const envKey = (process.env.ARKESEL_API_KEY || '').trim();
+    if (envKey) {
+      return { apiKey: envKey, senderId, source: 'platform_env' };
+    }
+
+    return { apiKey: '', senderId, source: 'none' };
+  }
+
+  public async getResolvedPlatformResendConfig(): Promise<{
+    apiKey: string;
+    fromEmail: string;
+    fromName: string;
+    source: 'platform_saved' | 'platform_env' | 'none';
+  }> {
+    this.assertDatabaseAvailable();
+    const row = await this.readPlatformGatewaySecretsRow();
+    const fromEmail =
+      (row.resendFromEmail || process.env.RESEND_FROM_EMAIL || 'contact@ekklesphere.xyz').trim() ||
+      'contact@ekklesphere.xyz';
+    const fromName =
+      (row.resendFromName || process.env.RESEND_FROM_NAME || 'Ekklesphere Platform').trim() ||
+      'Ekklesphere Platform';
+
+    const savedKey = unsealTenantSecret(row.resendApiKeyEnc);
+    if (savedKey) {
+      return { apiKey: savedKey, fromEmail, fromName, source: 'platform_saved' };
+    }
+
+    const envKey = (process.env.RESEND_API_KEY || '').trim();
+    if (envKey) {
+      return { apiKey: envKey, fromEmail, fromName, source: 'platform_env' };
+    }
+
+    return { apiKey: '', fromEmail, fromName, source: 'none' };
+  }
+
+  public async savePlatformGatewayConfig(
+    patch: {
+      arkeselApiKey?: string;
+      clearArkeselApiKey?: boolean;
+      arkeselSenderId?: string;
+      resendApiKey?: string;
+      clearResendApiKey?: boolean;
+      resendFromEmail?: string;
+      resendFromName?: string;
+    },
+    actor?: { id?: string; email?: string; role?: string; ipAddress?: string | null }
+  ) {
+    this.assertDatabaseAvailable();
+    const existing = await this.readPlatformGatewaySecretsRow();
+    const nowIso = new Date().toISOString();
+
+    let nextArkeselEnc = existing.arkeselApiKeyEnc || null;
+    let nextArkeselMasked = existing.arkeselApiKeyMasked || null;
+    if (patch.clearArkeselApiKey) {
+      nextArkeselEnc = null;
+      nextArkeselMasked = null;
+    } else if (typeof patch.arkeselApiKey === 'string' && patch.arkeselApiKey.trim()) {
+      const clean = patch.arkeselApiKey.trim();
+      nextArkeselEnc = sealTenantSecret(clean);
+      nextArkeselMasked = maskSecretTail(clean);
+    }
+
+    const nextSenderId =
+      patch.arkeselSenderId !== undefined
+        ? patch.arkeselSenderId
+            .replace(/[^A-Za-z0-9 ]/g, '')
+            .toUpperCase()
+            .slice(0, 11) || null
+        : existing.arkeselSenderId || null;
+
+    let nextResendEnc = existing.resendApiKeyEnc || null;
+    let nextResendMasked = existing.resendApiKeyMasked || null;
+    if (patch.clearResendApiKey) {
+      nextResendEnc = null;
+      nextResendMasked = null;
+    } else if (typeof patch.resendApiKey === 'string' && patch.resendApiKey.trim()) {
+      const clean = patch.resendApiKey.trim();
+      nextResendEnc = sealTenantSecret(clean);
+      nextResendMasked = maskSecretTail(clean);
+    }
+
+    const nextFromEmail =
+      patch.resendFromEmail !== undefined
+        ? patch.resendFromEmail.trim().toLowerCase() || null
+        : existing.resendFromEmail || null;
+    const nextFromName =
+      patch.resendFromName !== undefined
+        ? patch.resendFromName.trim() || null
+        : existing.resendFromName || null;
+
+    const updatedBy = actor?.email || 'Creator';
+    const nextRow = {
+      arkeselApiKeyEnc: nextArkeselEnc,
+      arkeselApiKeyMasked: nextArkeselMasked,
+      arkeselSenderId: nextSenderId,
+      resendApiKeyEnc: nextResendEnc,
+      resendApiKeyMasked: nextResendMasked,
+      resendFromEmail: nextFromEmail,
+      resendFromName: nextFromName,
+      updatedBy,
+      updatedAt: nowIso,
+    };
+
+    const sb = this.activeSupabase;
+    let migrationPending = false;
+    if (sb) {
+      const { error } = await sb.from('platform_gateway_secrets').upsert(
+        {
+          id: 'default',
+          arkesel_api_key_enc: nextArkeselEnc,
+          arkesel_api_key_masked: nextArkeselMasked,
+          arkesel_sender_id: nextSenderId,
+          resend_api_key_enc: nextResendEnc,
+          resend_api_key_masked: nextResendMasked,
+          resend_from_email: nextFromEmail,
+          resend_from_name: nextFromName,
+          updated_by: updatedBy,
+          updated_at: nowIso,
+        },
+        { onConflict: 'id' }
+      );
+      if (error) {
+        const msg = String(error.message || '');
+        if (/does not exist|schema cache|42P01|PGRST205/i.test(msg)) {
+          // Graceful runtime fallback before migration is applied
+          this.platformGatewaySecrets = nextRow;
+          migrationPending = true;
+        } else {
+          throw new Error(`Failed to persist platform gateway config in Supabase: ${error.message}`);
+        }
+      } else {
+        this.platformGatewaySecrets = nextRow;
+      }
+    } else {
+      this.platformGatewaySecrets = nextRow;
+    }
+
+    await this.appendAuditLog({
+      actorId: actor?.id || null,
+      actorEmail: actor?.email || 'creator@ekklesphere.church',
+      actorRole: actor?.role || 'creator',
+      action: 'platform_gateways.updated',
+      targetType: 'platform_gateway_secrets',
+      targetId: 'default',
+      metadata: {
+        arkeselUpdated: Boolean(patch.arkeselApiKey || patch.clearArkeselApiKey),
+        arkeselCleared: Boolean(patch.clearArkeselApiKey),
+        senderIdUpdated: patch.arkeselSenderId !== undefined,
+        resendUpdated: Boolean(patch.resendApiKey || patch.clearResendApiKey),
+        resendCleared: Boolean(patch.clearResendApiKey),
+        fromEmailUpdated: patch.resendFromEmail !== undefined,
+        migrationPending,
+      },
+      ipAddress: actor?.ipAddress || null,
+    });
+
+    const summary = await this.getPlatformGatewaySummary();
+    return { ...summary, migrationPending };
   }
 
   private normalizeArkeselPurchasesList(

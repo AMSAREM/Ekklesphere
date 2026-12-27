@@ -17,9 +17,11 @@ import {
 import { platformStore } from './platformStore.ts';
 import {
   buildHtmlFromPlainText,
+  fetchArkeselBalanceDetails,
   normalizeArkeselPhone,
   sendArkeselSms,
   sendResendEmail,
+  testResendConnection,
 } from './communicationsService.ts';
 import type { LicenseTier } from '../types/ekklesphere.ts';
 
@@ -1355,6 +1357,7 @@ consoleRouter.post('/landing-leads/:id/reply', async (req: Request, res: Respons
 
     let emailResult = null;
     if (sendsEmail) {
+      const resendCfg = await platformStore.getResolvedPlatformResendConfig();
       emailResult = await sendResendEmail({
         to: [lead.email],
         subject: parsed.data.subject!.trim(),
@@ -1362,8 +1365,11 @@ consoleRouter.post('/landing-leads/:id/reply', async (req: Request, res: Respons
         html: buildHtmlFromPlainText(
           parsed.data.subject!.trim(),
           parsed.data.message!.trim(),
-          'Ekklesphere Platform'
+          resendCfg.fromName || 'Ekklesphere Platform'
         ),
+        fromEmail: resendCfg.fromEmail,
+        fromName: resendCfg.fromName,
+        apiKey: resendCfg.apiKey || undefined,
         replyTo: req.user!.email,
       });
     }
@@ -1371,16 +1377,13 @@ consoleRouter.post('/landing-leads/:id/reply', async (req: Request, res: Respons
     let smsResult = null;
     if (sendsSms && normalizedPhone) {
       const orgId = (req.user?.organization_id || req.user?.tenant_id || '').trim();
-      const [arkeselResolved, settingsRes] = await Promise.all([
-        platformStore.getResolvedArkeselApiKey(orgId).catch(() => ({ apiKey: '', source: 'none' as const })),
-        orgId ? platformStore.getSystemSettings(orgId).catch(() => null) : Promise.resolve(null),
-      ]);
+      const arkeselCfg = await platformStore.getResolvedPlatformArkeselConfig(orgId);
       const smsText = (parsed.data.smsMessage?.trim() || parsed.data.message?.trim() || '').trim();
       smsResult = await sendArkeselSms({
-        senderId: settingsRes?.settings?.smsSenderId || undefined,
+        senderId: arkeselCfg.senderId,
         recipients: [normalizedPhone],
         message: smsText,
-        apiKey: arkeselResolved.apiKey || undefined,
+        apiKey: arkeselCfg.apiKey || undefined,
       });
     }
 
@@ -1422,6 +1425,276 @@ consoleRouter.post('/landing-leads/:id/reply', async (req: Request, res: Respons
     return res.status(err?.status || 500).json({
       error: err?.code || 'reply_failed',
       message: err?.message || 'Failed to reply to landing lead.',
+    });
+  }
+});
+
+// 14c. Platform-Wide Creator SMS (Arkesel) & Email (Resend) Gateway Configuration
+const PlatformGatewayConfigSchema = z.object({
+  arkeselApiKey: z
+    .string()
+    .trim()
+    .max(300)
+    .refine((val) => !val || val.length >= 6, 'Arkesel API key must be at least 6 characters.')
+    .optional(),
+  clearArkeselApiKey: z.boolean().optional(),
+  arkeselSenderId: z.string().trim().max(11).optional(),
+  resendApiKey: z
+    .string()
+    .trim()
+    .max(300)
+    .refine(
+      (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val),
+      'Resend API Key must start with re_ followed by your key characters.'
+    )
+    .optional(),
+  clearResendApiKey: z.boolean().optional(),
+  resendFromEmail: z
+    .string()
+    .trim()
+    .max(160)
+    .refine(
+      (val) => !val || /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(val),
+      'Enter a valid sender email address (e.g. contact@ekklesphere.xyz).'
+    )
+    .optional(),
+  resendFromName: z.string().trim().max(120).optional(),
+});
+
+const PlatformTestSmsSchema = z.object({
+  phone: z.string().trim().min(7).max(32),
+  senderId: z.string().trim().max(11).optional(),
+  message: z.string().trim().min(2).max(480).optional(),
+});
+
+const PlatformTestEmailSchema = z.object({
+  email: z.string().trim().email().max(160),
+  subject: z.string().trim().min(2).max(160).optional(),
+  message: z.string().trim().min(2).max(2000).optional(),
+});
+
+consoleRouter.get('/communications/gateways', async (_req: Request, res: Response) => {
+  try {
+    const gateways = await platformStore.getPlatformGatewaySummary();
+    return res.status(200).json({ success: true, gateways });
+  } catch (err: any) {
+    return res.status(500).json({
+      error: 'platform_gateways_load_failed',
+      message: err?.message || 'Unable to load platform SMS & email gateway configuration.',
+    });
+  }
+});
+
+consoleRouter.put('/communications/gateways', async (req: Request, res: Response) => {
+  const parsed = PlatformGatewayConfigSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'validation_error',
+      message: parsed.error.issues[0]?.message || 'Invalid gateway configuration.',
+      details: parsed.error.flatten(),
+    });
+  }
+  try {
+    const gateways = await platformStore.savePlatformGatewayConfig(parsed.data, {
+      id: req.user!.id,
+      email: req.user!.email,
+      role: req.user!.role,
+      ipAddress: clientIp(req),
+    });
+    return res.status(200).json({ success: true, gateways });
+  } catch (err: any) {
+    return res.status(500).json({
+      error: 'platform_gateways_save_failed',
+      message: err?.message || 'Failed to save platform gateway configuration.',
+    });
+  }
+});
+
+consoleRouter.post('/communications/gateways/test-arkesel', async (req: Request, res: Response) => {
+  try {
+    const orgId = (req.user?.organization_id || req.user?.tenant_id || '').trim();
+    const resolved = await platformStore.getResolvedPlatformArkeselConfig(orgId);
+    if (!resolved.apiKey) {
+      return res.status(400).json({
+        success: false,
+        configured: false,
+        source: 'none',
+        error: 'ARKESEL_NOT_CONFIGURED',
+        message: 'No Arkesel API key is saved yet. Enter and save your key first.',
+      });
+    }
+    const result = await fetchArkeselBalanceDetails({ apiKey: resolved.apiKey });
+    await platformStore.appendAuditLog({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      actorRole: req.user!.role,
+      action: result.ok ? 'platform_gateways.arkesel_verified' : 'platform_gateways.arkesel_failed',
+      targetType: 'platform_gateway_secrets',
+      targetId: 'default',
+      metadata: {
+        source: resolved.source,
+        ok: result.ok,
+        smsCredits: result.smsCredits,
+      },
+      ipAddress: clientIp(req),
+    });
+    return res.status(result.ok ? 200 : 502).json({
+      success: result.ok,
+      configured: true,
+      source: resolved.source,
+      smsCredits: result.smsCredits,
+      mainBalance: result.mainBalance,
+      currency: result.currency,
+      message: result.ok
+        ? `Arkesel SMS API verified${
+            result.smsCredits !== null ? ` (${result.smsCredits.toLocaleString()} SMS credits available)` : ''
+          }.`
+        : result.error || 'Arkesel rejected the API key.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: 'arkesel_test_failed',
+      message: err?.message || 'Unable to verify Arkesel SMS API.',
+    });
+  }
+});
+
+consoleRouter.post('/communications/gateways/test-sms', async (req: Request, res: Response) => {
+  const parsed = PlatformTestSmsSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'validation_error',
+      message: parsed.error.issues[0]?.message || 'Enter a valid recipient phone number.',
+    });
+  }
+  const normalizedPhone = normalizeArkeselPhone(parsed.data.phone);
+  if (!normalizedPhone) {
+    return res.status(400).json({
+      error: 'invalid_phone',
+      message: 'Enter a valid mobile number (e.g. 0241234567 or +233241234567).',
+    });
+  }
+  try {
+    const orgId = (req.user?.organization_id || req.user?.tenant_id || '').trim();
+    const resolved = await platformStore.getResolvedPlatformArkeselConfig(orgId);
+    const result = await sendArkeselSms({
+      senderId: parsed.data.senderId || resolved.senderId,
+      recipients: [normalizedPhone],
+      message:
+        parsed.data.message ||
+        'Ekklesphere Creator Console test SMS: Arkesel SMS gateway is live and ready.',
+      apiKey: resolved.apiKey || undefined,
+    });
+    await platformStore.appendAuditLog({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      actorRole: req.user!.role,
+      action: 'platform_gateways.test_sms_sent',
+      targetType: 'platform_gateway_secrets',
+      targetId: 'default',
+      metadata: {
+        ok: result.ok,
+        source: resolved.source,
+        recipient: normalizedPhone,
+        senderId: result.senderId,
+      },
+      ipAddress: clientIp(req),
+    });
+    return res.status(result.ok ? 200 : result.configured ? 502 : 400).json({
+      success: result.ok,
+      ...result,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: 'test_sms_failed',
+      message: err?.message || 'Unable to send test SMS.',
+    });
+  }
+});
+
+consoleRouter.post('/communications/gateways/test-resend', async (req: Request, res: Response) => {
+  try {
+    const resolved = await platformStore.getResolvedPlatformResendConfig();
+    const result = await testResendConnection({ apiKey: resolved.apiKey || undefined });
+    await platformStore.appendAuditLog({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      actorRole: req.user!.role,
+      action: result.ok ? 'platform_gateways.resend_verified' : 'platform_gateways.resend_failed',
+      targetType: 'platform_gateway_secrets',
+      targetId: 'default',
+      metadata: {
+        source: resolved.source,
+        ok: result.ok,
+        permissionScope: result.permissionScope,
+        domainsCount: result.domainsCount,
+      },
+      ipAddress: clientIp(req),
+    });
+    return res.status(result.ok ? 200 : result.configured ? 502 : 400).json({
+      success: result.ok,
+      source: resolved.source,
+      ...result,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: 'resend_test_failed',
+      message: err?.message || 'Unable to verify Resend Email API.',
+    });
+  }
+});
+
+consoleRouter.post('/communications/gateways/test-email', async (req: Request, res: Response) => {
+  const parsed = PlatformTestEmailSchema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({
+      error: 'validation_error',
+      message: parsed.error.issues[0]?.message || 'Enter a valid recipient email address.',
+    });
+  }
+  try {
+    const resolved = await platformStore.getResolvedPlatformResendConfig();
+    const subject = parsed.data.subject || 'Ekklesphere Creator Console — Resend Test Email';
+    const message =
+      parsed.data.message ||
+      'This confirms your Ekklesphere Creator Console Resend Email gateway is connected and sending live.';
+    const result = await sendResendEmail({
+      to: [parsed.data.email],
+      subject,
+      text: message,
+      html: buildHtmlFromPlainText(subject, message, resolved.fromName),
+      fromEmail: resolved.fromEmail,
+      fromName: resolved.fromName,
+      apiKey: resolved.apiKey || undefined,
+      replyTo: req.user!.email,
+    });
+    await platformStore.appendAuditLog({
+      actorId: req.user!.id,
+      actorEmail: req.user!.email,
+      actorRole: req.user!.role,
+      action: 'platform_gateways.test_email_sent',
+      targetType: 'platform_gateway_secrets',
+      targetId: 'default',
+      metadata: {
+        ok: result.ok,
+        source: resolved.source,
+        fromEmail: resolved.fromEmail,
+        recipient: parsed.data.email,
+      },
+      ipAddress: clientIp(req),
+    });
+    return res.status(result.ok ? 200 : result.configured ? 502 : 400).json({
+      success: result.ok,
+      ...result,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: 'test_email_failed',
+      message: err?.message || 'Unable to send test email.',
     });
   }
 });

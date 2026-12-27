@@ -3370,6 +3370,30 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
             .catch(() => {});
         }
 
+        setAuditLogs((prev) => [
+          {
+            id: `log-vis-${normalizedVisitor.id}-${Date.now()}`,
+            actor: payload.collectedBy || currentUser?.name || 'Visitation Team',
+            actorRole: currentUser?.role || 'staff',
+            action: 'visitor.added',
+            entityType: 'Person',
+            targetId: normalizedVisitor.id,
+            timestamp: new Date().toISOString(),
+            details: `New visitor added: ${displayName}${data.checkedIn ? ' (checked in)' : ''}`,
+            metadata: {
+              fullName: displayName,
+              actorName: payload.collectedBy || currentUser?.name || 'Visitation Team',
+              status: 'visitor',
+              groupName: normalizedVisitor.groupName || 'First-time Visitor',
+              phone: normalizedVisitor.phoneE164 || formattedPhone || '',
+              visitChannel: normalizedVisitor.visitChannel || payload.visitChannel || 'visitation_team',
+              invitedBy: normalizedVisitor.invitedBy || payload.invitedBy || '',
+              howHeard: normalizedVisitor.howHeard || cleanHowHeard,
+            },
+          },
+          ...prev,
+        ]);
+
         void fetchMyLeaderReminders();
         const assigneeLabel = data.assignedToName || data.followupTask?.assignedToName || 'Pastoral Care';
         const dueLabel = data.dueOn || data.followupTask?.dueOn || 'within 24h';
@@ -3455,6 +3479,30 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       } catch {}
       return updated;
     });
+
+    setAuditLogs((prev) => [
+      {
+        id: `log-vis-local-${savedPerson.id}-${Date.now()}`,
+        actor: payload.collectedBy || currentUser?.name || 'Visitation Team',
+        actorRole: currentUser?.role || 'staff',
+        action: 'visitor.added',
+        entityType: 'Person',
+        targetId: savedPerson.id,
+        timestamp: new Date().toISOString(),
+        details: `New visitor added: ${displayName}`,
+        metadata: {
+          fullName: displayName,
+          actorName: payload.collectedBy || currentUser?.name || 'Visitation Team',
+          status: 'visitor',
+          groupName: savedPerson.groupName || 'First-time Visitor',
+          phone: savedPerson.phoneE164 || formattedPhone || '',
+          visitChannel: savedPerson.visitChannel || payload.visitChannel || 'visitation_team',
+          invitedBy: savedPerson.invitedBy || payload.invitedBy || '',
+          howHeard: savedPerson.howHeard || cleanHowHeard,
+        },
+      },
+      ...prev,
+    ]);
 
     let didCheckIn = false;
     if (payload.checkInNow !== false) {
@@ -3572,16 +3620,32 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return updated;
     });
 
+    const isVisitorAddition = String(personForStorage.status || '').toLowerCase() === 'visitor';
+    const fullName = `${personForStorage.firstName} ${personForStorage.lastName}`.trim();
     setAuditLogs((prev) => [
       {
         id: `log-${Date.now()}`,
         actor: currentUser?.name || 'Administrator',
-        action: 'Member registered',
+        actorRole: currentUser?.role || 'admin',
+        action: isVisitorAddition ? 'visitor.added' : 'member.added',
         entityType: 'Person',
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        targetId: personForStorage.id,
+        timestamp: new Date().toISOString(),
         details: onboardingCredentials?.provisioned
-          ? `${personForStorage.firstName} ${personForStorage.lastName} saved with Member Portal credentials (${onboardingCredentials.identifiers.join(', ')})`
-          : `${personForStorage.firstName} ${personForStorage.lastName} saved to database (${personForStorage.groupName})`,
+          ? `${fullName} saved with Member Portal credentials (${onboardingCredentials.identifiers.join(', ')})`
+          : isVisitorAddition
+          ? `New visitor added: ${fullName}`
+          : `${fullName} saved to database (${personForStorage.groupName})`,
+        metadata: {
+          fullName,
+          actorName: currentUser?.name || 'Administrator',
+          status: personForStorage.status,
+          groupName: personForStorage.groupName || '',
+          phone: personForStorage.phoneE164 || personForStorage.phoneNumber || '',
+          visitChannel: personForStorage.visitChannel || (isVisitorAddition ? 'admin' : ''),
+          invitedBy: personForStorage.invitedBy || '',
+          howHeard: personForStorage.howHeard || '',
+        },
       },
       ...prev,
     ]);
@@ -4165,10 +4229,13 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const mapped: AuditLogItem[] = data.auditLogs.map((item: any) => ({
           id: String(item.id),
           actor: String(item.actor || 'System'),
+          actorRole: item.actorRole ? String(item.actorRole) : undefined,
           action: String(item.action || 'audit.event'),
           entityType: String(item.entityType || 'Organization'),
+          targetId: item.targetId ? String(item.targetId) : undefined,
           timestamp: String(item.timestamp || new Date().toISOString()),
           details: String(item.details || ''),
+          metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : undefined,
         }));
         setAuditLogs(mapped);
       }

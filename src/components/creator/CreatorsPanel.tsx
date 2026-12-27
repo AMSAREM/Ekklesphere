@@ -5,6 +5,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
+import { PlatformGatewaysPanel } from './PlatformGatewaysPanel';
 import {
   Sliders,
   Building2,
@@ -305,6 +306,7 @@ export const CreatorsPanel: React.FC = () => {
     | 'audit_log'
     | 'landing_leads'
     | 'landing_cms'
+    | 'gateways'
     | 'profile';
 
   const [activeTab, setActiveTab] = useState<ConsoleTab>('dashboard');
@@ -1873,6 +1875,7 @@ export const CreatorsPanel: React.FC = () => {
       count: newLandingLeadsCount,
     },
     { id: 'landing_cms', label: 'Landing Page CMS', icon: Globe2 },
+    { id: 'gateways', label: 'SMS & Email Gateways', icon: Send },
     { id: 'profile', label: 'Profile & Sign Out', icon: User },
   ];
 
@@ -4414,6 +4417,14 @@ export const CreatorsPanel: React.FC = () => {
                 </select>
                 <button
                   type="button"
+                  onClick={() => setActiveTab('gateways')}
+                  className="px-3 py-2 rounded-xl bg-[#EFEDFF] dark:bg-[#25254A] text-[#6D5CF2] dark:text-[#A594FD] text-xs font-bold hover:opacity-90 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>API Keys</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => loadConsoleData(true)}
                   className="px-3 py-2 rounded-xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] text-xs font-bold hover:bg-slate-50 flex items-center gap-1.5 cursor-pointer"
                 >
@@ -4609,6 +4620,17 @@ export const CreatorsPanel: React.FC = () => {
               </div>
             )}
           </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* MODULE 11b: PLATFORM SMS & EMAIL GATEWAYS (ARKESEL + RESEND) */}
+        {/* ============================================================== */}
+        {activeTab === 'gateways' && (
+          <PlatformGatewaysPanel
+            getConsoleHeaders={getConsoleHeaders}
+            showToast={showToast}
+            defaultTestEmail={currentUser?.email || ''}
+          />
         )}
 
         {/* ============================================================== */}

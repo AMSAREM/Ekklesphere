@@ -488,10 +488,13 @@ export interface Donation {
 export interface AuditLogItem {
   id: string;
   actor: string;
+  actorRole?: string;
   action: string;
   entityType: string;
+  targetId?: string;
   timestamp: string;
   details: string;
+  metadata?: Record<string, unknown>;
 }
 
 export interface SystemSettings {
