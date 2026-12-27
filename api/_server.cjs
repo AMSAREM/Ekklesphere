@@ -8881,6 +8881,12 @@ var PlatformStore = class {
       dateOfMarriage: row.date_of_marriage ?? custom.dateOfMarriage,
       dateOfSalvation: row.date_of_salvation ?? custom.dateOfSalvation,
       dateOfMembership: row.date_of_membership ?? custom.dateOfMembership ?? (row.joined_at ? String(row.joined_at).slice(0, 10) : void 0),
+      joinedOn: (() => {
+        const rawJoined = row.joined_at || row.created_at || row.date_of_membership || custom.dateOfMembership || custom.joinedOn;
+        return typeof rawJoined === "string" && rawJoined.trim() ? rawJoined.trim().slice(0, 10) : "";
+      })(),
+      createdAt: typeof row.created_at === "string" && row.created_at.trim() ? row.created_at.trim() : typeof row.joined_at === "string" && row.joined_at.trim() ? row.joined_at.trim() : void 0,
+      avatarInitials: `${String(firstName)[0] || "M"}${String(lastName)[0] || "M"}`.toUpperCase(),
       autoCheckinOptedIn: custom.autoCheckinOptedIn ?? true,
       consecutiveAbsences: typeof custom.consecutiveAbsences === "number" ? custom.consecutiveAbsences : 0,
       role: mapSupabaseRoleToChurchRole(
@@ -9059,10 +9065,11 @@ var PlatformStore = class {
       if (error || !data) {
         throw new Error(`Failed to create member in Supabase: ${error?.message || "Unknown error"}`);
       }
+      const mappedCreated = this.mapSupabaseMemberRow(orgId, data);
       createdMember = {
-        ...this.mapSupabaseMemberRow(orgId, data),
+        ...mappedCreated,
         avatarInitials: `${firstName[0] || "M"}${lastName[0] || "M"}`.toUpperCase(),
-        joinedOn: payload.dateOfMembership || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)
+        joinedOn: payload.dateOfMembership || mappedCreated.joinedOn || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)
       };
     } else {
       const newMember = {
@@ -10271,8 +10278,9 @@ var PlatformStore = class {
   async listAuditLogs(filters) {
     this.assertDatabaseAvailable();
     const limit = Math.min(500, Math.max(1, filters?.limit || 150));
-    if (this.supabase) {
-      let query = this.supabase.from("audit_log").select("*").order("created_at", { ascending: false }).limit(limit);
+    const sb = this.activeSupabase;
+    if (sb) {
+      let query = sb.from("audit_log").select("*").order("created_at", { ascending: false }).limit(limit);
       if (filters?.organizationId) query = query.eq("organization_id", filters.organizationId.toLowerCase());
       if (filters?.action) query = query.ilike("action", `%${filters.action}%`);
       if (filters?.actorEmail) query = query.ilike("actor_email", `%${filters.actorEmail}%`);
@@ -23343,7 +23351,7 @@ app.post(
         duplicateMode,
         dryRun
       });
-      if (!dryRun && (result.summary?.imported > 0 || result.summary?.updated > 0)) {
+      if (!dryRun && (result.importedCount > 0 || result.updatedCount > 0)) {
         await platformStore.appendAuditLog({
           organizationId: req.organizationId,
           actorId: req.user?.id || null,
@@ -23352,12 +23360,12 @@ app.post(
           action: "members.imported",
           targetType: "Person",
           targetId: req.organizationId,
-          reason: `Imported ${result.summary?.imported || 0} new member(s)${result.summary?.updated ? `, updated ${result.summary.updated}` : ""}`,
+          reason: `Imported ${result.importedCount} new member(s)${result.updatedCount ? `, updated ${result.updatedCount}` : ""}`,
           metadata: {
             actorName: req.user?.name || req.user?.email || "Administrator",
-            imported: result.summary?.imported || 0,
-            updated: result.summary?.updated || 0,
-            skipped: result.summary?.skipped || 0
+            imported: result.importedCount,
+            updated: result.updatedCount,
+            skipped: result.skippedCount
           },
           ipAddress: getClientIpKey(req)
         }).catch(() => {
@@ -23498,7 +23506,56 @@ app.put(
       body.status = parsedStatus;
     }
     try {
+      const hasVisitorOrStatusChange = body.status !== void 0 || body.howHeard !== void 0 || body.invitedBy !== void 0 || body.prayerRequest !== void 0 || body.visitChannel !== void 0 || body.preferredVisitTime !== void 0;
+      const previous = hasVisitorOrStatusChange ? (await platformStore.getMembers(req.organizationId).catch(() => [])).find(
+        (m) => String(m.id) === String(req.params.id)
+      ) : void 0;
       const updated = await platformStore.updateMember(req.organizationId, req.params.id, body);
+      const prevStatus = String(previous?.status || "").toLowerCase();
+      const nextStatus = String(updated?.status || "").toLowerCase();
+      const fullName = `${updated?.firstName || previous?.firstName || ""} ${updated?.lastName || previous?.lastName || ""}`.trim() || "Person";
+      if (prevStatus === "visitor" && nextStatus === "member") {
+        await platformStore.appendAuditLog({
+          organizationId: req.organizationId,
+          actorId: req.user?.id || null,
+          actorEmail: req.user?.email || "admin@ekklesphere.church",
+          actorRole: req.user?.role || "admin",
+          action: "visitor.converted",
+          targetType: "Person",
+          targetId: String(updated?.id || req.params.id),
+          reason: `Visitor converted to member: ${fullName}`,
+          metadata: {
+            fullName,
+            actorName: req.user?.name || req.user?.email || "Administrator",
+            previousStatus: "visitor",
+            status: "member",
+            groupName: updated?.groupName || ""
+          },
+          ipAddress: getClientIpKey(req)
+        }).catch(() => {
+        });
+      } else if (hasVisitorOrStatusChange && (prevStatus === "visitor" || nextStatus === "visitor")) {
+        await platformStore.appendAuditLog({
+          organizationId: req.organizationId,
+          actorId: req.user?.id || null,
+          actorEmail: req.user?.email || "admin@ekklesphere.church",
+          actorRole: req.user?.role || "admin",
+          action: "visitor.updated",
+          targetType: "Person",
+          targetId: String(updated?.id || req.params.id),
+          reason: `Visitor record updated: ${fullName}`,
+          metadata: {
+            fullName,
+            actorName: req.user?.name || req.user?.email || "Administrator",
+            status: nextStatus || "visitor",
+            groupName: updated?.groupName || "",
+            invitedBy: updated?.invitedBy || "",
+            visitChannel: updated?.visitChannel || ""
+          },
+          ipAddress: getClientIpKey(req)
+        }).catch(() => {
+        });
+      }
       return res.status(200).json(updated);
     } catch (err) {
       return res.status(err?.status || 404).json({

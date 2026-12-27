@@ -7930,6 +7930,24 @@ class PlatformStore {
         row.date_of_membership ??
         custom.dateOfMembership ??
         (row.joined_at ? String(row.joined_at).slice(0, 10) : undefined),
+      joinedOn: (() => {
+        const rawJoined =
+          row.joined_at ||
+          row.created_at ||
+          row.date_of_membership ||
+          custom.dateOfMembership ||
+          custom.joinedOn;
+        return typeof rawJoined === 'string' && rawJoined.trim()
+          ? rawJoined.trim().slice(0, 10)
+          : '';
+      })(),
+      createdAt:
+        typeof row.created_at === 'string' && row.created_at.trim()
+          ? row.created_at.trim()
+          : typeof row.joined_at === 'string' && row.joined_at.trim()
+          ? row.joined_at.trim()
+          : undefined,
+      avatarInitials: `${String(firstName)[0] || 'M'}${String(lastName)[0] || 'M'}`.toUpperCase(),
       autoCheckinOptedIn: custom.autoCheckinOptedIn ?? true,
       consecutiveAbsences:
         typeof custom.consecutiveAbsences === 'number' ? custom.consecutiveAbsences : 0,
@@ -8175,11 +8193,14 @@ class PlatformStore {
         throw new Error(`Failed to create member in Supabase: ${error?.message || 'Unknown error'}`);
       }
 
+      const mappedCreated = this.mapSupabaseMemberRow(orgId, data);
       createdMember = {
-        ...this.mapSupabaseMemberRow(orgId, data),
+        ...mappedCreated,
         avatarInitials: `${firstName[0] || 'M'}${lastName[0] || 'M'}`.toUpperCase(),
         joinedOn:
-          payload.dateOfMembership || new Date().toISOString().slice(0, 10),
+          payload.dateOfMembership ||
+          mappedCreated.joinedOn ||
+          new Date().toISOString().slice(0, 10),
       };
     } else {
       const newMember = {
@@ -9895,8 +9916,9 @@ class PlatformStore {
     this.assertDatabaseAvailable();
     const limit = Math.min(500, Math.max(1, filters?.limit || 150));
 
-    if (this.supabase) {
-      let query = this.supabase
+    const sb = this.activeSupabase;
+    if (sb) {
+      let query = sb
         .from('audit_log')
         .select('*')
         .order('created_at', { ascending: false })

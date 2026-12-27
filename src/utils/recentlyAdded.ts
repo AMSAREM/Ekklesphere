@@ -191,6 +191,12 @@ export function formatAdditionActionLabel(action?: string | null): string {
   if (normalized === 'visitor.added' || normalized === 'visitor registered' || normalized === 'visitor.captured' || normalized === 'visitor.created') {
     return 'New visitor added';
   }
+  if (normalized === 'visitor.updated') {
+    return 'Visitor updated';
+  }
+  if (normalized === 'visitor.converted') {
+    return 'Visitor converted to member';
+  }
   if (normalized === 'members.imported') {
     return 'Members imported';
   }

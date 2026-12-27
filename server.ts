@@ -5523,7 +5523,72 @@ app.put(
     }
 
     try {
+      const hasVisitorOrStatusChange =
+        body.status !== undefined ||
+        body.howHeard !== undefined ||
+        body.invitedBy !== undefined ||
+        body.prayerRequest !== undefined ||
+        body.visitChannel !== undefined ||
+        body.preferredVisitTime !== undefined;
+      const previous = hasVisitorOrStatusChange
+        ? (await platformStore.getMembers(req.organizationId!).catch(() => [])).find(
+            (m) => String(m.id) === String(req.params.id)
+          )
+        : undefined;
+
       const updated = await platformStore.updateMember(req.organizationId!, req.params.id, body);
+
+      const prevStatus = String(previous?.status || '').toLowerCase();
+      const nextStatus = String(updated?.status || '').toLowerCase();
+      const fullName =
+        `${updated?.firstName || previous?.firstName || ''} ${updated?.lastName || previous?.lastName || ''}`.trim() ||
+        'Person';
+
+      if (prevStatus === 'visitor' && nextStatus === 'member') {
+        await platformStore
+          .appendAuditLog({
+            organizationId: req.organizationId!,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || 'admin@ekklesphere.church',
+            actorRole: req.user?.role || 'admin',
+            action: 'visitor.converted',
+            targetType: 'Person',
+            targetId: String(updated?.id || req.params.id),
+            reason: `Visitor converted to member: ${fullName}`,
+            metadata: {
+              fullName,
+              actorName: req.user?.name || req.user?.email || 'Administrator',
+              previousStatus: 'visitor',
+              status: 'member',
+              groupName: updated?.groupName || '',
+            },
+            ipAddress: getClientIpKey(req),
+          })
+          .catch(() => {});
+      } else if (hasVisitorOrStatusChange && (prevStatus === 'visitor' || nextStatus === 'visitor')) {
+        await platformStore
+          .appendAuditLog({
+            organizationId: req.organizationId!,
+            actorId: req.user?.id || null,
+            actorEmail: req.user?.email || 'admin@ekklesphere.church',
+            actorRole: req.user?.role || 'admin',
+            action: 'visitor.updated',
+            targetType: 'Person',
+            targetId: String(updated?.id || req.params.id),
+            reason: `Visitor record updated: ${fullName}`,
+            metadata: {
+              fullName,
+              actorName: req.user?.name || req.user?.email || 'Administrator',
+              status: nextStatus || 'visitor',
+              groupName: updated?.groupName || '',
+              invitedBy: updated?.invitedBy || '',
+              visitChannel: updated?.visitChannel || '',
+            },
+            ipAddress: getClientIpKey(req),
+          })
+          .catch(() => {});
+      }
+
       return res.status(200).json(updated);
     } catch (err: any) {
       return res.status(err?.status || 404).json({

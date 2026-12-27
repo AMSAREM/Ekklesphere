@@ -267,7 +267,19 @@ function normalizePersonRecord(input: Partial<Person> | Record<string, unknown>)
     status: normalizeMemberStatus(raw.status),
     consecutiveAbsences: typeof raw.consecutiveAbsences === 'number' ? raw.consecutiveAbsences : 0,
     autoCheckinOptedIn: Boolean(raw.autoCheckinOptedIn ?? raw.auto_checkin_opted_in ?? false),
-    joinedOn: String(raw.joinedOn ?? raw.joined_on ?? new Date().toISOString().split('T')[0]),
+    joinedOn: (() => {
+      const candidate =
+        raw.joinedOn ??
+        raw.joined_on ??
+        raw.joined_at ??
+        raw.created_at ??
+        raw.dateOfMembership ??
+        raw.date_of_membership;
+      if (typeof candidate === 'string' && candidate.trim()) {
+        return candidate.trim().slice(0, 10);
+      }
+      return new Date().toISOString().split('T')[0];
+    })(),
   };
 }
 
