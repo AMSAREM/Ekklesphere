@@ -23,7 +23,7 @@ import {
   EyeOff,
   MessageSquare,
 } from 'lucide-react';
-import { ChurchRole } from '../../lib/auth';
+import type { ChurchRole } from '../../lib/auth';
 import { CHURCH_PORTFOLIO_OPTIONS, CHURCH_PORTFOLIOS } from '../constants/portfolios';
 import { ContactCallButton } from './common/ContactCallButton';
 import { PilotCredentialSmsModal } from './admin/PilotCredentialSmsModal';
@@ -404,6 +404,13 @@ export const UserManagement: React.FC = () => {
 
   const handleSaveCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreateUsers) {
+      const msg =
+        'Read-only access: Only a Church Administrator, Super Admin, or Creator can issue or modify login credentials.';
+      setErrorMsg(msg);
+      showToast(msg);
+      return;
+    }
     setErrorMsg(null);
     setProvisionedCred(null);
 
@@ -757,6 +764,24 @@ export const UserManagement: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Read-only Role Notice (e.g., Pastor) */}
+      {!canCreateUsers && (
+        <div
+          role="status"
+          className="p-3.5 sm:p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 flex items-start gap-3 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-bold">
+              View-Only Access ({ROLE_LABELS[currentUser?.role || 'pastor'] || currentUser?.role})
+            </p>
+            <p className="text-amber-800 dark:text-amber-300 leading-relaxed">
+              Your account can inspect directory login status, but issuing or resetting passwords, changing access roles, suspending, deleting accounts, and sending credential SMS require a <strong>Church Administrator</strong> (or Platform Super Admin / Creator). Ask an existing admin or the platform creator to update your role if you need credential-management permissions.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Live Credential Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 min-w-0 w-full">

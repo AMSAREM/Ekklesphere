@@ -687,6 +687,8 @@ export function hasPastoralOversightAccess(
   );
 }
 
+export { isSeniorPastorDesignation, isSeniorPastorUser } from '../src/shared/roleHelpers.ts';
+
 export function canCheckinAttendance(role?: ChurchRole): boolean {
   return (
     role === 'super_admin' ||

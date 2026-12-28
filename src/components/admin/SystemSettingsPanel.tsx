@@ -58,6 +58,7 @@ import {
 import { resolveMemberBirthFields } from '../../utils/birthMonth';
 import { getSettingsTabSeo } from '../../shared/seoConfig';
 import { usePageSeo } from '../../utils/seoManager';
+import { isSeniorPastorUser } from '../../shared/roleHelpers';
 import {
   Building2,
   Radio,
@@ -173,6 +174,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
     currentUser?.role === 'admin' ||
     currentUser?.role === 'super_admin' ||
     currentUser?.role === 'creator';
+  const isSeniorPastor = isSeniorPastorUser(currentUser);
+  const canEditSettings = isSettingsAdmin || isSeniorPastor;
+  const canManageBilling = isSettingsAdmin || currentUser?.role === 'finance' || isSeniorPastor;
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(
     requestedSettingsTab?.tab || 'general'
@@ -220,7 +224,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   const [upgradeReference, setUpgradeReference] = useState('');
 
   const loadBillingDetails = useCallback(async () => {
-    if (!isSessionVerified || !currentUser?.token || !isSettingsAdmin) return;
+    if (!isSessionVerified || !currentUser?.token || !canManageBilling) return;
     setIsLoadingBilling(true);
     try {
       const res = await fetch('/api/organisation/plans', {
@@ -243,7 +247,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
     } finally {
       setIsLoadingBilling(false);
     }
-  }, [isSessionVerified, currentUser?.token, isSettingsAdmin]);
+  }, [isSessionVerified, currentUser?.token, canManageBilling, handleUnauthorizedSession]);
 
   useEffect(() => {
     loadBillingDetails();
@@ -251,6 +255,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
 
   const handleUpgradePlan = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canManageBilling) {
+      showToast('Only a Church Administrator, Senior Pastor, or Finance Officer can upgrade the organisation plan.');
+      return;
+    }
     const token =
       currentUser?.token ||
       (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
@@ -767,8 +775,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
 
   const handleSaveCustomCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSettingsAdmin) {
-      showToast('Only administrators can create or edit group categories.');
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can create or edit group categories.');
       return;
     }
 
@@ -834,8 +842,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleDeleteCustomCategory = async (categoryId: string) => {
-    if (!isSettingsAdmin) {
-      showToast('Only administrators can remove custom categories.');
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can remove custom categories.');
       return;
     }
     const groupsUsingCategory = churchGroups.filter((g) => g.category === categoryId).length;
@@ -868,8 +876,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleInlineCreateCategory = async () => {
-    if (!isSettingsAdmin) {
-      showToast('Only administrators can create group categories.');
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can create group categories.');
       return;
     }
     const cleanLabel = inlineCatLabel.trim().replace(/\s+/g, ' ');
@@ -1159,8 +1167,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   }, []);
 
   const handleSaveCustomTemplate = async () => {
-    if (!isSettingsAdmin) {
-      showToast('Only administrators can create or edit church message templates.');
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can create or edit church message templates.');
       return;
     }
     const cleanName = tplName.trim().replace(/\s+/g, ' ');
@@ -1221,8 +1229,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleDeleteCustomTemplate = async (templateId: string) => {
-    if (!isSettingsAdmin) {
-      showToast('Only administrators can delete church message templates.');
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can delete church message templates.');
       return;
     }
     const target = customMessageTemplates.find((t) => t.id === templateId);
@@ -1247,8 +1255,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleLoadStarterTemplates = async () => {
-    if (!isSettingsAdmin) {
-      showToast('Only administrators can add church message templates.');
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can add church message templates.');
       return;
     }
     const existingNames = new Set(customMessageTemplates.map((t) => t.name.toLowerCase()));
@@ -1358,8 +1366,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
 
   const handleSave = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!isSettingsAdmin) {
-      showToast('Access Denied: Only administrators can modify church geofence parameters.');
+    if (!canEditSettings) {
+      showToast('Access Denied: Only administrators or Senior Pastors can modify church settings.');
       return;
     }
     const committedOuter = parseDraftOrClamp(outerGeofenceDraft, formData.outerGeofenceMeters, 50, 5000);
@@ -1435,6 +1443,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleCaptureCurrentPremiseGps = () => {
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can update the church premise GPS pin.');
+      return;
+    }
     if (!navigator.geolocation) {
       setGpsCaptureError('Browser geolocation is not available on this device.');
       return;
@@ -1487,6 +1499,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleSaveManualCoordinates = async () => {
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can pin or change campus coordinates.');
+      return;
+    }
     const parsedLat = Number(latInput);
     const parsedLng = Number(lngInput);
     if (
@@ -1534,6 +1550,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleResolveSharedMapLink = async () => {
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can pin campus coordinates from a shared map link.');
+      return;
+    }
     if (!sharedMapLink.trim()) {
       setGpsCaptureError('Paste a shared Google Maps or WhatsApp location link first.');
       return;
@@ -1605,6 +1625,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleClearPremise = async () => {
+    if (!canEditSettings) {
+      showToast('Only administrators or Senior Pastors can clear the church premise GPS pin.');
+      return;
+    }
     await clearChurchPremiseLocation();
     setLatInput('');
     setLngInput('');
@@ -1624,6 +1648,10 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   };
 
   const handleReset = async () => {
+    if (!isSettingsAdmin) {
+      showToast('Only administrators can reset church system settings.');
+      return;
+    }
     if (!confirmReset) {
       setConfirmReset(true);
       setTimeout(() => setConfirmReset(false), 4000);
@@ -1640,7 +1668,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   const handleToggleGeofenceActivation = async (enabled: boolean) => {
     const nextForm: SystemSettings = { ...formData, geofenceEnabled: enabled };
     setFormData(nextForm);
-    if (!isSettingsAdmin) {
+    if (!canEditSettings) {
       hasChangesRef.current = true;
       setHasChanges(true);
       return;
@@ -1703,8 +1731,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             {isConfigured && !isGeofenceEnabled && (
               <button
                 type="button"
+                disabled={!canEditSettings}
                 onClick={() => handleToggleGeofenceActivation(true)}
-                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+                className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 <span>Activate Geofence Now</span>
@@ -1713,8 +1742,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             <button
               type="button"
               onClick={handleCaptureCurrentPremiseGps}
-              disabled={isCapturingGps}
-              className="px-4 py-2.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5b4be0] text-white text-xs font-bold shadow-sm flex items-center gap-2 transition-all cursor-pointer active:scale-95 disabled:opacity-60"
+              disabled={isCapturingGps || !canEditSettings}
+              className="px-4 py-2.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5b4be0] text-white text-xs font-bold shadow-sm flex items-center gap-2 transition-all cursor-pointer active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Navigation className={`w-3.5 h-3.5 ${isCapturingGps ? 'animate-spin' : ''}`} />
               <span>
@@ -1728,8 +1757,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             {isConfigured && (
               <button
                 type="button"
+                disabled={!canEditSettings}
                 onClick={handleClearPremise}
-                className="px-3 py-2.5 rounded-xl bg-white dark:bg-[#14142E] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-xs font-bold transition-all cursor-pointer"
+                className="px-3 py-2.5 rounded-xl bg-white dark:bg-[#14142E] hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-900/50 text-xs font-bold transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Clear Pin
               </button>
@@ -1783,8 +1813,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             <button
               type="button"
               onClick={handleResolveSharedMapLink}
-              disabled={isResolvingMapLink}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60"
+              disabled={isResolvingMapLink || !canEditSettings}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>{isResolvingMapLink ? 'Resolving...' : 'Extract & Pin Link'}</span>
@@ -1846,8 +1876,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           </div>
           <button
             type="button"
+            disabled={!canEditSettings}
             onClick={handleSaveManualCoordinates}
-            className="px-4 py-2 rounded-xl bg-[#1D1B3A] dark:bg-[#2A2A55] hover:bg-[#2b2855] text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 h-[34px]"
+            className="px-4 py-2 rounded-xl bg-[#1D1B3A] dark:bg-[#2A2A55] hover:bg-[#2b2855] text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 h-[34px] disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <Save className="w-3.5 h-3.5" />
             <span>Pin Coordinates</span>
@@ -2129,8 +2160,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           )}
           <button
             type="button"
+            disabled={!isSettingsAdmin}
             onClick={handleReset}
-            className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+            className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
               confirmReset
                 ? 'bg-rose-600 text-white border-rose-600'
                 : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-slate-200 dark:hover:bg-white/10 text-[#666A86] dark:text-[#A9ACC8] border-[#E9EBF5] dark:border-[#2D2D55]'
@@ -2141,9 +2173,9 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           </button>
           <button
             type="button"
-            disabled={isSyncingSystemSettings}
+            disabled={isSyncingSystemSettings || !canEditSettings}
             onClick={() => handleSave()}
-            className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-60 ${
+            className={`min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl text-xs font-bold transition-colors duration-150 flex items-center gap-1.5 whitespace-nowrap cursor-pointer shadow-sm disabled:opacity-50 disabled:cursor-not-allowed ${
               hasChanges
                 ? 'bg-[#6D5CF2] hover:bg-[#5b4be0] text-white'
                 : 'bg-[#6D5CF2]/90 hover:bg-[#6D5CF2] text-white'
@@ -2164,6 +2196,45 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
           )}
         </div>
       </div>
+
+      {!isSettingsAdmin && (
+        <div
+          role="status"
+          className={`p-3.5 sm:p-4 rounded-2xl border flex items-start gap-3 text-xs ${
+            isSeniorPastor
+              ? 'bg-[#EFEDFF]/70 dark:bg-[#24204E]/70 border-[#6D5CF2]/30 text-[#1D1B3A] dark:text-[#F2F2FA]'
+              : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/50 text-amber-900 dark:text-amber-200'
+          }`}
+        >
+          <Shield
+            className={`w-4 h-4 shrink-0 mt-0.5 ${
+              isSeniorPastor ? 'text-[#6D5CF2] dark:text-[#9D90FF]' : 'text-amber-600 dark:text-amber-400'
+            }`}
+          />
+          <div className="space-y-0.5">
+            <p className="font-bold">
+              {isSeniorPastor
+                ? 'Senior Pastor Leadership Access'
+                : `Read-Only Settings (${currentUser?.role ? currentUser.role.replace('_', ' ') : 'viewer'})`}
+            </p>
+            <p
+              className={`leading-relaxed ${
+                isSeniorPastor ? 'text-[#666A86] dark:text-[#A9ACC8]' : 'text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              {isSeniorPastor ? (
+                <>
+                  You can update church settings, campus GPS pins, categories, message templates, and subscription upgrades. <strong>Reset Defaults</strong>, raw gateway API keys, and user login credentials remain restricted to <strong>Church Administrators</strong>.
+                </>
+              ) : (
+                <>
+                  Only a <strong>Church Administrator</strong> (or Platform Super Admin / Creator) can modify all church settings, gateway API keys, or user credentials. <strong>Senior Pastors</strong> can edit church settings, campus GPS pins, and subscription upgrades.
+                </>
+              )}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Settings Navigation Tabs */}
       <div
@@ -2564,7 +2635,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                     <BarChart3 className="w-3.5 h-3.5 shrink-0" />
                     <span>Ministry Analytics</span>
                   </button>
-                  {isSettingsAdmin && (
+                  {canEditSettings && (
                     <button
                       type="button"
                       onClick={() => openCategoryModal()}
@@ -2753,7 +2824,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                     </button>
                   );
                 })}
-                {isSettingsAdmin && (
+                {canEditSettings && (
                   <button
                     type="button"
                     onClick={() => openCategoryModal()}
@@ -4275,7 +4346,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                   {customMessageTemplates.length < STARTER_CHURCH_MESSAGE_TEMPLATES.length && (
                     <button
                       type="button"
-                      disabled={isSavingTemplate || !isSettingsAdmin}
+                      disabled={isSavingTemplate || !canEditSettings}
                       onClick={handleLoadStarterTemplates}
                       className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-[#F6F7FC] dark:bg-[#14142E] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] hover:bg-slate-200/70 dark:hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-60"
                     >
@@ -4284,7 +4355,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                   )}
                   <button
                     type="button"
-                    disabled={!isSettingsAdmin}
+                    disabled={!canEditSettings}
                     onClick={openAddTemplateForm}
                     className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
                   >
@@ -4539,7 +4610,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                             <>
                               <button
                                 type="button"
-                                disabled={!isSettingsAdmin}
+                                disabled={!canEditSettings}
                                 onClick={() => openEditTemplateForm(tpl)}
                                 className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#6D5CF2] dark:text-[#9D90FF] hover:bg-[#EFEDFF] dark:hover:bg-[#2A2A55] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                               >
@@ -4548,7 +4619,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                               </button>
                               <button
                                 type="button"
-                                disabled={!isSettingsAdmin}
+                                disabled={!canEditSettings}
                                 onClick={() => setConfirmDeleteTemplateId(tpl.id)}
                                 className="min-h-[36px] px-2.5 py-1 rounded-lg text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                               >
@@ -6008,15 +6079,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             <div className="flex items-center gap-2">
               <button
                 type="button"
+                disabled={!isSettingsAdmin}
                 onClick={handleReset}
-                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white cursor-pointer"
+                className="px-3 py-1.5 rounded-xl text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8] hover:text-[#1D1B3A] dark:hover:text-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                disabled={isSyncingSystemSettings}
-                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] hover:bg-[#5b4be0] text-white flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-60"
+                disabled={isSyncingSystemSettings || !canEditSettings}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#6D5CF2] hover:bg-[#5b4be0] text-white flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>{isSyncingSystemSettings ? 'Saving...' : 'Save System Settings'}</span>
@@ -6243,15 +6315,22 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
               </div>
             </div>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={isUpgradingPlan}
-                className="px-5 py-2.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5b4be0] disabled:opacity-60 text-white text-xs font-extrabold shadow-md shadow-[#6D5CF2]/25 flex items-center gap-2 cursor-pointer transition-all"
-              >
-                <Sparkles className="w-4 h-4" />
-                <span>{isUpgradingPlan ? 'Activating Plan...' : 'Upgrade & Activate Plan'}</span>
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {!canManageBilling && (
+                <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                  Only a Church Administrator, Senior Pastor, or Finance Officer can submit plan upgrades.
+                </p>
+              )}
+              <div className="flex justify-end flex-1">
+                <button
+                  type="submit"
+                  disabled={isUpgradingPlan || !canManageBilling}
+                  className="px-5 py-2.5 rounded-xl bg-[#6D5CF2] hover:bg-[#5b4be0] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-extrabold shadow-md shadow-[#6D5CF2]/25 flex items-center gap-2 cursor-pointer transition-all"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>{isUpgradingPlan ? 'Activating Plan...' : 'Upgrade & Activate Plan'}</span>
+                </button>
+              </div>
             </div>
           </form>
         </div>
@@ -6293,7 +6372,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                   <label className="block font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
                     Group Category <span className="text-rose-500">*</span>
                   </label>
-                  {isSettingsAdmin && (
+                  {canEditSettings && (
                     <button
                       type="button"
                       onClick={() => {
@@ -6308,7 +6387,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                   )}
                 </div>
 
-                {showInlineCategoryCreator && isSettingsAdmin && (
+                {showInlineCategoryCreator && canEditSettings && (
                   <div className="mb-3 p-3 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#6D5CF2]/40 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">

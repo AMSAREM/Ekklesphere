@@ -66,6 +66,7 @@ import { ServiceQrModal, ServiceQrTarget } from './ServiceQrModal';
 import { PastoralCareMonitorPanel } from './PastoralCareMonitorPanel';
 import { ProgramOutlinesPanel } from './ProgramOutlinesPanel';
 import { AnnualCalendarPanel } from './AnnualCalendarPanel';
+import { SmsCreditsAdminPanel } from './SmsCreditsAdminPanel';
 import { buildEventReminderMessage } from '../../shared/annualCalendar';
 import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
 import { ChurchGroupCategory, Person } from '../../types/ekklesphere';
@@ -92,6 +93,7 @@ type AdminNavTab =
   | 'pastoral'
   | 'integrations'
   | 'proximity'
+  | 'sms_credits'
   | 'settings';
 
 type DashboardSectionFilter = 'all' | 'analytics' | 'operations';
@@ -309,8 +311,11 @@ export const AdminDashboard: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<AdminNavTab>('dashboard');
   usePageSeo(
-    getAdminTabSeo(activeTab, systemSettings.churchName),
-    activeTab !== 'settings' && activeTab !== 'proximity'
+    getAdminTabSeo(
+      activeTab === 'sms_credits' ? 'settings' : activeTab,
+      systemSettings.churchName
+    ),
+    activeTab !== 'settings' && activeTab !== 'proximity' && activeTab !== 'sms_credits'
   );
   const [sectionFilter, setSectionFilter] = useState<DashboardSectionFilter>('all');
   const [insightsInitialTab, setInsightsInitialTab] = useState<
@@ -430,6 +435,7 @@ export const AdminDashboard: React.FC = () => {
         | 'pastoral'
         | 'integrations'
         | 'proximity'
+        | 'sms_credits'
         | 'settings'
     ) => {
       setIsQuickActionsOpen(false);
@@ -997,6 +1003,26 @@ export const AdminDashboard: React.FC = () => {
           </button>
           <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
             Year Calendar
+          </span>
+        </div>
+
+        {/* Desktop #5d: SMS Credits & Bundles */}
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+          <button
+            type="button"
+            onClick={() => navigateTab('sms_credits')}
+            aria-label="SMS Credits & Reselling"
+            aria-current={activeTab === 'sms_credits' ? 'page' : undefined}
+            className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
+              activeTab === 'sms_credits'
+                ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
+                : 'text-white/85 hover:text-white hover:bg-white/15'
+            }`}
+          >
+            <Wallet className="w-4.5 h-4.5 shrink-0" />
+          </button>
+          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
+            SMS Credits
           </span>
         </div>
 
@@ -3101,6 +3127,12 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
+        {activeTab === 'sms_credits' && (
+          <div className="mt-4">
+            <SmsCreditsAdminPanel />
+          </div>
+        )}
+
         {(activeTab === 'settings' || activeTab === 'proximity') && (
           <div className="mt-4">
             <SystemSettingsPanel />
@@ -3537,6 +3569,32 @@ export const AdminDashboard: React.FC = () => {
                   </span>
                   <span className="block text-[11px] text-white/80 leading-tight truncate mt-0.5">
                     SMS, email &amp; push
+                  </span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsQuickActionsOpen(false);
+                  navigateTab('sms_credits');
+                }}
+                aria-current={activeTab === 'sms_credits' ? 'page' : undefined}
+                className={`min-h-[56px] flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                  activeTab === 'sms_credits'
+                    ? 'bg-[#EFEDFF] dark:bg-[#2B295F] border-[#6D5CF2] text-[#6D5CF2] dark:text-white'
+                    : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border-[#E9EBF5] dark:border-[#2D2D55]'
+                }`}
+              >
+                <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                  <Wallet className="w-4.5 h-4.5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                    SMS Credits
+                  </span>
+                  <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                    Pool, bundles &amp; sends
                   </span>
                 </span>
               </button>

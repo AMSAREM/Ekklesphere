@@ -1,0 +1,1643 @@
+// src/server/smsCreditsStore.ts
+// Transaction-safe SMS Credit Reselling Persistence Layer.
+// - When SUPABASE_URL & SUPABASE_SERVICE_ROLE_KEY are set (outside Vitest),
+//   every mutation executes via PostgreSQL SECURITY DEFINER RPC functions
+//   using SELECT ... FOR UPDATE row locking.
+// - Otherwise (preview / automated tests), uses an exact-semantics backing
+//   store serialized with per-organisation async mutexes so concurrent
+//   requests never race or overspend.
+
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { randomUUID } from 'crypto';
+import {
+  STARTER_SMS_BUNDLES,
+  type SmsBundle,
+  type SmsLedgerEntry,
+  type SmsManualAllocation,
+  type SmsMessageStatus,
+  type SmsOrder,
+  type SmsPoolSummary,
+  type SmsResoldMessage,
+  type SmsWallet,
+} from '../shared/smsCredits.ts';
+
+type AllocationSlice = { allocationId: string; credits: number };
+
+interface InternalPool {
+  organizationId: string;
+  availableCredits: number;
+  reservedCredits: number;
+  lowPoolThreshold: number;
+  dailyUserCap: number | null;
+  defaultSenderId: string | null;
+  updatedAt: string;
+}
+
+interface InternalMessage extends SmsResoldMessage {
+  manualAllocationsUsed: AllocationSlice[];
+}
+
+export class SmsCreditsError extends Error {
+  public code: string;
+  public status: number;
+
+  constructor(code: string, message: string, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function mapBundleRow(r: any): SmsBundle {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    code: String(r.code),
+    name: String(r.name),
+    description: r.description ?? null,
+    credits: Number(r.credits),
+    priceMinor: Number(r.price_minor),
+    currency: String(r.currency || 'GHS').toUpperCase(),
+    isActive: Boolean(r.is_active),
+    sortOrder: Number(r.sort_order ?? 0),
+  };
+}
+
+function mapWalletRow(r: any): SmsWallet {
+  const purchased = Number(r.purchased_credits ?? 0);
+  const manual = Number(r.manual_credits ?? 0);
+  return {
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    purchasedCredits: purchased,
+    manualCredits: manual,
+    balance: Number(r.balance ?? purchased + manual),
+    updatedAt: String(r.updated_at || new Date().toISOString()),
+  };
+}
+
+function mapOrderRow(r: any): SmsOrder {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    bundleId: String(r.bundle_id),
+    bundleCode: String(r.bundle_code),
+    credits: Number(r.credits),
+    amountMinor: Number(r.amount_minor),
+    currency: String(r.currency || 'GHS').toUpperCase(),
+    reference: String(r.reference),
+    idempotencyKey: String(r.idempotency_key),
+    provider: String(r.provider || 'paystack'),
+    authorizationUrl: r.authorization_url ?? null,
+    status: r.status,
+    providerStatus: r.provider_status ?? null,
+    providerChannel: r.provider_channel ?? null,
+    reservedAt: String(r.reserved_at || r.created_at),
+    paidAt: r.paid_at ?? null,
+    failedAt: r.failed_at ?? null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function mapAllocationRow(r: any): SmsManualAllocation {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    adminId: String(r.admin_id),
+    adminEmail: r.admin_email ?? null,
+    credits: Number(r.credits),
+    remainingCredits: Number(r.remaining_credits),
+    reversedCredits: Number(r.reversed_credits),
+    reason: String(r.reason),
+    idempotencyKey: String(r.idempotency_key),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function mapMessageRow(r: any): SmsResoldMessage {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    recipient: String(r.recipient),
+    senderId: String(r.sender_id),
+    message: String(r.message),
+    encoding: r.encoding,
+    segments: Number(r.segments),
+    creditsCharged: Number(r.credits_charged),
+    manualCreditsUsed: Number(r.manual_credits_used ?? 0),
+    purchasedCreditsUsed: Number(r.purchased_credits_used ?? 0),
+    status: r.status,
+    arkeselMessageId: r.arkesel_message_id ?? null,
+    sandbox: Boolean(r.sandbox),
+    idempotencyKey: String(r.idempotency_key),
+    errorCode: r.error_code ?? null,
+    errorMessage: r.error_message ?? null,
+    resolvedBy: r.resolved_by ?? null,
+    resolvedNote: r.resolved_note ?? null,
+    resolvedAt: r.resolved_at ?? null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at),
+  };
+}
+
+function mapLedgerRow(r: any): SmsLedgerEntry {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    entryType: r.entry_type,
+    actorId: r.actor_id ?? null,
+    targetUserId: r.target_user_id ?? null,
+    poolAvailableDelta: Number(r.pool_available_delta ?? 0),
+    poolReservedDelta: Number(r.pool_reserved_delta ?? 0),
+    walletManualDelta: Number(r.wallet_manual_delta ?? 0),
+    walletPurchasedDelta: Number(r.wallet_purchased_delta ?? 0),
+    poolAvailableAfter: Number(r.pool_available_after ?? 0),
+    poolReservedAfter: Number(r.pool_reserved_after ?? 0),
+    walletBalanceAfter:
+      r.wallet_balance_after === null || r.wallet_balance_after === undefined
+        ? null
+        : Number(r.wallet_balance_after),
+    referenceType: String(r.reference_type),
+    referenceId: String(r.reference_id),
+    reason: r.reason ?? null,
+    idempotencyKey: r.idempotency_key ?? null,
+    createdAt: String(r.created_at),
+  };
+}
+
+function translateRpcError(err: any): SmsCreditsError {
+  const msg = String(err?.message || '');
+  if (msg.includes('POOL_INSUFFICIENT')) {
+    return new SmsCreditsError(
+      'POOL_INSUFFICIENT',
+      'The central SMS credit pool does not have enough available credits.',
+      409
+    );
+  }
+  if (msg.includes('INSUFFICIENT_BALANCE')) {
+    return new SmsCreditsError(
+      'INSUFFICIENT_BALANCE',
+      'Insufficient SMS credit balance for this message.',
+      402
+    );
+  }
+  if (msg.includes('DAILY_CAP_EXCEEDED')) {
+    return new SmsCreditsError(
+      'DAILY_CAP_EXCEEDED',
+      'You have reached your daily SMS sending limit.',
+      429
+    );
+  }
+  if (msg.includes('REVERSAL_EXCEEDS_UNUSED_MANUAL')) {
+    return new SmsCreditsError(
+      'REVERSAL_EXCEEDS_UNUSED_MANUAL',
+      'Only unused manually allocated credits can be reversed. Purchased or already-spent credits cannot be removed.',
+      409
+    );
+  }
+  if (msg.includes('PAYMENT_MISMATCH')) {
+    return new SmsCreditsError(
+      'PAYMENT_MISMATCH',
+      'Verified payment amount or currency does not match the order.',
+      400
+    );
+  }
+  if (msg.includes('BUNDLE_NOT_FOUND')) {
+    return new SmsCreditsError('BUNDLE_NOT_FOUND', 'SMS bundle not found or inactive.', 404);
+  }
+  if (msg.includes('ORDER_NOT_FOUND')) {
+    return new SmsCreditsError('ORDER_NOT_FOUND', 'Order not found.', 404);
+  }
+  if (msg.includes('ORDER_ALREADY_FAILED')) {
+    return new SmsCreditsError('ORDER_ALREADY_FAILED', 'Order was already marked failed.', 409);
+  }
+  if (msg.includes('ALLOCATION_NOT_FOUND')) {
+    return new SmsCreditsError('ALLOCATION_NOT_FOUND', 'Manual allocation not found.', 404);
+  }
+  if (msg.includes('MESSAGE_NOT_FOUND')) {
+    return new SmsCreditsError('MESSAGE_NOT_FOUND', 'SMS message record not found.', 404);
+  }
+  if (msg.includes('MESSAGE_NOT_UNKNOWN')) {
+    return new SmsCreditsError(
+      'MESSAGE_NOT_UNKNOWN',
+      'Only messages in unknown status can be resolved manually.',
+      409
+    );
+  }
+  if (msg.includes('INVALID_CREDITS')) {
+    return new SmsCreditsError(
+      'INVALID_CREDITS',
+      'Credits must be a positive whole number.',
+      400
+    );
+  }
+  return new SmsCreditsError('SMS_CREDITS_ERROR', msg || 'SMS credits operation failed.', 500);
+}
+
+class SmsCreditsStore {
+  private supabase: SupabaseClient | null;
+  private isTestRuntime: boolean;
+
+  // Per-organisation async mutex ensuring atomic serialization in memory mode
+  private mutexChains = new Map<string, Promise<void>>();
+
+  // Self-contained backing store (used when Supabase is not configured or in Vitest)
+  private pools = new Map<string, InternalPool>();
+  private bundlesByOrg = new Map<string, SmsBundle[]>();
+  private wallets = new Map<string, SmsWallet>();
+  private ordersByOrg = new Map<string, SmsOrder[]>();
+  private allocationsByOrg = new Map<string, SmsManualAllocation[]>();
+  private messagesByOrg = new Map<string, InternalMessage[]>();
+  private ledgerByOrg = new Map<string, SmsLedgerEntry[]>();
+
+  constructor() {
+    this.isTestRuntime =
+      process.env.VITEST === 'true' ||
+      process.env.NODE_ENV === 'test' ||
+      typeof process.env.VITEST_WORKER_ID === 'string';
+    const url = (process.env.SUPABASE_URL || '').trim();
+    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+    this.supabase =
+      url && serviceKey && !this.isTestRuntime
+        ? createClient(url, serviceKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          })
+        : null;
+  }
+
+  public isUsingSupabase(): boolean {
+    return Boolean(this.supabase);
+  }
+
+  /** Clears all in-memory state (for Vitest isolation only). */
+  public resetForTests(): void {
+    this.pools.clear();
+    this.bundlesByOrg.clear();
+    this.wallets.clear();
+    this.ordersByOrg.clear();
+    this.allocationsByOrg.clear();
+    this.messagesByOrg.clear();
+    this.ledgerByOrg.clear();
+    this.mutexChains.clear();
+  }
+
+  private async withOrgLock<T>(orgId: string, fn: () => Promise<T> | T): Promise<T> {
+    const key = orgId.trim().toLowerCase();
+    const prev = this.mutexChains.get(key) || Promise.resolve();
+    let release!: () => void;
+    const gate = new Promise<void>((res) => {
+      release = res;
+    });
+    this.mutexChains.set(key, prev.then(() => gate));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  private ensurePoolMem(orgId: string): InternalPool {
+    let p = this.pools.get(orgId);
+    if (!p) {
+      p = {
+        organizationId: orgId,
+        availableCredits: 0,
+        reservedCredits: 0,
+        lowPoolThreshold: 500,
+        dailyUserCap: null,
+        defaultSenderId: null,
+        updatedAt: new Date().toISOString(),
+      };
+      this.pools.set(orgId, p);
+    }
+    return p;
+  }
+
+  private ensureWalletMem(orgId: string, userId: string): SmsWallet {
+    const key = `${orgId}:${userId}`;
+    let w = this.wallets.get(key);
+    if (!w) {
+      w = {
+        organizationId: orgId,
+        userId,
+        purchasedCredits: 0,
+        manualCredits: 0,
+        balance: 0,
+        updatedAt: new Date().toISOString(),
+      };
+      this.wallets.set(key, w);
+    }
+    return w;
+  }
+
+  private appendLedgerMem(entry: Omit<SmsLedgerEntry, 'id' | 'createdAt'>): SmsLedgerEntry {
+    const row: SmsLedgerEntry = {
+      ...entry,
+      id: randomUUID(),
+      createdAt: new Date().toISOString(),
+    };
+    const list = this.ledgerByOrg.get(entry.organizationId) || [];
+    list.unshift(row);
+    this.ledgerByOrg.set(entry.organizationId, list);
+    return row;
+  }
+
+  private ensureStarterBundlesMem(orgId: string): SmsBundle[] {
+    let list = this.bundlesByOrg.get(orgId);
+    if (!list) {
+      list = STARTER_SMS_BUNDLES.map((b) => ({
+        id: randomUUID(),
+        organizationId: orgId,
+        code: b.code,
+        name: b.name,
+        description: b.description,
+        credits: b.credits,
+        priceMinor: b.priceMinor,
+        currency: b.currency,
+        isActive: true,
+        sortOrder: b.sortOrder,
+      }));
+      this.bundlesByOrg.set(orgId, list);
+    }
+    return list;
+  }
+
+  private toPoolSummary(p: InternalPool): SmsPoolSummary {
+    return {
+      organizationId: p.organizationId,
+      availableCredits: p.availableCredits,
+      reservedCredits: p.reservedCredits,
+      lowPoolThreshold: p.lowPoolThreshold,
+      isLowPool: p.availableCredits <= p.lowPoolThreshold,
+      dailyUserCap: p.dailyUserCap,
+      defaultSenderId: p.defaultSenderId,
+      updatedAt: p.updatedAt,
+    };
+  }
+
+  public async getPoolSummary(orgId: string): Promise<SmsPoolSummary> {
+    if (this.supabase) {
+      await this.supabase
+        .from('sms_credit_pool')
+        .upsert({ organization_id: orgId }, { onConflict: 'organization_id', ignoreDuplicates: true });
+      const { data, error } = await this.supabase
+        .from('sms_credit_pool')
+        .select('*')
+        .eq('organization_id', orgId)
+        .single();
+      if (error) throw translateRpcError(error);
+      const avail = Number(data.available_credits ?? 0);
+      const thresh = Number(data.low_pool_threshold ?? 500);
+      return {
+        organizationId: orgId,
+        availableCredits: avail,
+        reservedCredits: Number(data.reserved_credits ?? 0),
+        lowPoolThreshold: thresh,
+        isLowPool: avail <= thresh,
+        dailyUserCap: data.daily_user_cap === null ? null : Number(data.daily_user_cap),
+        defaultSenderId: data.default_sender_id ?? null,
+        updatedAt: String(data.updated_at || new Date().toISOString()),
+      };
+    }
+    return this.withOrgLock(orgId, () => this.toPoolSummary(this.ensurePoolMem(orgId)));
+  }
+
+  public async listBundles(orgId: string, includeInactive = false): Promise<SmsBundle[]> {
+    if (this.supabase) {
+      const { data: existing } = await this.supabase
+        .from('sms_bundles')
+        .select('*')
+        .eq('organization_id', orgId)
+        .order('sort_order', { ascending: true });
+
+      if (!existing || existing.length === 0) {
+        const seedRows = STARTER_SMS_BUNDLES.map((b) => ({
+          organization_id: orgId,
+          code: b.code,
+          name: b.name,
+          description: b.description,
+          credits: b.credits,
+          price_minor: b.priceMinor,
+          currency: b.currency,
+          is_active: true,
+          sort_order: b.sortOrder,
+        }));
+        await this.supabase
+          .from('sms_bundles')
+          .upsert(seedRows, { onConflict: 'organization_id,code', ignoreDuplicates: true });
+      }
+
+      let q = this.supabase
+        .from('sms_bundles')
+        .select('*')
+        .eq('organization_id', orgId)
+        .order('sort_order', { ascending: true });
+      if (!includeInactive) q = q.eq('is_active', true);
+      const { data, error } = await q;
+      if (error) throw translateRpcError(error);
+      return (data || []).map(mapBundleRow);
+    }
+
+    return this.withOrgLock(orgId, () => {
+      const list = this.ensureStarterBundlesMem(orgId);
+      return list
+        .filter((b) => includeInactive || b.isActive)
+        .sort((a, b) => a.sortOrder - b.sortOrder)
+        .map((b) => ({ ...b }));
+    });
+  }
+
+  public async upsertBundle(
+    orgId: string,
+    input: {
+      code: string;
+      name: string;
+      description?: string | null;
+      credits: number;
+      priceMinor: number;
+      currency?: string;
+      isActive?: boolean;
+      sortOrder?: number;
+    }
+  ): Promise<SmsBundle> {
+    const code = input.code.trim().toLowerCase();
+    const currency = (input.currency || 'GHS').trim().toUpperCase();
+    if (!Number.isInteger(input.credits) || input.credits <= 0) {
+      throw new SmsCreditsError('INVALID_CREDITS', 'Bundle credits must be a positive integer.');
+    }
+    if (!Number.isInteger(input.priceMinor) || input.priceMinor <= 0) {
+      throw new SmsCreditsError('INVALID_PRICE', 'Bundle price must be a positive integer in minor units.');
+    }
+
+    if (this.supabase) {
+      const { data, error } = await this.supabase
+        .from('sms_bundles')
+        .upsert(
+          {
+            organization_id: orgId,
+            code,
+            name: input.name.trim(),
+            description: input.description ?? null,
+            credits: input.credits,
+            price_minor: input.priceMinor,
+            currency,
+            is_active: input.isActive !== false,
+            sort_order: input.sortOrder ?? 10,
+            updated_at: new Date().toISOString(),
+          },
+          { onConflict: 'organization_id,code' }
+        )
+        .select('*')
+        .single();
+      if (error) throw translateRpcError(error);
+      return mapBundleRow(data);
+    }
+
+    return this.withOrgLock(orgId, () => {
+      const list = this.ensureStarterBundlesMem(orgId);
+      const idx = list.findIndex((b) => b.code === code);
+      const next: SmsBundle = {
+        id: idx >= 0 ? list[idx].id : randomUUID(),
+        organizationId: orgId,
+        code,
+        name: input.name.trim(),
+        description: input.description ?? null,
+        credits: input.credits,
+        priceMinor: input.priceMinor,
+        currency,
+        isActive: input.isActive !== false,
+        sortOrder: input.sortOrder ?? (idx >= 0 ? list[idx].sortOrder : list.length + 1),
+      };
+      if (idx >= 0) list[idx] = next;
+      else list.push(next);
+      return { ...next };
+    });
+  }
+
+  public async updatePoolSettings(
+    orgId: string,
+    patch: {
+      lowPoolThreshold?: number;
+      dailyUserCap?: number | null;
+      defaultSenderId?: string | null;
+    }
+  ): Promise<SmsPoolSummary> {
+    if (this.supabase) {
+      await this.supabase
+        .from('sms_credit_pool')
+        .upsert({ organization_id: orgId }, { onConflict: 'organization_id', ignoreDuplicates: true });
+      const dbPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (patch.lowPoolThreshold !== undefined) dbPatch.low_pool_threshold = patch.lowPoolThreshold;
+      if (patch.dailyUserCap !== undefined) dbPatch.daily_user_cap = patch.dailyUserCap;
+      if (patch.defaultSenderId !== undefined) {
+        dbPatch.default_sender_id = patch.defaultSenderId
+          ? patch.defaultSenderId.trim().slice(0, 11)
+          : null;
+      }
+      const { error } = await this.supabase
+        .from('sms_credit_pool')
+        .update(dbPatch)
+        .eq('organization_id', orgId);
+      if (error) throw translateRpcError(error);
+      return this.getPoolSummary(orgId);
+    }
+
+    return this.withOrgLock(orgId, () => {
+      const p = this.ensurePoolMem(orgId);
+      if (patch.lowPoolThreshold !== undefined) p.lowPoolThreshold = patch.lowPoolThreshold;
+      if (patch.dailyUserCap !== undefined) p.dailyUserCap = patch.dailyUserCap;
+      if (patch.defaultSenderId !== undefined) {
+        p.defaultSenderId = patch.defaultSenderId
+          ? patch.defaultSenderId.trim().slice(0, 11)
+          : null;
+      }
+      p.updatedAt = new Date().toISOString();
+      return this.toPoolSummary(p);
+    });
+  }
+
+  public async getUserWallet(orgId: string, userId: string): Promise<SmsWallet> {
+    if (this.supabase) {
+      const { data } = await this.supabase
+        .from('sms_wallets')
+        .select('*')
+        .eq('organization_id', orgId)
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (!data) {
+        return {
+          organizationId: orgId,
+          userId,
+          purchasedCredits: 0,
+          manualCredits: 0,
+          balance: 0,
+          updatedAt: new Date().toISOString(),
+        };
+      }
+      return mapWalletRow(data);
+    }
+    return this.withOrgLock(orgId, () => ({ ...this.ensureWalletMem(orgId, userId) }));
+  }
+
+  public async getUserDailyUsage(orgId: string, userId: string): Promise<number> {
+    const startOfUtcDay = new Date();
+    startOfUtcDay.setUTCHours(0, 0, 0, 0);
+    const iso = startOfUtcDay.toISOString();
+
+    if (this.supabase) {
+      const { data } = await this.supabase
+        .from('sms_messages')
+        .select('segments, status')
+        .eq('organization_id', orgId)
+        .eq('user_id', userId)
+        .in('status', ['pending', 'sent', 'unknown'])
+        .gte('created_at', iso);
+      return (data || []).reduce((acc, row: any) => acc + Number(row.segments || 0), 0);
+    }
+
+    return this.withOrgLock(orgId, () => {
+      const list = this.messagesByOrg.get(orgId) || [];
+      return list
+        .filter(
+          (m) =>
+            m.userId === userId &&
+            (m.status === 'pending' || m.status === 'sent' || m.status === 'unknown') &&
+            m.createdAt >= iso
+        )
+        .reduce((acc, m) => acc + m.segments, 0);
+    });
+  }
+
+  public async topupPool(params: {
+    orgId: string;
+    adminId: string;
+    credits: number;
+    reason: string;
+    reference?: string;
+    idempotencyKey: string;
+  }): Promise<{ duplicate: boolean; pool: SmsPoolSummary }> {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      throw new SmsCreditsError('INVALID_CREDITS', 'Credits must be a positive whole number.');
+    }
+
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_topup_pool', {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_credits: params.credits,
+        p_reason: params.reason,
+        p_reference: params.reference || '',
+        p_idempotency_key: params.idempotencyKey,
+      });
+      if (error) throw translateRpcError(error);
+      const pool = await this.getPoolSummary(params.orgId);
+      return { duplicate: Boolean(data?.duplicate), pool };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const p = this.ensurePoolMem(params.orgId);
+      const existing = (this.ledgerByOrg.get(params.orgId) || []).find(
+        (l) => l.entryType === 'pool_topup' && l.idempotencyKey === params.idempotencyKey
+      );
+      if (existing) {
+        return { duplicate: true, pool: this.toPoolSummary(p) };
+      }
+
+      p.availableCredits += params.credits;
+      p.updatedAt = new Date().toISOString();
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'pool_topup',
+        actorId: params.adminId,
+        targetUserId: null,
+        poolAvailableDelta: params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: 'pool',
+        referenceId: (params.reference || params.idempotencyKey).trim(),
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey,
+      });
+
+      return { duplicate: false, pool: this.toPoolSummary(p) };
+    });
+  }
+
+  public async createOrderAndReserve(params: {
+    orgId: string;
+    userId: string;
+    bundleId: string;
+    reference: string;
+    idempotencyKey: string;
+  }): Promise<{ duplicate: boolean; order: SmsOrder }> {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_create_order_and_reserve', {
+        p_org_id: params.orgId,
+        p_user_id: params.userId,
+        p_bundle_id: params.bundleId,
+        p_reference: params.reference,
+        p_idempotency_key: params.idempotencyKey,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        order: mapOrderRow(data.order),
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const orders = this.ordersByOrg.get(params.orgId) || [];
+      const existing = orders.find((o) => o.idempotencyKey === params.idempotencyKey);
+      if (existing) {
+        return { duplicate: true, order: { ...existing } };
+      }
+
+      const bundles = this.ensureStarterBundlesMem(params.orgId);
+      const bundle = bundles.find(
+        (b) => (b.id === params.bundleId || b.code === params.bundleId) && b.isActive
+      );
+      if (!bundle) {
+        throw new SmsCreditsError('BUNDLE_NOT_FOUND', 'SMS bundle not found or inactive.', 404);
+      }
+
+      const p = this.ensurePoolMem(params.orgId);
+      if (p.availableCredits < bundle.credits) {
+        throw new SmsCreditsError(
+          'POOL_INSUFFICIENT',
+          'The central SMS credit pool does not have enough available credits.',
+          409
+        );
+      }
+
+      p.availableCredits -= bundle.credits;
+      p.reservedCredits += bundle.credits;
+      p.updatedAt = new Date().toISOString();
+
+      const now = new Date().toISOString();
+      const order: SmsOrder = {
+        id: randomUUID(),
+        organizationId: params.orgId,
+        userId: params.userId,
+        bundleId: bundle.id,
+        bundleCode: bundle.code,
+        credits: bundle.credits,
+        amountMinor: bundle.priceMinor,
+        currency: bundle.currency.toUpperCase(),
+        reference: params.reference,
+        idempotencyKey: params.idempotencyKey,
+        provider: 'paystack',
+        authorizationUrl: null,
+        status: 'reserved',
+        providerStatus: null,
+        providerChannel: null,
+        reservedAt: now,
+        paidAt: null,
+        failedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      orders.unshift(order);
+      this.ordersByOrg.set(params.orgId, orders);
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'order_reserve',
+        actorId: params.userId,
+        targetUserId: params.userId,
+        poolAvailableDelta: -bundle.credits,
+        poolReservedDelta: bundle.credits,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: 'order',
+        referenceId: order.id,
+        reason: `Reserve bundle ${bundle.code}`,
+        idempotencyKey: params.idempotencyKey,
+      });
+
+      return { duplicate: false, order: { ...order } };
+    });
+  }
+
+  public async attachOrderAuthorizationUrl(
+    orgId: string,
+    orderId: string,
+    authorizationUrl: string
+  ): Promise<void> {
+    if (this.supabase) {
+      await this.supabase
+        .from('sms_orders')
+        .update({ authorization_url: authorizationUrl, updated_at: new Date().toISOString() })
+        .eq('id', orderId)
+        .eq('organization_id', orgId);
+      return;
+    }
+    await this.withOrgLock(orgId, () => {
+      const orders = this.ordersByOrg.get(orgId) || [];
+      const order = orders.find((o) => o.id === orderId);
+      if (order) {
+        order.authorizationUrl = authorizationUrl;
+        order.updatedAt = new Date().toISOString();
+      }
+    });
+  }
+
+  public async getOrderByReference(orgId: string, reference: string): Promise<SmsOrder | null> {
+    if (this.supabase) {
+      const { data } = await this.supabase
+        .from('sms_orders')
+        .select('*')
+        .eq('organization_id', orgId)
+        .eq('reference', reference)
+        .maybeSingle();
+      return data ? mapOrderRow(data) : null;
+    }
+    return this.withOrgLock(orgId, () => {
+      const found = (this.ordersByOrg.get(orgId) || []).find((o) => o.reference === reference);
+      return found ? { ...found } : null;
+    });
+  }
+
+  public async settleOrderPaid(params: {
+    orgId: string;
+    reference: string;
+    amountMinor: number;
+    currency: string;
+    channel?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<{ alreadyPaid: boolean; order: SmsOrder; wallet?: SmsWallet }> {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_settle_order_paid', {
+        p_org_id: params.orgId,
+        p_reference: params.reference,
+        p_amount_minor: params.amountMinor,
+        p_currency: params.currency,
+        p_channel: params.channel || null,
+        p_metadata: params.metadata || null,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        alreadyPaid: Boolean(data?.already_paid),
+        order: mapOrderRow(data.order),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const order = (this.ordersByOrg.get(params.orgId) || []).find(
+        (o) => o.reference === params.reference
+      );
+      if (!order) {
+        throw new SmsCreditsError('ORDER_NOT_FOUND', 'Order not found.', 404);
+      }
+      if (order.status === 'paid') {
+        const w = this.ensureWalletMem(params.orgId, order.userId);
+        return { alreadyPaid: true, order: { ...order }, wallet: { ...w } };
+      }
+      if (order.status === 'failed') {
+        throw new SmsCreditsError('ORDER_ALREADY_FAILED', 'Order was already marked failed.', 409);
+      }
+
+      if (
+        Number(params.amountMinor) !== order.amountMinor ||
+        String(params.currency || '').trim().toUpperCase() !== order.currency.toUpperCase()
+      ) {
+        throw new SmsCreditsError(
+          'PAYMENT_MISMATCH',
+          'Verified payment amount or currency does not match the order.',
+          400
+        );
+      }
+
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, order.userId);
+      p.reservedCredits = Math.max(0, p.reservedCredits - order.credits);
+      p.updatedAt = new Date().toISOString();
+
+      w.purchasedCredits += order.credits;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = new Date().toISOString();
+
+      const now = new Date().toISOString();
+      order.status = 'paid';
+      order.providerStatus = 'success';
+      order.providerChannel = params.channel ?? null;
+      order.paidAt = now;
+      order.updatedAt = now;
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'purchase_credit',
+        actorId: 'paystack',
+        targetUserId: order.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: -order.credits,
+        walletManualDelta: 0,
+        walletPurchasedDelta: order.credits,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: 'order',
+        referenceId: order.id,
+        reason: `Verified bundle purchase ${order.bundleCode}`,
+        idempotencyKey: order.reference,
+      });
+
+      return { alreadyPaid: false, order: { ...order }, wallet: { ...w } };
+    });
+  }
+
+  public async failOrderAndRelease(params: {
+    orgId: string;
+    reference: string;
+    providerStatus?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<{ alreadyFailed: boolean; alreadyPaid?: boolean; order: SmsOrder }> {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_fail_order_and_release', {
+        p_org_id: params.orgId,
+        p_reference: params.reference,
+        p_provider_status: params.providerStatus || 'failed',
+        p_metadata: params.metadata || null,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        alreadyFailed: Boolean(data?.already_failed),
+        alreadyPaid: Boolean(data?.already_paid),
+        order: mapOrderRow(data.order),
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const order = (this.ordersByOrg.get(params.orgId) || []).find(
+        (o) => o.reference === params.reference
+      );
+      if (!order) {
+        throw new SmsCreditsError('ORDER_NOT_FOUND', 'Order not found.', 404);
+      }
+      if (order.status === 'failed') {
+        return { alreadyFailed: true, order: { ...order } };
+      }
+      if (order.status === 'paid') {
+        return { alreadyFailed: false, alreadyPaid: true, order: { ...order } };
+      }
+
+      const p = this.ensurePoolMem(params.orgId);
+      p.reservedCredits = Math.max(0, p.reservedCredits - order.credits);
+      p.availableCredits += order.credits;
+      p.updatedAt = new Date().toISOString();
+
+      const now = new Date().toISOString();
+      order.status = 'failed';
+      order.providerStatus = params.providerStatus || 'failed';
+      order.failedAt = now;
+      order.updatedAt = now;
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'order_release',
+        actorId: 'paystack',
+        targetUserId: order.userId,
+        poolAvailableDelta: order.credits,
+        poolReservedDelta: -order.credits,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: 'order',
+        referenceId: order.id,
+        reason: `Confirmed payment failure: ${params.providerStatus || 'failed'}`,
+        idempotencyKey: order.reference,
+      });
+
+      return { alreadyFailed: false, order: { ...order } };
+    });
+  }
+
+  public async allocateManualCredits(params: {
+    orgId: string;
+    adminId: string;
+    adminEmail?: string;
+    userId: string;
+    credits: number;
+    reason: string;
+    idempotencyKey: string;
+  }): Promise<{ duplicate: boolean; allocation: SmsManualAllocation; wallet?: SmsWallet }> {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      throw new SmsCreditsError('INVALID_CREDITS', 'Credits must be a positive whole number.');
+    }
+
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_allocate_manual_credits', {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_admin_email: params.adminEmail || null,
+        p_user_id: params.userId,
+        p_credits: params.credits,
+        p_reason: params.reason,
+        p_idempotency_key: params.idempotencyKey,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        allocation: mapAllocationRow(data.allocation),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const list = this.allocationsByOrg.get(params.orgId) || [];
+      const existing = list.find((a) => a.idempotencyKey === params.idempotencyKey);
+      if (existing) {
+        const w = this.ensureWalletMem(params.orgId, existing.userId);
+        return { duplicate: true, allocation: { ...existing }, wallet: { ...w } };
+      }
+
+      const p = this.ensurePoolMem(params.orgId);
+      if (p.availableCredits < params.credits) {
+        throw new SmsCreditsError(
+          'POOL_INSUFFICIENT',
+          'The central SMS credit pool does not have enough available credits.',
+          409
+        );
+      }
+
+      p.availableCredits -= params.credits;
+      p.updatedAt = new Date().toISOString();
+
+      const w = this.ensureWalletMem(params.orgId, params.userId);
+      w.manualCredits += params.credits;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = new Date().toISOString();
+
+      const now = new Date().toISOString();
+      const alloc: SmsManualAllocation = {
+        id: randomUUID(),
+        organizationId: params.orgId,
+        userId: params.userId,
+        adminId: params.adminId,
+        adminEmail: params.adminEmail ?? null,
+        credits: params.credits,
+        remainingCredits: params.credits,
+        reversedCredits: 0,
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey,
+        createdAt: now,
+        updatedAt: now,
+      };
+      list.unshift(alloc);
+      this.allocationsByOrg.set(params.orgId, list);
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'manual_allocation',
+        actorId: params.adminId,
+        targetUserId: params.userId,
+        poolAvailableDelta: -params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: params.credits,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: 'allocation',
+        referenceId: alloc.id,
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey,
+      });
+
+      return { duplicate: false, allocation: { ...alloc }, wallet: { ...w } };
+    });
+  }
+
+  public async reverseManualAllocation(params: {
+    orgId: string;
+    adminId: string;
+    allocationId: string;
+    credits: number;
+    reason: string;
+    idempotencyKey: string;
+  }): Promise<{ duplicate: boolean; allocation: SmsManualAllocation; wallet?: SmsWallet }> {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      throw new SmsCreditsError('INVALID_CREDITS', 'Reversal credits must be a positive whole number.');
+    }
+
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_reverse_manual_allocation', {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_allocation_id: params.allocationId,
+        p_credits: params.credits,
+        p_reason: params.reason,
+        p_idempotency_key: params.idempotencyKey,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        allocation: mapAllocationRow(data.allocation),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const existing = (this.ledgerByOrg.get(params.orgId) || []).find(
+        (l) => l.entryType === 'manual_reversal' && l.idempotencyKey === params.idempotencyKey
+      );
+      const list = this.allocationsByOrg.get(params.orgId) || [];
+      const alloc = list.find((a) => a.id === params.allocationId);
+      if (existing && alloc) {
+        const w = this.ensureWalletMem(params.orgId, alloc.userId);
+        return { duplicate: true, allocation: { ...alloc }, wallet: { ...w } };
+      }
+      if (!alloc) {
+        throw new SmsCreditsError('ALLOCATION_NOT_FOUND', 'Manual allocation not found.', 404);
+      }
+
+      const w = this.ensureWalletMem(params.orgId, alloc.userId);
+      if (alloc.remainingCredits < params.credits || w.manualCredits < params.credits) {
+        throw new SmsCreditsError(
+          'REVERSAL_EXCEEDS_UNUSED_MANUAL',
+          'Only unused manually allocated credits can be reversed. Purchased or already-spent credits cannot be removed.',
+          409
+        );
+      }
+
+      const p = this.ensurePoolMem(params.orgId);
+      alloc.remainingCredits -= params.credits;
+      alloc.reversedCredits += params.credits;
+      alloc.updatedAt = new Date().toISOString();
+
+      w.manualCredits -= params.credits;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = new Date().toISOString();
+
+      p.availableCredits += params.credits;
+      p.updatedAt = new Date().toISOString();
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'manual_reversal',
+        actorId: params.adminId,
+        targetUserId: alloc.userId,
+        poolAvailableDelta: params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: -params.credits,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: 'allocation',
+        referenceId: alloc.id,
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey,
+      });
+
+      return { duplicate: false, allocation: { ...alloc }, wallet: { ...w } };
+    });
+  }
+
+  public async prepareSendAndDebit(params: {
+    orgId: string;
+    userId: string;
+    recipient: string;
+    senderId: string;
+    message: string;
+    encoding: 'GSM-7' | 'UCS-2';
+    segments: number;
+    sandbox: boolean;
+    idempotencyKey: string;
+  }): Promise<{ duplicate: boolean; message: SmsResoldMessage; wallet?: SmsWallet }> {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_prepare_send_and_debit', {
+        p_org_id: params.orgId,
+        p_user_id: params.userId,
+        p_recipient: params.recipient,
+        p_sender_id: params.senderId,
+        p_message: params.message,
+        p_encoding: params.encoding,
+        p_segments: params.segments,
+        p_sandbox: params.sandbox,
+        p_idempotency_key: params.idempotencyKey,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        message: mapMessageRow(data.message),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const msgs = this.messagesByOrg.get(params.orgId) || [];
+      const existing = msgs.find((m) => m.idempotencyKey === params.idempotencyKey);
+      if (existing) {
+        const w = this.ensureWalletMem(params.orgId, existing.userId);
+        return { duplicate: true, message: { ...existing }, wallet: { ...w } };
+      }
+
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, params.userId);
+
+      if (p.dailyUserCap !== null) {
+        const startOfDay = new Date();
+        startOfDay.setUTCHours(0, 0, 0, 0);
+        const startIso = startOfDay.toISOString();
+        const usedToday = msgs
+          .filter(
+            (m) =>
+              m.userId === params.userId &&
+              (m.status === 'pending' || m.status === 'sent' || m.status === 'unknown') &&
+              m.createdAt >= startIso
+          )
+          .reduce((acc, m) => acc + m.segments, 0);
+        if (usedToday + params.segments > p.dailyUserCap) {
+          throw new SmsCreditsError(
+            'DAILY_CAP_EXCEEDED',
+            'You have reached your daily SMS sending limit.',
+            429
+          );
+        }
+      }
+
+      if (w.balance < params.segments) {
+        throw new SmsCreditsError(
+          'INSUFFICIENT_BALANCE',
+          'Insufficient SMS credit balance for this message.',
+          402
+        );
+      }
+
+      // Consume manual allocations FIFO first, then purchased credits
+      let remaining = params.segments;
+      let manualUsed = 0;
+      const slices: AllocationSlice[] = [];
+      const allocs = (this.allocationsByOrg.get(params.orgId) || [])
+        .filter((a) => a.userId === params.userId && a.remainingCredits > 0)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+      for (const a of allocs) {
+        if (remaining <= 0) break;
+        const take = Math.min(a.remainingCredits, remaining);
+        a.remainingCredits -= take;
+        a.updatedAt = new Date().toISOString();
+        manualUsed += take;
+        remaining -= take;
+        slices.push({ allocationId: a.id, credits: take });
+      }
+      const purchasedUsed = remaining;
+
+      w.manualCredits -= manualUsed;
+      w.purchasedCredits -= purchasedUsed;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = new Date().toISOString();
+
+      const now = new Date().toISOString();
+      const msg: InternalMessage = {
+        id: randomUUID(),
+        organizationId: params.orgId,
+        userId: params.userId,
+        recipient: params.recipient,
+        senderId: params.senderId,
+        message: params.message,
+        encoding: params.encoding,
+        segments: params.segments,
+        creditsCharged: params.segments,
+        manualCreditsUsed: manualUsed,
+        purchasedCreditsUsed: purchasedUsed,
+        manualAllocationsUsed: slices,
+        status: 'pending',
+        arkeselMessageId: null,
+        sandbox: params.sandbox,
+        idempotencyKey: params.idempotencyKey,
+        errorCode: null,
+        errorMessage: null,
+        resolvedBy: null,
+        resolvedNote: null,
+        resolvedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      msgs.unshift(msg);
+      this.messagesByOrg.set(params.orgId, msgs);
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'send_debit',
+        actorId: params.userId,
+        targetUserId: params.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: 0,
+        walletManualDelta: -manualUsed,
+        walletPurchasedDelta: -purchasedUsed,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: 'message',
+        referenceId: msg.id,
+        reason: `Send SMS (${params.segments} seg)`,
+        idempotencyKey: params.idempotencyKey,
+      });
+
+      const { manualAllocationsUsed: _omit, ...publicMsg } = msg;
+      return { duplicate: false, message: publicMsg, wallet: { ...w } };
+    });
+  }
+
+  public async finalizeSendResult(params: {
+    orgId: string;
+    messageId: string;
+    outcome: 'sent' | 'failed' | 'unknown';
+    arkeselMessageId?: string;
+    errorCode?: string;
+    errorMessage?: string;
+    providerResponse?: Record<string, unknown> | null;
+  }): Promise<{ alreadyFinalized: boolean; message: SmsResoldMessage; wallet?: SmsWallet }> {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_finalize_send_result', {
+        p_org_id: params.orgId,
+        p_message_id: params.messageId,
+        p_outcome: params.outcome,
+        p_arkesel_id: params.arkeselMessageId || null,
+        p_error_code: params.errorCode || null,
+        p_error_message: params.errorMessage || null,
+        p_provider_response: params.providerResponse || null,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        alreadyFinalized: Boolean(data?.already_finalized),
+        message: mapMessageRow(data.message),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const msgs = this.messagesByOrg.get(params.orgId) || [];
+      const msg = msgs.find((m) => m.id === params.messageId);
+      if (!msg) {
+        throw new SmsCreditsError('MESSAGE_NOT_FOUND', 'SMS message record not found.', 404);
+      }
+
+      if (msg.status !== 'pending') {
+        const { manualAllocationsUsed: _omit, ...pub } = msg;
+        return { alreadyFinalized: true, message: pub };
+      }
+
+      const now = new Date().toISOString();
+      if (params.outcome === 'sent') {
+        msg.status = 'sent';
+        msg.arkeselMessageId = params.arkeselMessageId ?? null;
+        msg.updatedAt = now;
+        const { manualAllocationsUsed: _omit, ...pub } = msg;
+        return { alreadyFinalized: false, message: pub };
+      }
+
+      if (params.outcome === 'unknown') {
+        msg.status = 'unknown';
+        msg.errorCode = params.errorCode ?? null;
+        msg.errorMessage = params.errorMessage ?? null;
+        msg.updatedAt = now;
+        const { manualAllocationsUsed: _omit, ...pub } = msg;
+        return { alreadyFinalized: false, message: pub };
+      }
+
+      // Definite rejection -> refund once, restoring exact manual/purchased split
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, msg.userId);
+      const allocs = this.allocationsByOrg.get(params.orgId) || [];
+      for (const slice of msg.manualAllocationsUsed) {
+        const alloc = allocs.find((a) => a.id === slice.allocationId);
+        if (alloc) {
+          alloc.remainingCredits = Math.min(
+            alloc.credits - alloc.reversedCredits,
+            alloc.remainingCredits + slice.credits
+          );
+          alloc.updatedAt = now;
+        }
+      }
+
+      w.manualCredits += msg.manualCreditsUsed;
+      w.purchasedCredits += msg.purchasedCreditsUsed;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = now;
+
+      msg.status = 'failed';
+      msg.errorCode = params.errorCode ?? null;
+      msg.errorMessage = params.errorMessage ?? null;
+      msg.updatedAt = now;
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'send_refund',
+        actorId: 'arkesel',
+        targetUserId: msg.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: 0,
+        walletManualDelta: msg.manualCreditsUsed,
+        walletPurchasedDelta: msg.purchasedCreditsUsed,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: 'message',
+        referenceId: msg.id,
+        reason: `Definite rejection refund: ${params.errorCode || 'rejected'}`,
+        idempotencyKey: msg.idempotencyKey,
+      });
+
+      const { manualAllocationsUsed: _omit, ...pub } = msg;
+      return { alreadyFinalized: false, message: pub, wallet: { ...w } };
+    });
+  }
+
+  public async resolveUnknownMessage(params: {
+    orgId: string;
+    adminId: string;
+    messageId: string;
+    outcome: 'delivered' | 'failed_refund';
+    note: string;
+  }): Promise<{ message: SmsResoldMessage; wallet?: SmsWallet }> {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc('sms_resolve_unknown_message', {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_message_id: params.messageId,
+        p_outcome: params.outcome,
+        p_note: params.note,
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        message: mapMessageRow(data.message),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+      };
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const msgs = this.messagesByOrg.get(params.orgId) || [];
+      const msg = msgs.find((m) => m.id === params.messageId);
+      if (!msg) {
+        throw new SmsCreditsError('MESSAGE_NOT_FOUND', 'SMS message record not found.', 404);
+      }
+      if (msg.status !== 'unknown') {
+        throw new SmsCreditsError(
+          'MESSAGE_NOT_UNKNOWN',
+          'Only messages in unknown status can be resolved manually.',
+          409
+        );
+      }
+
+      const now = new Date().toISOString();
+      if (params.outcome === 'delivered') {
+        msg.status = 'sent';
+        msg.resolvedBy = params.adminId;
+        msg.resolvedNote = params.note.trim();
+        msg.resolvedAt = now;
+        msg.updatedAt = now;
+        const { manualAllocationsUsed: _omit, ...pub } = msg;
+        return { message: pub };
+      }
+
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, msg.userId);
+      const allocs = this.allocationsByOrg.get(params.orgId) || [];
+      for (const slice of msg.manualAllocationsUsed) {
+        const alloc = allocs.find((a) => a.id === slice.allocationId);
+        if (alloc) {
+          alloc.remainingCredits = Math.min(
+            alloc.credits - alloc.reversedCredits,
+            alloc.remainingCredits + slice.credits
+          );
+          alloc.updatedAt = now;
+        }
+      }
+
+      w.manualCredits += msg.manualCreditsUsed;
+      w.purchasedCredits += msg.purchasedCreditsUsed;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = now;
+
+      msg.status = 'failed';
+      msg.resolvedBy = params.adminId;
+      msg.resolvedNote = params.note.trim();
+      msg.resolvedAt = now;
+      msg.updatedAt = now;
+
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'unknown_resolve_refund',
+        actorId: params.adminId,
+        targetUserId: msg.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: 0,
+        walletManualDelta: msg.manualCreditsUsed,
+        walletPurchasedDelta: msg.purchasedCreditsUsed,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: 'message',
+        referenceId: msg.id,
+        reason: params.note.trim(),
+        idempotencyKey: msg.idempotencyKey,
+      });
+
+      const { manualAllocationsUsed: _omit, ...pub } = msg;
+      return { message: pub, wallet: { ...w } };
+    });
+  }
+
+  public async getUserOverview(orgId: string, userId: string): Promise<{
+    wallet: SmsWallet;
+    dailyUserCap: number | null;
+    dailyUsed: number;
+    bundles: SmsBundle[];
+    orders: SmsOrder[];
+    messages: SmsResoldMessage[];
+  }> {
+    const [wallet, pool, dailyUsed, bundles] = await Promise.all([
+      this.getUserWallet(orgId, userId),
+      this.getPoolSummary(orgId),
+      this.getUserDailyUsage(orgId, userId),
+      this.listBundles(orgId, false),
+    ]);
+
+    if (this.supabase) {
+      const [{ data: orders }, { data: messages }] = await Promise.all([
+        this.supabase
+          .from('sms_orders')
+          .select('*')
+          .eq('organization_id', orgId)
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        this.supabase
+          .from('sms_messages')
+          .select('*')
+          .eq('organization_id', orgId)
+          .eq('user_id', userId)
+          .order('created_at', { ascending: false })
+          .limit(50),
+      ]);
+      return {
+        wallet,
+        dailyUserCap: pool.dailyUserCap,
+        dailyUsed,
+        bundles,
+        orders: (orders || []).map(mapOrderRow),
+        messages: (messages || []).map(mapMessageRow),
+      };
+    }
+
+    return this.withOrgLock(orgId, () => {
+      const orders = (this.ordersByOrg.get(orgId) || [])
+        .filter((o) => o.userId === userId)
+        .slice(0, 50)
+        .map((o) => ({ ...o }));
+      const messages = (this.messagesByOrg.get(orgId) || [])
+        .filter((m) => m.userId === userId)
+        .slice(0, 50)
+        .map(({ manualAllocationsUsed: _omit, ...pub }) => pub);
+      return {
+        wallet,
+        dailyUserCap: pool.dailyUserCap,
+        dailyUsed,
+        bundles,
+        orders,
+        messages,
+      };
+    });
+  }
+
+  public async getAdminOverview(orgId: string): Promise<{
+    pool: SmsPoolSummary;
+    bundles: SmsBundle[];
+    orders: SmsOrder[];
+    allocations: SmsManualAllocation[];
+    unknownMessages: SmsResoldMessage[];
+    recentMessages: SmsResoldMessage[];
+    ledger: SmsLedgerEntry[];
+  }> {
+    const [pool, bundles] = await Promise.all([
+      this.getPoolSummary(orgId),
+      this.listBundles(orgId, true),
+    ]);
+
+    if (this.supabase) {
+      const [
+        { data: orders },
+        { data: allocations },
+        { data: unknowns },
+        { data: recent },
+        { data: ledger },
+      ] = await Promise.all([
+        this.supabase
+          .from('sms_orders')
+          .select('*')
+          .eq('organization_id', orgId)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        this.supabase
+          .from('sms_manual_allocations')
+          .select('*')
+          .eq('organization_id', orgId)
+          .order('created_at', { ascending: false })
+          .limit(100),
+        this.supabase
+          .from('sms_messages')
+          .select('*')
+          .eq('organization_id', orgId)
+          .eq('status', 'unknown')
+          .order('created_at', { ascending: false })
+          .limit(100),
+        this.supabase
+          .from('sms_messages')
+          .select('*')
+          .eq('organization_id', orgId)
+          .order('created_at', { ascending: false })
+          .limit(50),
+        this.supabase
+          .from('sms_credit_ledger')
+          .select('*')
+          .eq('organization_id', orgId)
+          .order('created_at', { ascending: false })
+          .limit(150),
+      ]);
+      return {
+        pool,
+        bundles,
+        orders: (orders || []).map(mapOrderRow),
+        allocations: (allocations || []).map(mapAllocationRow),
+        unknownMessages: (unknowns || []).map(mapMessageRow),
+        recentMessages: (recent || []).map(mapMessageRow),
+        ledger: (ledger || []).map(mapLedgerRow),
+      };
+    }
+
+    return this.withOrgLock(orgId, () => {
+      const orders = (this.ordersByOrg.get(orgId) || []).slice(0, 100).map((o) => ({ ...o }));
+      const allocations = (this.allocationsByOrg.get(orgId) || [])
+        .slice(0, 100)
+        .map((a) => ({ ...a }));
+      const allMessages = (this.messagesByOrg.get(orgId) || []).map(
+        ({ manualAllocationsUsed: _omit, ...pub }) => pub
+      );
+      const unknownMessages = allMessages.filter((m) => m.status === 'unknown').slice(0, 100);
+      const recentMessages = allMessages.slice(0, 50);
+      const ledger = (this.ledgerByOrg.get(orgId) || []).slice(0, 150).map((l) => ({ ...l }));
+      return { pool, bundles, orders, allocations, unknownMessages, recentMessages, ledger };
+    });
+  }
+}
+
+export const smsCreditsStore = new SmsCreditsStore();

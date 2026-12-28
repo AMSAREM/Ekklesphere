@@ -1,0 +1,1000 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Coins,
+  HelpCircle,
+  Loader2,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Settings2,
+  ShieldAlert,
+  UserPlus,
+  XCircle,
+} from 'lucide-react';
+import { useEkklesphere } from '../../context/EkklesphereContext';
+import {
+  formatMoneyMinor,
+  type SmsBundle,
+  type SmsLedgerEntry,
+  type SmsManualAllocation,
+  type SmsOrder,
+  type SmsPoolSummary,
+  type SmsResoldMessage,
+} from '../../shared/smsCredits';
+import { SmsCreditsWalletPanel } from '../sms/SmsCreditsWalletPanel';
+
+interface AdminOverviewResponse {
+  pool: SmsPoolSummary;
+  bundles: SmsBundle[];
+  orders: SmsOrder[];
+  allocations: SmsManualAllocation[];
+  unknownMessages: SmsResoldMessage[];
+  recentMessages: SmsResoldMessage[];
+  ledger: SmsLedgerEntry[];
+}
+
+interface OrgUserOption {
+  id: string;
+  name?: string;
+  email?: string;
+  role?: string;
+}
+
+function makeRequestKey(prefix: string): string {
+  try {
+    return `${prefix}_${crypto.randomUUID()}`;
+  } catch {
+    return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
+
+export const SmsCreditsAdminPanel: React.FC = () => {
+  const { currentUser, showToast } = useEkklesphere();
+  const [viewMode, setViewMode] = useState<'admin' | 'my_wallet'>('admin');
+  const [tab, setTab] = useState<
+    'pool' | 'allocations' | 'orders' | 'unknown' | 'bundles' | 'ledger'
+  >('pool');
+  const [data, setData] = useState<AdminOverviewResponse | null>(null);
+  const [orgUsers, setOrgUsers] = useState<OrgUserOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Pool top-up form
+  const [topupCredits, setTopupCredits] = useState('1000');
+  const [topupReason, setTopupReason] = useState('Arkesel bulk purchase');
+  const [topupRef, setTopupRef] = useState('');
+  const [topupBusy, setTopupBusy] = useState(false);
+
+  // Settings form
+  const [lowThreshold, setLowThreshold] = useState('500');
+  const [dailyCap, setDailyCap] = useState('');
+  const [defaultSender, setDefaultSender] = useState('');
+  const [settingsBusy, setSettingsBusy] = useState(false);
+
+  // Manual allocation form
+  const [allocUserId, setAllocUserId] = useState('');
+  const [allocCredits, setAllocCredits] = useState('100');
+  const [allocReason, setAllocReason] = useState('Cash payment');
+  const [allocBusy, setAllocBusy] = useState(false);
+
+  // Bundle create/edit form
+  const [bundleCode, setBundleCode] = useState('');
+  const [bundleName, setBundleName] = useState('');
+  const [bundleCredits, setBundleCredits] = useState('1000');
+  const [bundlePriceGhs, setBundlePriceGhs] = useState('85');
+  const [bundleBusy, setBundleBusy] = useState(false);
+
+  // Per-row action state
+  const [recheckRef, setRecheckRef] = useState<string | null>(null);
+  const [reversingId, setReversingId] = useState<string | null>(null);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [resolveNotes, setResolveNotes] = useState<Record<string, string>>({});
+
+  const token = currentUser?.token || '';
+  const headers = useMemo(
+    () => ({
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    }),
+    [token]
+  );
+
+  const isAdmin =
+    currentUser?.role === 'admin' ||
+    currentUser?.role === 'super_admin' ||
+    currentUser?.role === 'creator';
+
+  const loadAll = useCallback(async () => {
+    if (!token || !isAdmin) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const [overviewResp, usersResp] = await Promise.all([
+        fetch('/api/sms-credits/admin/overview', { headers }),
+        fetch('/api/users', { headers }).catch(() => null),
+      ]);
+      const overviewJson = await overviewResp.json().catch(() => ({}));
+      if (!overviewResp.ok) {
+        throw new Error(overviewJson?.message || 'Could not load SMS pool overview.');
+      }
+      const typed = overviewJson as AdminOverviewResponse;
+      setData(typed);
+      setLowThreshold(String(typed.pool.lowPoolThreshold ?? 500));
+      setDailyCap(typed.pool.dailyUserCap === null ? '' : String(typed.pool.dailyUserCap));
+      setDefaultSender(typed.pool.defaultSenderId || '');
+
+      if (usersResp && usersResp.ok) {
+        const usersJson = await usersResp.json().catch(() => ({}));
+        const list: OrgUserOption[] = Array.isArray(usersJson?.users)
+          ? usersJson.users
+          : Array.isArray(usersJson)
+          ? usersJson
+          : [];
+        setOrgUsers(list);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load SMS credits admin console.');
+    } finally {
+      setLoading(false);
+    }
+  }, [headers, isAdmin, token]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleTopup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const creditsNum = Number.parseInt(topupCredits, 10);
+    if (!Number.isInteger(creditsNum) || creditsNum <= 0) {
+      showToast('Enter a positive whole number of credits.');
+      return;
+    }
+    setTopupBusy(true);
+    try {
+      const resp = await fetch('/api/sms-credits/admin/pool/topup', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          credits: creditsNum,
+          reason: topupReason.trim(),
+          ...(topupRef.trim() ? { reference: topupRef.trim() } : {}),
+          requestKey: makeRequestKey('topup'),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Pool top-up failed.');
+      showToast(`Added ${creditsNum.toLocaleString()} credits to the central pool.`);
+      setTopupRef('');
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Pool top-up failed.');
+    } finally {
+      setTopupBusy(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSettingsBusy(true);
+    try {
+      const thresh = Number.parseInt(lowThreshold, 10);
+      const parsedCap = dailyCap.trim() === '' ? null : Number.parseInt(dailyCap, 10);
+      const resp = await fetch('/api/sms-credits/admin/settings', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          lowPoolThreshold: Number.isInteger(thresh) && thresh >= 0 ? thresh : 500,
+          dailyUserCap: parsedCap,
+          defaultSenderId: defaultSender.trim() ? defaultSender.trim().slice(0, 11) : null,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to save SMS pool settings.');
+      showToast('SMS pool settings updated.');
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to update settings.');
+    } finally {
+      setSettingsBusy(false);
+    }
+  };
+
+  const handleAllocate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const creditsNum = Number.parseInt(allocCredits, 10);
+    if (!allocUserId.trim()) {
+      showToast('Select or enter a target user ID.');
+      return;
+    }
+    if (!Number.isInteger(creditsNum) || creditsNum <= 0) {
+      showToast('Enter a positive whole number of credits.');
+      return;
+    }
+    setAllocBusy(true);
+    try {
+      const resp = await fetch('/api/sms-credits/admin/allocations', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          userId: allocUserId.trim(),
+          credits: creditsNum,
+          reason: allocReason.trim(),
+          requestKey: makeRequestKey('alloc'),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Allocation failed.');
+      showToast(`Allocated ${creditsNum.toLocaleString()} live SMS credits.`);
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Manual allocation failed.');
+    } finally {
+      setAllocBusy(false);
+    }
+  };
+
+  const handleReverseAllocation = async (alloc: SmsManualAllocation) => {
+    if (alloc.remainingCredits <= 0 || reversingId) return;
+    setReversingId(alloc.id);
+    try {
+      const resp = await fetch(
+        `/api/sms-credits/admin/allocations/${encodeURIComponent(alloc.id)}/reverse`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            credits: alloc.remainingCredits,
+            reason: `Admin reversal of unused allocation (${alloc.id.slice(0, 8)})`,
+            requestKey: makeRequestKey('rev'),
+          }),
+        }
+      );
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Reversal failed.');
+      showToast(`Returned ${alloc.remainingCredits.toLocaleString()} unused credits to the pool.`);
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to reverse allocation.');
+    } finally {
+      setReversingId(null);
+    }
+  };
+
+  const handleRecheckOrder = async (reference: string) => {
+    if (recheckRef) return;
+    setRecheckRef(reference);
+    try {
+      const resp = await fetch(
+        `/api/sms-credits/admin/orders/${encodeURIComponent(reference)}/recheck`,
+        { method: 'POST', headers }
+      );
+      const json = await resp.json().catch(() => ({}));
+      showToast(json?.message || `Recheck completed: ${json?.status || resp.status}`);
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Order recheck failed.');
+    } finally {
+      setRecheckRef(null);
+    }
+  };
+
+  const handleResolveUnknown = async (
+    msg: SmsResoldMessage,
+    outcome: 'delivered' | 'failed_refund'
+  ) => {
+    const note = (resolveNotes[msg.id] || '').trim();
+    if (note.length < 3) {
+      showToast('Enter a brief resolution note before confirming.');
+      return;
+    }
+    setResolvingId(msg.id);
+    try {
+      const resp = await fetch(
+        `/api/sms-credits/admin/messages/${encodeURIComponent(msg.id)}/resolve`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ outcome, note }),
+        }
+      );
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to resolve message.');
+      showToast(
+        outcome === 'delivered'
+          ? 'Message marked delivered.'
+          : `Message marked failed and ${msg.creditsCharged} credit(s) refunded once.`
+      );
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Could not resolve unknown message.');
+    } finally {
+      setResolvingId(null);
+    }
+  };
+
+  const handleSaveBundle = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const creditsNum = Number.parseInt(bundleCredits, 10);
+    const priceMinor = Math.round(Number.parseFloat(bundlePriceGhs) * 100);
+    if (!bundleCode.trim() || !bundleName.trim() || !Number.isInteger(creditsNum) || creditsNum <= 0 || !Number.isInteger(priceMinor) || priceMinor <= 0) {
+      showToast('Provide a valid bundle code, name, positive credits, and GHS price.');
+      return;
+    }
+    setBundleBusy(true);
+    try {
+      const resp = await fetch('/api/sms-credits/admin/bundles', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          code: bundleCode.trim(),
+          name: bundleName.trim(),
+          credits: creditsNum,
+          priceMinor,
+          currency: 'GHS',
+          isActive: true,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to save bundle.');
+      showToast(`Saved bundle "${bundleName.trim()}".`);
+      setBundleCode('');
+      setBundleName('');
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save bundle.');
+    } finally {
+      setBundleBusy(false);
+    }
+  };
+
+  if (!isAdmin) {
+    return (
+      <div className="space-y-4">
+        <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>Admin controls require Administrator permissions. Showing your personal SMS Credits Wallet below.</span>
+        </div>
+        <SmsCreditsWalletPanel />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+            SMS Bundle Reselling &amp; Pool Console
+          </h2>
+          <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+            Manage central Arkesel pool inventory, verified Paystack orders, manual allocations, and unknown delivery checks.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setViewMode('admin')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+              viewMode === 'admin'
+                ? 'bg-[#6D5CF2] text-white border-[#6D5CF2]'
+                : 'bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border-[#E9EBF5] dark:border-[#2D2D55]'
+            }`}
+          >
+            Admin Pool
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('my_wallet')}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+              viewMode === 'my_wallet'
+                ? 'bg-[#6D5CF2] text-white border-[#6D5CF2]'
+                : 'bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border-[#E9EBF5] dark:border-[#2D2D55]'
+            }`}
+          >
+            My Wallet &amp; Send
+          </button>
+          {viewMode === 'admin' && (
+            <button
+              type="button"
+              onClick={loadAll}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          )}
+        </div>
+      </div>
+
+      {viewMode === 'my_wallet' ? (
+        <SmsCreditsWalletPanel />
+      ) : (
+        <>
+          {error && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300">
+              {error}
+            </div>
+          )}
+
+          {data?.pool.isLowPool && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
+              <AlertTriangle className="w-4.5 h-4.5 shrink-0 text-amber-600 dark:text-amber-400" />
+              <span>
+                <strong>Low Pool Alert:</strong> Available Arkesel pool balance ({data.pool.availableCredits.toLocaleString()}) is at or below the threshold ({data.pool.lowPoolThreshold.toLocaleString()}). Top up the pool after purchasing credits from Arkesel.
+              </span>
+            </div>
+          )}
+
+          {/* KPI Summary */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                Available Pool
+              </div>
+              <div className="text-2xl font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums mt-0.5">
+                {loading && !data ? '—' : (data?.pool.availableCredits ?? 0).toLocaleString()}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                Reserved (Pending Orders)
+              </div>
+              <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                {loading && !data ? '—' : (data?.pool.reservedCredits ?? 0).toLocaleString()}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                Unknown Deliveries
+              </div>
+              <div className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5">
+                {loading && !data ? '—' : (data?.unknownMessages.length ?? 0).toLocaleString()}
+              </div>
+            </div>
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                Total Orders
+              </div>
+              <div className="text-2xl font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums mt-0.5">
+                {loading && !data ? '—' : (data?.orders.length ?? 0).toLocaleString()}
+              </div>
+            </div>
+          </div>
+
+          {/* Sub-tabs */}
+          <div className="flex flex-wrap gap-2">
+            {[
+              { id: 'pool' as const, label: 'Pool Top-Up & Limits', icon: Coins },
+              { id: 'allocations' as const, label: 'Manual Allocations', icon: UserPlus },
+              { id: 'orders' as const, label: `Orders (${data?.orders.length ?? 0})`, icon: CheckCircle2 },
+              { id: 'unknown' as const, label: `Unknown Queue (${data?.unknownMessages.length ?? 0})`, icon: HelpCircle },
+              { id: 'bundles' as const, label: 'Bundles', icon: Settings2 },
+              { id: 'ledger' as const, label: 'Ledger', icon: ShieldAlert },
+            ].map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border cursor-pointer ${
+                    tab === item.id
+                      ? 'bg-[#1D1B3A] dark:bg-[#6D5CF2] text-white border-transparent'
+                      : 'bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border-[#E9EBF5] dark:border-[#2D2D55]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Pool Top-Up & Settings */}
+          {tab === 'pool' && (
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <form
+                onSubmit={handleTopup}
+                className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 sm:p-5 space-y-3"
+              >
+                <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                  Add Purchased Arkesel Credits to Pool
+                </h3>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Credits (whole number)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={topupCredits}
+                    onChange={(e) => setTopupCredits(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Reason / Note
+                  </label>
+                  <input
+                    type="text"
+                    value={topupReason}
+                    onChange={(e) => setTopupReason(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Arkesel Invoice / Reference (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={topupRef}
+                    onChange={(e) => setTopupRef(e.target.value)}
+                    placeholder="INV-2026-001"
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={topupBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {topupBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                  Top Up Central Pool
+                </button>
+              </form>
+
+              <form
+                onSubmit={handleSaveSettings}
+                className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 sm:p-5 space-y-3"
+              >
+                <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                  Safeguards &amp; Sender Settings
+                </h3>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Low-Pool Alert Threshold
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={lowThreshold}
+                    onChange={(e) => setLowThreshold(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Daily Per-User Cap (blank = no cap)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={dailyCap}
+                    onChange={(e) => setDailyCap(e.target.value)}
+                    placeholder="No daily limit"
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Default Approved Arkesel Sender ID (max 11 chars)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={11}
+                    value={defaultSender}
+                    onChange={(e) => setDefaultSender(e.target.value)}
+                    placeholder="EKKLESPHERE"
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={settingsBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#1D1B3A] dark:bg-[#6D5CF2] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {settingsBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Save Settings
+                </button>
+              </form>
+            </div>
+          )}
+
+          {/* Manual Allocations */}
+          {tab === 'allocations' && (
+            <div className="space-y-4">
+              <form
+                onSubmit={handleAllocate}
+                className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
+              >
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Target User
+                  </label>
+                  {orgUsers.length > 0 ? (
+                    <select
+                      value={allocUserId}
+                      onChange={(e) => setAllocUserId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                      required
+                    >
+                      <option value="">Choose user...</option>
+                      {orgUsers.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.name || u.email || u.id} ({u.role || 'member'})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      type="text"
+                      value={allocUserId}
+                      onChange={(e) => setAllocUserId(e.target.value)}
+                      placeholder="User ID"
+                      className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                      required
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Credits
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    step={1}
+                    value={allocCredits}
+                    onChange={(e) => setAllocCredits(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Reason
+                  </label>
+                  <input
+                    type="text"
+                    value={allocReason}
+                    onChange={(e) => setAllocReason(e.target.value)}
+                    placeholder="Cash payment / Bonus"
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={allocBusy}
+                  className="py-2 px-4 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {allocBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+                  Allocate Credits
+                </button>
+              </form>
+
+              <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#F6F7FC] dark:bg-[#14142E] text-[#666A86] dark:text-[#A9ACC8] border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+                      <tr>
+                        <th className="px-4 py-2.5 font-semibold">User</th>
+                        <th className="px-4 py-2.5 font-semibold">Allocated</th>
+                        <th className="px-4 py-2.5 font-semibold">Unused</th>
+                        <th className="px-4 py-2.5 font-semibold">Reversed</th>
+                        <th className="px-4 py-2.5 font-semibold">Reason</th>
+                        <th className="px-4 py-2.5 font-semibold">Admin</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                      {(data?.allocations || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
+                            No manual allocations recorded yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        (data?.allocations || []).map((a) => (
+                          <tr key={a.id} className="text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            <td className="px-4 py-2.5 font-mono text-[11px]">{a.userId}</td>
+                            <td className="px-4 py-2.5 tabular-nums">{a.credits.toLocaleString()}</td>
+                            <td className="px-4 py-2.5 tabular-nums font-bold text-[#6D5CF2] dark:text-[#9D90FF]">
+                              {a.remainingCredits.toLocaleString()}
+                            </td>
+                            <td className="px-4 py-2.5 tabular-nums">{a.reversedCredits.toLocaleString()}</td>
+                            <td className="px-4 py-2.5">{a.reason}</td>
+                            <td className="px-4 py-2.5 text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                              {a.adminEmail || a.adminId}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              {a.remainingCredits > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={reversingId === a.id}
+                                  onClick={() => handleReverseAllocation(a)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-900/50 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  {reversingId === a.id ? 'Reversing...' : 'Reverse Unused'}
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">None left</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Orders */}
+          {tab === 'orders' && (
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#F6F7FC] dark:bg-[#14142E] text-[#666A86] dark:text-[#A9ACC8] border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <tr>
+                      <th className="px-4 py-2.5 font-semibold">Reference</th>
+                      <th className="px-4 py-2.5 font-semibold">User</th>
+                      <th className="px-4 py-2.5 font-semibold">Bundle</th>
+                      <th className="px-4 py-2.5 font-semibold">Amount</th>
+                      <th className="px-4 py-2.5 font-semibold">Status</th>
+                      <th className="px-4 py-2.5 font-semibold text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                    {(data?.orders || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
+                          No bundle orders yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      (data?.orders || []).map((o) => (
+                        <tr key={o.id} className="text-[#1D1B3A] dark:text-[#F2F2FA]">
+                          <td className="px-4 py-2.5 font-mono text-[11px]">{o.reference}</td>
+                          <td className="px-4 py-2.5 font-mono text-[11px]">{o.userId}</td>
+                          <td className="px-4 py-2.5 tabular-nums">
+                            {o.bundleCode} ({o.credits.toLocaleString()})
+                          </td>
+                          <td className="px-4 py-2.5 tabular-nums">
+                            {formatMoneyMinor(o.amountMinor, o.currency)}
+                          </td>
+                          <td className="px-4 py-2.5 font-bold capitalize">{o.status}</td>
+                          <td className="px-4 py-2.5 text-right">
+                            {(o.status === 'reserved' || o.status === 'pending') && (
+                              <button
+                                type="button"
+                                disabled={recheckRef === o.reference}
+                                onClick={() => handleRecheckOrder(o.reference)}
+                                className="px-2.5 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                {recheckRef === o.reference ? 'Checking...' : 'Recheck Payment'}
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {/* Unknown Messages Queue */}
+          {tab === 'unknown' && (
+            <div className="space-y-3">
+              {(data?.unknownMessages || []).length === 0 ? (
+                <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-8 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                  No unknown Arkesel delivery outcomes awaiting review.
+                </div>
+              ) : (
+                (data?.unknownMessages || []).map((msg) => (
+                  <div
+                    key={msg.id}
+                    className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-amber-300 dark:border-amber-800 p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap justify-between gap-2 text-xs">
+                      <div>
+                        <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                          {msg.recipient}
+                        </span>
+                        <span className="ml-2 text-[#666A86] dark:text-[#A9ACC8]">
+                          {msg.encoding} • {msg.creditsCharged} credit(s) held • User: {msg.userId}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        {msg.errorCode || 'UNKNOWN_STATUS'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#1D1B3A] dark:text-[#F2F2FA] bg-[#F6F7FC] dark:bg-[#14142E] rounded-xl p-2.5">
+                      {msg.message}
+                    </p>
+                    {msg.errorMessage && (
+                      <p className="text-[11px] text-amber-700 dark:text-amber-300">{msg.errorMessage}</p>
+                    )}
+                    <div className="flex flex-wrap gap-2 items-center">
+                      <input
+                        type="text"
+                        value={resolveNotes[msg.id] || ''}
+                        onChange={(e) =>
+                          setResolveNotes((prev) => ({ ...prev, [msg.id]: e.target.value }))
+                        }
+                        placeholder="Resolution note after checking Arkesel dashboard..."
+                        className="flex-1 min-w-[220px] px-3 py-1.5 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                      />
+                      <button
+                        type="button"
+                        disabled={resolvingId === msg.id}
+                        onClick={() => handleResolveUnknown(msg, 'delivered')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Mark Delivered
+                      </button>
+                      <button
+                        type="button"
+                        disabled={resolvingId === msg.id}
+                        onClick={() => handleResolveUnknown(msg, 'failed_refund')}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        Mark Failed &amp; Refund
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {/* Bundles */}
+          {tab === 'bundles' && (
+            <div className="space-y-4">
+              <form
+                onSubmit={handleSaveBundle}
+                className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
+              >
+                <input
+                  type="text"
+                  value={bundleCode}
+                  onChange={(e) => setBundleCode(e.target.value)}
+                  placeholder="Code (e.g. mega_1000)"
+                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  required
+                />
+                <input
+                  type="text"
+                  value={bundleName}
+                  onChange={(e) => setBundleName(e.target.value)}
+                  placeholder="Display Name"
+                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  required
+                />
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  value={bundleCredits}
+                  onChange={(e) => setBundleCredits(e.target.value)}
+                  placeholder="Credits"
+                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  required
+                />
+                <input
+                  type="number"
+                  min={0.01}
+                  step={0.01}
+                  value={bundlePriceGhs}
+                  onChange={(e) => setBundlePriceGhs(e.target.value)}
+                  placeholder="Price (GHS)"
+                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  required
+                />
+                <button
+                  type="submit"
+                  disabled={bundleBusy}
+                  className="py-2 px-4 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Save Bundle
+                </button>
+              </form>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(data?.bundles || []).map((b) => (
+                  <div
+                    key={b.id}
+                    className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4"
+                  >
+                    <div className="text-xs font-mono text-[#666A86] dark:text-[#A9ACC8]">{b.code}</div>
+                    <div className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">{b.name}</div>
+                    <div className="text-lg font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums mt-1">
+                      {b.credits.toLocaleString()} credits
+                    </div>
+                    <div className="text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
+                      {formatMoneyMinor(b.priceMinor, b.currency)}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Immutable Ledger */}
+          {tab === 'ledger' && (
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#F6F7FC] dark:bg-[#14142E] text-[#666A86] dark:text-[#A9ACC8] border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+                    <tr>
+                      <th className="px-3 py-2.5 font-semibold">Time</th>
+                      <th className="px-3 py-2.5 font-semibold">Entry</th>
+                      <th className="px-3 py-2.5 font-semibold">Pool Avail Δ</th>
+                      <th className="px-3 py-2.5 font-semibold">Pool Rsv Δ</th>
+                      <th className="px-3 py-2.5 font-semibold">Wallet Δ</th>
+                      <th className="px-3 py-2.5 font-semibold">Pool After</th>
+                      <th className="px-3 py-2.5 font-semibold">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                    {(data?.ledger || []).length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
+                          Ledger is empty.
+                        </td>
+                      </tr>
+                    ) : (
+                      (data?.ledger || []).map((entry) => {
+                        const walletDelta = entry.walletManualDelta + entry.walletPurchasedDelta;
+                        return (
+                          <tr key={entry.id} className="text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            <td className="px-3 py-2 text-[11px] text-[#666A86] dark:text-[#A9ACC8] whitespace-nowrap">
+                              {new Date(entry.createdAt).toLocaleString()}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[11px]">{entry.entryType}</td>
+                            <td className="px-3 py-2 tabular-nums">
+                              {entry.poolAvailableDelta > 0 ? `+${entry.poolAvailableDelta}` : entry.poolAvailableDelta}
+                            </td>
+                            <td className="px-3 py-2 tabular-nums">
+                              {entry.poolReservedDelta > 0 ? `+${entry.poolReservedDelta}` : entry.poolReservedDelta}
+                            </td>
+                            <td className="px-3 py-2 tabular-nums">
+                              {walletDelta > 0 ? `+${walletDelta}` : walletDelta}
+                            </td>
+                            <td className="px-3 py-2 tabular-nums">
+                              {entry.poolAvailableAfter} / {entry.poolReservedAfter} rsv
+                            </td>
+                            <td className="px-3 py-2 text-[11px]">{entry.reason || '—'}</td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+};

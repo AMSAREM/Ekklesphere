@@ -20,6 +20,7 @@ import {
   extractBearerToken,
   hasPastoralOversightAccess,
   isCreatorClaim,
+  isSeniorPastorUser,
   normalizeIdleTimeoutMinutes,
   PRIMARY_CAMPUS_SITE_ID,
   PRIMARY_ORGANIZATION_ID,
@@ -43,6 +44,7 @@ import {
 } from './src/server/platformStore.ts';
 import { requireActiveLicense } from './src/server/licenseMiddleware.ts';
 import { consoleRouter } from './src/server/consoleRouter.ts';
+import { createSmsCreditsRouter } from './src/server/smsCreditsRouter.ts';
 import { churchWallStore } from './src/server/churchWallStore.ts';
 import { programOutlinesStore } from './src/server/programOutlinesStore.ts';
 import { annualCalendarStore } from './src/server/annualCalendarStore.ts';
@@ -122,6 +124,9 @@ app.use(expressOrganizationMiddleware);
 
 // Mount Phase 2 Creator Console API (/api/console/*)
 app.use('/api/console', consoleRouter);
+
+// Mount SMS Bundle Reselling API (/api/sms-credits/*)
+app.use('/api/sms-credits', createSmsCreditsRouter());
 
 export function getClientIpKey(req: Request): string {
   try {
@@ -338,6 +343,63 @@ async function resolveRequestOversightAccess(req: Request): Promise<boolean> {
     }
   }
   return false;
+}
+
+/**
+ * Resolves whether the caller is a verified Senior Pastor
+ * (base role 'pastor' with DB/token designation matching 'Senior Pastor').
+ */
+async function resolveRequestSeniorPastor(req: Request): Promise<boolean> {
+  if (!req.user) return false;
+  if (req.user.role !== 'pastor') return false;
+  if (isSeniorPastorUser(req.user)) return true;
+  if (req.organizationId) {
+    const resolved = await platformStore.resolveUserDesignation(
+      req.organizationId,
+      req.user.id,
+      req.user.email
+    );
+    if (resolved) {
+      req.user.designation = resolved;
+      return isSeniorPastorUser(req.user);
+    }
+  }
+  return false;
+}
+
+/**
+ * Grants access to Admin, Super Admin, Creator, optionally Finance, and
+ * verified Senior Pastor accounts (role='pastor' + 'Senior Pastor' designation).
+ */
+export function requireAdminOrSeniorPastor(options?: { allowFinance?: boolean }) {
+  const allowFinance = Boolean(options?.allowFinance);
+  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    await requireUser(req, res, async () => {
+      await enforceOrganizationScope(req, res, async () => {
+        const user = req.user!;
+        const role = user.role;
+        if (
+          isCreatorClaim(user) ||
+          role === 'super_admin' ||
+          role === 'creator' ||
+          role === 'admin' ||
+          (allowFinance && role === 'finance')
+        ) {
+          next();
+          return;
+        }
+        const seniorPastorAllowed = await resolveRequestSeniorPastor(req);
+        if (seniorPastorAllowed) {
+          next();
+          return;
+        }
+        res.status(403).json({
+          error: 'forbidden',
+          message: `Access denied. Role '${role}' does not possess required church permissions.`,
+        });
+      });
+    });
+  };
 }
 
 export async function requirePastoralOversight(
@@ -1351,7 +1413,7 @@ app.get(
 
 app.post(
   '/api/organisation/upgrade',
-  requireAuthRole('admin', 'finance', 'super_admin', 'creator'),
+  requireAdminOrSeniorPastor({ allowFinance: true }),
   async (req: Request, res: Response) => {
     const parsed = upgradeOrganisationSchema.safeParse(req.body || {});
     if (!parsed.success) {
@@ -1611,7 +1673,7 @@ app.get(
 
 app.post(
   ['/campus-premise', '/api/campus-premise'],
-  requireAuthRole('admin', 'super_admin', 'creator'),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req: Request, res: Response) => {
     const parsed = PremiseConfigSchema.safeParse(req.body);
@@ -1668,7 +1730,7 @@ app.post(
 
 app.delete(
   ['/campus-premise', '/api/campus-premise'],
-  requireAuthRole('admin', 'super_admin', 'creator'),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req: Request, res: Response) => {
     const premiseSettings = await platformStore.clearPremiseSettings(req.organizationId!);
@@ -1842,7 +1904,7 @@ app.get(
 
 app.put(
   '/api/system-settings',
-  requireAuthRole('admin', 'super_admin', 'creator'),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req: Request, res: Response) => {
     const parsed = SystemSettingsPatchSchema.safeParse(req.body || {});
@@ -1891,7 +1953,7 @@ app.put(
 
 app.patch(
   '/api/system-settings',
-  requireAuthRole('admin', 'super_admin', 'creator'),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req: Request, res: Response) => {
     const parsed = SystemSettingsPatchSchema.safeParse(req.body || {});

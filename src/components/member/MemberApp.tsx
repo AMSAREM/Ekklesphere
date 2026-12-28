@@ -42,6 +42,7 @@ import { QuickQrCheckInWidget } from './QuickQrCheckInWidget';
 import { MemberProfileEditorModal } from './MemberProfileEditorModal';
 import { ChurchLocationMiniMap } from './ChurchLocationMiniMap';
 import { AnnualCalendarView } from '../calendar/AnnualCalendarView';
+import { SmsCreditsWalletPanel } from '../sms/SmsCreditsWalletPanel';
 import {
   buildUnifiedYearOccurrences,
   readLocalActivities,
@@ -3255,6 +3256,10 @@ export const MemberApp: React.FC = () => {
                 </div>
               </>
             )}
+
+            <div className="pt-2 border-t border-[#E9EBF5] dark:border-[#2D2D55]">
+              <SmsCreditsWalletPanel />
+            </div>
 
             <button
               onClick={() => logout()}

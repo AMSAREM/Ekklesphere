@@ -31,6 +31,7 @@ var server_exports = {};
 __export(server_exports, {
   app: () => app,
   getClientIpKey: () => getClientIpKey,
+  requireAdminOrSeniorPastor: () => requireAdminOrSeniorPastor,
   requireAuthRole: () => requireAuthRole,
   requireFollowupAccess: () => requireFollowupAccess,
   requirePastoralOversight: () => requirePastoralOversight
@@ -42,17 +43,30 @@ var define_import_meta_default = {};
 
 // server.ts
 var import_config = require("dotenv/config");
-var import_express2 = __toESM(require("express"), 1);
+var import_express3 = __toESM(require("express"), 1);
 var import_http = require("http");
-var import_express_rate_limit2 = __toESM(require("express-rate-limit"), 1);
-var import_zod2 = require("zod");
-var import_crypto9 = require("crypto");
+var import_express_rate_limit3 = __toESM(require("express-rate-limit"), 1);
+var import_zod3 = require("zod");
+var import_crypto11 = require("crypto");
 var import_path = __toESM(require("path"), 1);
 var import_url = require("url");
 
 // lib/auth.ts
 var import_crypto = require("crypto");
 var import_jsonwebtoken = __toESM(require("jsonwebtoken"), 1);
+
+// src/shared/roleHelpers.ts
+function isSeniorPastorDesignation(designation) {
+  const clean = String(designation || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!clean) return false;
+  return /\bsenior pastor\b/i.test(clean);
+}
+function isSeniorPastorUser(user) {
+  if (!user) return false;
+  return user.role === "pastor" && isSeniorPastorDesignation(user.designation);
+}
+
+// lib/auth.ts
 var PRIMARY_ORGANIZATION_ID = "";
 var PRIMARY_CAMPUS_SITE_ID = "";
 var TEST_ANCHOR_ORGANIZATION_ID = "a0000000-0000-4000-8000-000000000001";
@@ -17802,9 +17816,2372 @@ consoleRouter.patch("/profile/credentials", async (req, res) => {
   }
 });
 
-// src/server/programOutlinesStore.ts
+// src/server/smsCreditsRouter.ts
+var import_express2 = require("express");
+var import_express_rate_limit2 = require("express-rate-limit");
+var import_crypto7 = require("crypto");
+var import_zod2 = require("zod");
+
+// src/shared/smsCredits.ts
+var GSM7_BASIC = /* @__PURE__ */ new Set(
+  [
+    "@",
+    "\xA3",
+    "$",
+    "\xA5",
+    "\xE8",
+    "\xE9",
+    "\xF9",
+    "\xEC",
+    "\xF2",
+    "\xC7",
+    "\n",
+    "\xD8",
+    "\xF8",
+    "\r",
+    "\xC5",
+    "\xE5",
+    "\u0394",
+    "_",
+    "\u03A6",
+    "\u0393",
+    "\u039B",
+    "\u03A9",
+    "\u03A0",
+    "\u03A8",
+    "\u03A3",
+    "\u0398",
+    "\u039E",
+    "\xC6",
+    "\xE6",
+    "\xDF",
+    "\xC9",
+    " ",
+    "!",
+    '"',
+    "#",
+    "\xA4",
+    "%",
+    "&",
+    "'",
+    "(",
+    ")",
+    "*",
+    "+",
+    ",",
+    "-",
+    ".",
+    "/",
+    "0",
+    "1",
+    "2",
+    "3",
+    "4",
+    "5",
+    "6",
+    "7",
+    "8",
+    "9",
+    ":",
+    ";",
+    "<",
+    "=",
+    ">",
+    "?",
+    "\xA1",
+    "A",
+    "B",
+    "C",
+    "D",
+    "E",
+    "F",
+    "G",
+    "H",
+    "I",
+    "J",
+    "K",
+    "L",
+    "M",
+    "N",
+    "O",
+    "P",
+    "Q",
+    "R",
+    "S",
+    "T",
+    "U",
+    "V",
+    "W",
+    "X",
+    "Y",
+    "Z",
+    "\xC4",
+    "\xD6",
+    "\xD1",
+    "\xDC",
+    "\xA7",
+    "\xBF",
+    "a",
+    "b",
+    "c",
+    "d",
+    "e",
+    "f",
+    "g",
+    "h",
+    "i",
+    "j",
+    "k",
+    "l",
+    "m",
+    "n",
+    "o",
+    "p",
+    "q",
+    "r",
+    "s",
+    "t",
+    "u",
+    "v",
+    "w",
+    "x",
+    "y",
+    "z",
+    "\xE4",
+    "\xF6",
+    "\xF1",
+    "\xFC",
+    "\xE0"
+  ]
+);
+var GSM7_EXT = /* @__PURE__ */ new Set(["\f", "^", "{", "}", "\\", "[", "~", "]", "|", "\u20AC"]);
+function calculateSmsSegments(message) {
+  const text = String(message ?? "");
+  if (text.length === 0) {
+    return {
+      encoding: "GSM-7",
+      units: 0,
+      singleLimit: 160,
+      multipartLimit: 153,
+      segments: 0,
+      creditsRequired: 0
+    };
+  }
+  let isGsm7 = true;
+  let septets = 0;
+  for (const ch of text) {
+    if (GSM7_BASIC.has(ch)) {
+      septets += 1;
+    } else if (GSM7_EXT.has(ch)) {
+      septets += 2;
+    } else {
+      isGsm7 = false;
+      break;
+    }
+  }
+  if (isGsm7) {
+    const segments2 = septets <= 160 ? 1 : Math.ceil(septets / 153);
+    return {
+      encoding: "GSM-7",
+      units: septets,
+      singleLimit: 160,
+      multipartLimit: 153,
+      segments: segments2,
+      creditsRequired: segments2
+    };
+  }
+  const units = text.length;
+  const segments = units <= 70 ? 1 : Math.ceil(units / 67);
+  return {
+    encoding: "UCS-2",
+    units,
+    singleLimit: 70,
+    multipartLimit: 67,
+    segments,
+    creditsRequired: segments
+  };
+}
+var GHANA_MOBILE_PREFIXES = /* @__PURE__ */ new Set([
+  "20",
+  "23",
+  "24",
+  "25",
+  "26",
+  "27",
+  "28",
+  "50",
+  "53",
+  "54",
+  "55",
+  "56",
+  "57",
+  "59"
+]);
+function normalizeGhanaMobileNumber(raw) {
+  if (typeof raw !== "string") return null;
+  const cleaned = raw.trim().replace(/[\s\-()]/g, "");
+  if (!cleaned) return null;
+  let digits;
+  if (cleaned.startsWith("+")) {
+    digits = cleaned.slice(1);
+  } else if (cleaned.startsWith("00")) {
+    digits = cleaned.slice(2);
+  } else {
+    digits = cleaned;
+  }
+  if (!/^\d+$/.test(digits)) return null;
+  if (digits.startsWith("0") && digits.length === 10) {
+    digits = `233${digits.slice(1)}`;
+  }
+  if (!digits.startsWith("233") || digits.length !== 12) return null;
+  const prefix = digits.slice(3, 5);
+  if (!GHANA_MOBILE_PREFIXES.has(prefix)) return null;
+  return digits;
+}
+var STARTER_SMS_BUNDLES = [
+  {
+    code: "starter_100",
+    name: "Starter 100",
+    description: "Ideal for quick reminders and small outreach updates.",
+    credits: 100,
+    priceMinor: 1e3,
+    currency: "GHS",
+    sortOrder: 1
+  },
+  {
+    code: "growth_500",
+    name: "Growth 500",
+    description: "Great value for weekly fellowship and follow-up texts.",
+    credits: 500,
+    priceMinor: 4500,
+    currency: "GHS",
+    sortOrder: 2
+  },
+  {
+    code: "pro_2000",
+    name: "Pro 2,000",
+    description: "Built for active ministries and high-volume campaigns.",
+    credits: 2e3,
+    priceMinor: 16e3,
+    currency: "GHS",
+    sortOrder: 3
+  },
+  {
+    code: "bulk_5000",
+    name: "Bulk 5,000",
+    description: "Best per-SMS rate for large multi-team messaging.",
+    credits: 5e3,
+    priceMinor: 37500,
+    currency: "GHS",
+    sortOrder: 4
+  }
+];
+
+// src/server/smsCreditsService.ts
+function resolveServerArkeselSandbox(env = process.env) {
+  if ((env.NODE_ENV || "").toLowerCase() === "production") {
+    return false;
+  }
+  return String(env.ARKESEL_SANDBOX || "").trim().toLowerCase() === "true";
+}
+function normalizeArkeselSenderId(raw) {
+  const fallback = (process.env.ARKESEL_SENDER_ID || "EKKLESPHERE").trim() || "EKKLESPHERE";
+  const candidate = (raw || fallback).trim().replace(/[^A-Za-z0-9 ]/g, "").trim();
+  return (candidate || "EKKLESPHERE").slice(0, 11);
+}
+function stripPhoneDigits(val) {
+  return String(val || "").replace(/\D/g, "");
+}
+async function sendResoldArkeselSms(params) {
+  const normalizedRecipient = normalizeGhanaMobileNumber(params.recipient);
+  const sandbox = (process.env.NODE_ENV || "").toLowerCase() === "production" ? false : typeof params.sandbox === "boolean" ? params.sandbox : resolveServerArkeselSandbox();
+  if (!normalizedRecipient) {
+    return {
+      outcome: "failed",
+      errorCode: "INVALID_GHANA_NUMBER",
+      errorMessage: "Recipient must be a valid Ghana mobile number.",
+      sandbox
+    };
+  }
+  const apiKey = String(params.apiKey ?? process.env.ARKESEL_API_KEY ?? "").trim();
+  if (!apiKey) {
+    return {
+      outcome: "failed",
+      errorCode: "ARKESEL_NOT_CONFIGURED",
+      errorMessage: "Arkesel API key is not configured on the server.",
+      sandbox
+    };
+  }
+  const sender = normalizeArkeselSenderId(params.senderId);
+  const doFetch = params.fetchImpl || fetch;
+  const timeoutMs = Math.max(1e3, Number(params.timeoutMs) || 15e3);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await doFetch("https://sms.arkesel.com/api/v2/sms/send", {
+      method: "POST",
+      headers: {
+        "api-key": apiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json"
+      },
+      body: JSON.stringify({
+        sender,
+        message: params.message,
+        recipients: [normalizedRecipient],
+        sandbox
+      }),
+      signal: controller.signal
+    });
+    const rawText = await resp.text().catch(() => "");
+    let parsed = null;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsed = null;
+    }
+    if (resp.status === 401 || resp.status === 402 || resp.status === 403 || resp.status === 422 || resp.status === 429) {
+      return {
+        outcome: "failed",
+        httpStatus: resp.status,
+        errorCode: `ARKESEL_HTTP_${resp.status}`,
+        errorMessage: typeof parsed?.message === "string" && parsed.message.trim() ? parsed.message.trim() : `Arkesel rejected the SMS request (HTTP ${resp.status}).`,
+        providerResponse: parsed,
+        sandbox
+      };
+    }
+    if (resp.status >= 500) {
+      return {
+        outcome: "unknown",
+        httpStatus: resp.status,
+        errorCode: `ARKESEL_HTTP_${resp.status}`,
+        errorMessage: typeof parsed?.message === "string" && parsed.message.trim() ? parsed.message.trim() : `Arkesel returned HTTP ${resp.status}. Delivery status is unknown.`,
+        providerResponse: parsed,
+        sandbox
+      };
+    }
+    if (resp.status >= 400 && resp.status < 500) {
+      return {
+        outcome: "failed",
+        httpStatus: resp.status,
+        errorCode: `ARKESEL_HTTP_${resp.status}`,
+        errorMessage: typeof parsed?.message === "string" && parsed.message.trim() ? parsed.message.trim() : `Arkesel rejected the SMS request (HTTP ${resp.status}).`,
+        providerResponse: parsed,
+        sandbox
+      };
+    }
+    if (!parsed || typeof parsed !== "object") {
+      return {
+        outcome: "unknown",
+        httpStatus: resp.status,
+        errorCode: "ARKESEL_INVALID_RESPONSE",
+        errorMessage: "Arkesel returned an unreadable response. Delivery status is unknown.",
+        providerResponse: null,
+        sandbox
+      };
+    }
+    const statusStr = String(parsed.status || "").trim().toLowerCase();
+    if (statusStr === "error" || statusStr === "failed") {
+      return {
+        outcome: "failed",
+        httpStatus: resp.status,
+        errorCode: "ARKESEL_REJECTED",
+        errorMessage: typeof parsed.message === "string" && parsed.message.trim() ? parsed.message.trim() : "Arkesel rejected the message.",
+        providerResponse: parsed,
+        sandbox
+      };
+    }
+    if (statusStr !== "success" || !Array.isArray(parsed.data)) {
+      return {
+        outcome: "unknown",
+        httpStatus: resp.status,
+        errorCode: "ARKESEL_UNCLEAR_RESPONSE",
+        errorMessage: "Arkesel returned an unclear status payload. Delivery status is unknown.",
+        providerResponse: parsed,
+        sandbox
+      };
+    }
+    const targetDigits = stripPhoneDigits(normalizedRecipient);
+    const matching = parsed.data.find((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const entryDigits = stripPhoneDigits(entry.recipient);
+      return entryDigits === targetDigits || entryDigits.endsWith(targetDigits.slice(-9));
+    });
+    const messageId = matching && typeof matching.id === "string" ? matching.id.trim() : matching && typeof matching.id === "number" ? String(matching.id) : "";
+    if (!matching || !messageId) {
+      return {
+        outcome: "failed",
+        httpStatus: resp.status,
+        errorCode: "ARKESEL_RECIPIENT_REJECTED",
+        errorMessage: "Arkesel did not return a message ID for the recipient.",
+        providerResponse: parsed,
+        sandbox
+      };
+    }
+    return {
+      outcome: "sent",
+      arkeselMessageId: messageId,
+      httpStatus: resp.status,
+      providerResponse: parsed,
+      sandbox
+    };
+  } catch (err) {
+    const isAbort = err?.name === "AbortError";
+    return {
+      outcome: "unknown",
+      errorCode: isAbort ? "ARKESEL_TIMEOUT" : "ARKESEL_NETWORK_ERROR",
+      errorMessage: isAbort ? "Arkesel request timed out. Delivery status is unknown \u2014 awaiting admin check." : err?.message || "Network error reaching Arkesel. Delivery status is unknown.",
+      providerResponse: null,
+      sandbox
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// src/server/smsCreditsStore.ts
 var import_supabase_js3 = require("@supabase/supabase-js");
 var import_crypto6 = require("crypto");
+var SmsCreditsError = class extends Error {
+  constructor(code, message, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+};
+function mapBundleRow(r) {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    code: String(r.code),
+    name: String(r.name),
+    description: r.description ?? null,
+    credits: Number(r.credits),
+    priceMinor: Number(r.price_minor),
+    currency: String(r.currency || "GHS").toUpperCase(),
+    isActive: Boolean(r.is_active),
+    sortOrder: Number(r.sort_order ?? 0)
+  };
+}
+function mapWalletRow(r) {
+  const purchased = Number(r.purchased_credits ?? 0);
+  const manual = Number(r.manual_credits ?? 0);
+  return {
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    purchasedCredits: purchased,
+    manualCredits: manual,
+    balance: Number(r.balance ?? purchased + manual),
+    updatedAt: String(r.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+  };
+}
+function mapOrderRow(r) {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    bundleId: String(r.bundle_id),
+    bundleCode: String(r.bundle_code),
+    credits: Number(r.credits),
+    amountMinor: Number(r.amount_minor),
+    currency: String(r.currency || "GHS").toUpperCase(),
+    reference: String(r.reference),
+    idempotencyKey: String(r.idempotency_key),
+    provider: String(r.provider || "paystack"),
+    authorizationUrl: r.authorization_url ?? null,
+    status: r.status,
+    providerStatus: r.provider_status ?? null,
+    providerChannel: r.provider_channel ?? null,
+    reservedAt: String(r.reserved_at || r.created_at),
+    paidAt: r.paid_at ?? null,
+    failedAt: r.failed_at ?? null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at)
+  };
+}
+function mapAllocationRow(r) {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    adminId: String(r.admin_id),
+    adminEmail: r.admin_email ?? null,
+    credits: Number(r.credits),
+    remainingCredits: Number(r.remaining_credits),
+    reversedCredits: Number(r.reversed_credits),
+    reason: String(r.reason),
+    idempotencyKey: String(r.idempotency_key),
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at)
+  };
+}
+function mapMessageRow(r) {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    userId: String(r.user_id),
+    recipient: String(r.recipient),
+    senderId: String(r.sender_id),
+    message: String(r.message),
+    encoding: r.encoding,
+    segments: Number(r.segments),
+    creditsCharged: Number(r.credits_charged),
+    manualCreditsUsed: Number(r.manual_credits_used ?? 0),
+    purchasedCreditsUsed: Number(r.purchased_credits_used ?? 0),
+    status: r.status,
+    arkeselMessageId: r.arkesel_message_id ?? null,
+    sandbox: Boolean(r.sandbox),
+    idempotencyKey: String(r.idempotency_key),
+    errorCode: r.error_code ?? null,
+    errorMessage: r.error_message ?? null,
+    resolvedBy: r.resolved_by ?? null,
+    resolvedNote: r.resolved_note ?? null,
+    resolvedAt: r.resolved_at ?? null,
+    createdAt: String(r.created_at),
+    updatedAt: String(r.updated_at)
+  };
+}
+function mapLedgerRow(r) {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    entryType: r.entry_type,
+    actorId: r.actor_id ?? null,
+    targetUserId: r.target_user_id ?? null,
+    poolAvailableDelta: Number(r.pool_available_delta ?? 0),
+    poolReservedDelta: Number(r.pool_reserved_delta ?? 0),
+    walletManualDelta: Number(r.wallet_manual_delta ?? 0),
+    walletPurchasedDelta: Number(r.wallet_purchased_delta ?? 0),
+    poolAvailableAfter: Number(r.pool_available_after ?? 0),
+    poolReservedAfter: Number(r.pool_reserved_after ?? 0),
+    walletBalanceAfter: r.wallet_balance_after === null || r.wallet_balance_after === void 0 ? null : Number(r.wallet_balance_after),
+    referenceType: String(r.reference_type),
+    referenceId: String(r.reference_id),
+    reason: r.reason ?? null,
+    idempotencyKey: r.idempotency_key ?? null,
+    createdAt: String(r.created_at)
+  };
+}
+function translateRpcError(err) {
+  const msg = String(err?.message || "");
+  if (msg.includes("POOL_INSUFFICIENT")) {
+    return new SmsCreditsError(
+      "POOL_INSUFFICIENT",
+      "The central SMS credit pool does not have enough available credits.",
+      409
+    );
+  }
+  if (msg.includes("INSUFFICIENT_BALANCE")) {
+    return new SmsCreditsError(
+      "INSUFFICIENT_BALANCE",
+      "Insufficient SMS credit balance for this message.",
+      402
+    );
+  }
+  if (msg.includes("DAILY_CAP_EXCEEDED")) {
+    return new SmsCreditsError(
+      "DAILY_CAP_EXCEEDED",
+      "You have reached your daily SMS sending limit.",
+      429
+    );
+  }
+  if (msg.includes("REVERSAL_EXCEEDS_UNUSED_MANUAL")) {
+    return new SmsCreditsError(
+      "REVERSAL_EXCEEDS_UNUSED_MANUAL",
+      "Only unused manually allocated credits can be reversed. Purchased or already-spent credits cannot be removed.",
+      409
+    );
+  }
+  if (msg.includes("PAYMENT_MISMATCH")) {
+    return new SmsCreditsError(
+      "PAYMENT_MISMATCH",
+      "Verified payment amount or currency does not match the order.",
+      400
+    );
+  }
+  if (msg.includes("BUNDLE_NOT_FOUND")) {
+    return new SmsCreditsError("BUNDLE_NOT_FOUND", "SMS bundle not found or inactive.", 404);
+  }
+  if (msg.includes("ORDER_NOT_FOUND")) {
+    return new SmsCreditsError("ORDER_NOT_FOUND", "Order not found.", 404);
+  }
+  if (msg.includes("ORDER_ALREADY_FAILED")) {
+    return new SmsCreditsError("ORDER_ALREADY_FAILED", "Order was already marked failed.", 409);
+  }
+  if (msg.includes("ALLOCATION_NOT_FOUND")) {
+    return new SmsCreditsError("ALLOCATION_NOT_FOUND", "Manual allocation not found.", 404);
+  }
+  if (msg.includes("MESSAGE_NOT_FOUND")) {
+    return new SmsCreditsError("MESSAGE_NOT_FOUND", "SMS message record not found.", 404);
+  }
+  if (msg.includes("MESSAGE_NOT_UNKNOWN")) {
+    return new SmsCreditsError(
+      "MESSAGE_NOT_UNKNOWN",
+      "Only messages in unknown status can be resolved manually.",
+      409
+    );
+  }
+  if (msg.includes("INVALID_CREDITS")) {
+    return new SmsCreditsError(
+      "INVALID_CREDITS",
+      "Credits must be a positive whole number.",
+      400
+    );
+  }
+  return new SmsCreditsError("SMS_CREDITS_ERROR", msg || "SMS credits operation failed.", 500);
+}
+var SmsCreditsStore = class {
+  constructor() {
+    // Per-organisation async mutex ensuring atomic serialization in memory mode
+    this.mutexChains = /* @__PURE__ */ new Map();
+    // Self-contained backing store (used when Supabase is not configured or in Vitest)
+    this.pools = /* @__PURE__ */ new Map();
+    this.bundlesByOrg = /* @__PURE__ */ new Map();
+    this.wallets = /* @__PURE__ */ new Map();
+    this.ordersByOrg = /* @__PURE__ */ new Map();
+    this.allocationsByOrg = /* @__PURE__ */ new Map();
+    this.messagesByOrg = /* @__PURE__ */ new Map();
+    this.ledgerByOrg = /* @__PURE__ */ new Map();
+    this.isTestRuntime = process.env.VITEST === "true" || process.env.NODE_ENV === "test" || typeof process.env.VITEST_WORKER_ID === "string";
+    const url = (process.env.SUPABASE_URL || "").trim();
+    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+    this.supabase = url && serviceKey && !this.isTestRuntime ? (0, import_supabase_js3.createClient)(url, serviceKey, {
+      auth: { persistSession: false, autoRefreshToken: false }
+    }) : null;
+  }
+  isUsingSupabase() {
+    return Boolean(this.supabase);
+  }
+  /** Clears all in-memory state (for Vitest isolation only). */
+  resetForTests() {
+    this.pools.clear();
+    this.bundlesByOrg.clear();
+    this.wallets.clear();
+    this.ordersByOrg.clear();
+    this.allocationsByOrg.clear();
+    this.messagesByOrg.clear();
+    this.ledgerByOrg.clear();
+    this.mutexChains.clear();
+  }
+  async withOrgLock(orgId, fn) {
+    const key = orgId.trim().toLowerCase();
+    const prev = this.mutexChains.get(key) || Promise.resolve();
+    let release;
+    const gate = new Promise((res) => {
+      release = res;
+    });
+    this.mutexChains.set(key, prev.then(() => gate));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+  ensurePoolMem(orgId) {
+    let p = this.pools.get(orgId);
+    if (!p) {
+      p = {
+        organizationId: orgId,
+        availableCredits: 0,
+        reservedCredits: 0,
+        lowPoolThreshold: 500,
+        dailyUserCap: null,
+        defaultSenderId: null,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      this.pools.set(orgId, p);
+    }
+    return p;
+  }
+  ensureWalletMem(orgId, userId) {
+    const key = `${orgId}:${userId}`;
+    let w = this.wallets.get(key);
+    if (!w) {
+      w = {
+        organizationId: orgId,
+        userId,
+        purchasedCredits: 0,
+        manualCredits: 0,
+        balance: 0,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      this.wallets.set(key, w);
+    }
+    return w;
+  }
+  appendLedgerMem(entry) {
+    const row = {
+      ...entry,
+      id: (0, import_crypto6.randomUUID)(),
+      createdAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    const list = this.ledgerByOrg.get(entry.organizationId) || [];
+    list.unshift(row);
+    this.ledgerByOrg.set(entry.organizationId, list);
+    return row;
+  }
+  ensureStarterBundlesMem(orgId) {
+    let list = this.bundlesByOrg.get(orgId);
+    if (!list) {
+      list = STARTER_SMS_BUNDLES.map((b) => ({
+        id: (0, import_crypto6.randomUUID)(),
+        organizationId: orgId,
+        code: b.code,
+        name: b.name,
+        description: b.description,
+        credits: b.credits,
+        priceMinor: b.priceMinor,
+        currency: b.currency,
+        isActive: true,
+        sortOrder: b.sortOrder
+      }));
+      this.bundlesByOrg.set(orgId, list);
+    }
+    return list;
+  }
+  toPoolSummary(p) {
+    return {
+      organizationId: p.organizationId,
+      availableCredits: p.availableCredits,
+      reservedCredits: p.reservedCredits,
+      lowPoolThreshold: p.lowPoolThreshold,
+      isLowPool: p.availableCredits <= p.lowPoolThreshold,
+      dailyUserCap: p.dailyUserCap,
+      defaultSenderId: p.defaultSenderId,
+      updatedAt: p.updatedAt
+    };
+  }
+  async getPoolSummary(orgId) {
+    if (this.supabase) {
+      await this.supabase.from("sms_credit_pool").upsert({ organization_id: orgId }, { onConflict: "organization_id", ignoreDuplicates: true });
+      const { data, error } = await this.supabase.from("sms_credit_pool").select("*").eq("organization_id", orgId).single();
+      if (error) throw translateRpcError(error);
+      const avail = Number(data.available_credits ?? 0);
+      const thresh = Number(data.low_pool_threshold ?? 500);
+      return {
+        organizationId: orgId,
+        availableCredits: avail,
+        reservedCredits: Number(data.reserved_credits ?? 0),
+        lowPoolThreshold: thresh,
+        isLowPool: avail <= thresh,
+        dailyUserCap: data.daily_user_cap === null ? null : Number(data.daily_user_cap),
+        defaultSenderId: data.default_sender_id ?? null,
+        updatedAt: String(data.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+      };
+    }
+    return this.withOrgLock(orgId, () => this.toPoolSummary(this.ensurePoolMem(orgId)));
+  }
+  async listBundles(orgId, includeInactive = false) {
+    if (this.supabase) {
+      const { data: existing } = await this.supabase.from("sms_bundles").select("*").eq("organization_id", orgId).order("sort_order", { ascending: true });
+      if (!existing || existing.length === 0) {
+        const seedRows = STARTER_SMS_BUNDLES.map((b) => ({
+          organization_id: orgId,
+          code: b.code,
+          name: b.name,
+          description: b.description,
+          credits: b.credits,
+          price_minor: b.priceMinor,
+          currency: b.currency,
+          is_active: true,
+          sort_order: b.sortOrder
+        }));
+        await this.supabase.from("sms_bundles").upsert(seedRows, { onConflict: "organization_id,code", ignoreDuplicates: true });
+      }
+      let q = this.supabase.from("sms_bundles").select("*").eq("organization_id", orgId).order("sort_order", { ascending: true });
+      if (!includeInactive) q = q.eq("is_active", true);
+      const { data, error } = await q;
+      if (error) throw translateRpcError(error);
+      return (data || []).map(mapBundleRow);
+    }
+    return this.withOrgLock(orgId, () => {
+      const list = this.ensureStarterBundlesMem(orgId);
+      return list.filter((b) => includeInactive || b.isActive).sort((a, b) => a.sortOrder - b.sortOrder).map((b) => ({ ...b }));
+    });
+  }
+  async upsertBundle(orgId, input) {
+    const code = input.code.trim().toLowerCase();
+    const currency = (input.currency || "GHS").trim().toUpperCase();
+    if (!Number.isInteger(input.credits) || input.credits <= 0) {
+      throw new SmsCreditsError("INVALID_CREDITS", "Bundle credits must be a positive integer.");
+    }
+    if (!Number.isInteger(input.priceMinor) || input.priceMinor <= 0) {
+      throw new SmsCreditsError("INVALID_PRICE", "Bundle price must be a positive integer in minor units.");
+    }
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("sms_bundles").upsert(
+        {
+          organization_id: orgId,
+          code,
+          name: input.name.trim(),
+          description: input.description ?? null,
+          credits: input.credits,
+          price_minor: input.priceMinor,
+          currency,
+          is_active: input.isActive !== false,
+          sort_order: input.sortOrder ?? 10,
+          updated_at: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        { onConflict: "organization_id,code" }
+      ).select("*").single();
+      if (error) throw translateRpcError(error);
+      return mapBundleRow(data);
+    }
+    return this.withOrgLock(orgId, () => {
+      const list = this.ensureStarterBundlesMem(orgId);
+      const idx = list.findIndex((b) => b.code === code);
+      const next = {
+        id: idx >= 0 ? list[idx].id : (0, import_crypto6.randomUUID)(),
+        organizationId: orgId,
+        code,
+        name: input.name.trim(),
+        description: input.description ?? null,
+        credits: input.credits,
+        priceMinor: input.priceMinor,
+        currency,
+        isActive: input.isActive !== false,
+        sortOrder: input.sortOrder ?? (idx >= 0 ? list[idx].sortOrder : list.length + 1)
+      };
+      if (idx >= 0) list[idx] = next;
+      else list.push(next);
+      return { ...next };
+    });
+  }
+  async updatePoolSettings(orgId, patch) {
+    if (this.supabase) {
+      await this.supabase.from("sms_credit_pool").upsert({ organization_id: orgId }, { onConflict: "organization_id", ignoreDuplicates: true });
+      const dbPatch = { updated_at: (/* @__PURE__ */ new Date()).toISOString() };
+      if (patch.lowPoolThreshold !== void 0) dbPatch.low_pool_threshold = patch.lowPoolThreshold;
+      if (patch.dailyUserCap !== void 0) dbPatch.daily_user_cap = patch.dailyUserCap;
+      if (patch.defaultSenderId !== void 0) {
+        dbPatch.default_sender_id = patch.defaultSenderId ? patch.defaultSenderId.trim().slice(0, 11) : null;
+      }
+      const { error } = await this.supabase.from("sms_credit_pool").update(dbPatch).eq("organization_id", orgId);
+      if (error) throw translateRpcError(error);
+      return this.getPoolSummary(orgId);
+    }
+    return this.withOrgLock(orgId, () => {
+      const p = this.ensurePoolMem(orgId);
+      if (patch.lowPoolThreshold !== void 0) p.lowPoolThreshold = patch.lowPoolThreshold;
+      if (patch.dailyUserCap !== void 0) p.dailyUserCap = patch.dailyUserCap;
+      if (patch.defaultSenderId !== void 0) {
+        p.defaultSenderId = patch.defaultSenderId ? patch.defaultSenderId.trim().slice(0, 11) : null;
+      }
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      return this.toPoolSummary(p);
+    });
+  }
+  async getUserWallet(orgId, userId) {
+    if (this.supabase) {
+      const { data } = await this.supabase.from("sms_wallets").select("*").eq("organization_id", orgId).eq("user_id", userId).maybeSingle();
+      if (!data) {
+        return {
+          organizationId: orgId,
+          userId,
+          purchasedCredits: 0,
+          manualCredits: 0,
+          balance: 0,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+      }
+      return mapWalletRow(data);
+    }
+    return this.withOrgLock(orgId, () => ({ ...this.ensureWalletMem(orgId, userId) }));
+  }
+  async getUserDailyUsage(orgId, userId) {
+    const startOfUtcDay = /* @__PURE__ */ new Date();
+    startOfUtcDay.setUTCHours(0, 0, 0, 0);
+    const iso = startOfUtcDay.toISOString();
+    if (this.supabase) {
+      const { data } = await this.supabase.from("sms_messages").select("segments, status").eq("organization_id", orgId).eq("user_id", userId).in("status", ["pending", "sent", "unknown"]).gte("created_at", iso);
+      return (data || []).reduce((acc, row) => acc + Number(row.segments || 0), 0);
+    }
+    return this.withOrgLock(orgId, () => {
+      const list = this.messagesByOrg.get(orgId) || [];
+      return list.filter(
+        (m) => m.userId === userId && (m.status === "pending" || m.status === "sent" || m.status === "unknown") && m.createdAt >= iso
+      ).reduce((acc, m) => acc + m.segments, 0);
+    });
+  }
+  async topupPool(params) {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      throw new SmsCreditsError("INVALID_CREDITS", "Credits must be a positive whole number.");
+    }
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_topup_pool", {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_credits: params.credits,
+        p_reason: params.reason,
+        p_reference: params.reference || "",
+        p_idempotency_key: params.idempotencyKey
+      });
+      if (error) throw translateRpcError(error);
+      const pool = await this.getPoolSummary(params.orgId);
+      return { duplicate: Boolean(data?.duplicate), pool };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const p = this.ensurePoolMem(params.orgId);
+      const existing = (this.ledgerByOrg.get(params.orgId) || []).find(
+        (l) => l.entryType === "pool_topup" && l.idempotencyKey === params.idempotencyKey
+      );
+      if (existing) {
+        return { duplicate: true, pool: this.toPoolSummary(p) };
+      }
+      p.availableCredits += params.credits;
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "pool_topup",
+        actorId: params.adminId,
+        targetUserId: null,
+        poolAvailableDelta: params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: "pool",
+        referenceId: (params.reference || params.idempotencyKey).trim(),
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey
+      });
+      return { duplicate: false, pool: this.toPoolSummary(p) };
+    });
+  }
+  async createOrderAndReserve(params) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_create_order_and_reserve", {
+        p_org_id: params.orgId,
+        p_user_id: params.userId,
+        p_bundle_id: params.bundleId,
+        p_reference: params.reference,
+        p_idempotency_key: params.idempotencyKey
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        order: mapOrderRow(data.order)
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const orders = this.ordersByOrg.get(params.orgId) || [];
+      const existing = orders.find((o) => o.idempotencyKey === params.idempotencyKey);
+      if (existing) {
+        return { duplicate: true, order: { ...existing } };
+      }
+      const bundles = this.ensureStarterBundlesMem(params.orgId);
+      const bundle = bundles.find(
+        (b) => (b.id === params.bundleId || b.code === params.bundleId) && b.isActive
+      );
+      if (!bundle) {
+        throw new SmsCreditsError("BUNDLE_NOT_FOUND", "SMS bundle not found or inactive.", 404);
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      if (p.availableCredits < bundle.credits) {
+        throw new SmsCreditsError(
+          "POOL_INSUFFICIENT",
+          "The central SMS credit pool does not have enough available credits.",
+          409
+        );
+      }
+      p.availableCredits -= bundle.credits;
+      p.reservedCredits += bundle.credits;
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const order = {
+        id: (0, import_crypto6.randomUUID)(),
+        organizationId: params.orgId,
+        userId: params.userId,
+        bundleId: bundle.id,
+        bundleCode: bundle.code,
+        credits: bundle.credits,
+        amountMinor: bundle.priceMinor,
+        currency: bundle.currency.toUpperCase(),
+        reference: params.reference,
+        idempotencyKey: params.idempotencyKey,
+        provider: "paystack",
+        authorizationUrl: null,
+        status: "reserved",
+        providerStatus: null,
+        providerChannel: null,
+        reservedAt: now,
+        paidAt: null,
+        failedAt: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      orders.unshift(order);
+      this.ordersByOrg.set(params.orgId, orders);
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "order_reserve",
+        actorId: params.userId,
+        targetUserId: params.userId,
+        poolAvailableDelta: -bundle.credits,
+        poolReservedDelta: bundle.credits,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: "order",
+        referenceId: order.id,
+        reason: `Reserve bundle ${bundle.code}`,
+        idempotencyKey: params.idempotencyKey
+      });
+      return { duplicate: false, order: { ...order } };
+    });
+  }
+  async attachOrderAuthorizationUrl(orgId, orderId, authorizationUrl) {
+    if (this.supabase) {
+      await this.supabase.from("sms_orders").update({ authorization_url: authorizationUrl, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("id", orderId).eq("organization_id", orgId);
+      return;
+    }
+    await this.withOrgLock(orgId, () => {
+      const orders = this.ordersByOrg.get(orgId) || [];
+      const order = orders.find((o) => o.id === orderId);
+      if (order) {
+        order.authorizationUrl = authorizationUrl;
+        order.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      }
+    });
+  }
+  async getOrderByReference(orgId, reference) {
+    if (this.supabase) {
+      const { data } = await this.supabase.from("sms_orders").select("*").eq("organization_id", orgId).eq("reference", reference).maybeSingle();
+      return data ? mapOrderRow(data) : null;
+    }
+    return this.withOrgLock(orgId, () => {
+      const found = (this.ordersByOrg.get(orgId) || []).find((o) => o.reference === reference);
+      return found ? { ...found } : null;
+    });
+  }
+  async settleOrderPaid(params) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_settle_order_paid", {
+        p_org_id: params.orgId,
+        p_reference: params.reference,
+        p_amount_minor: params.amountMinor,
+        p_currency: params.currency,
+        p_channel: params.channel || null,
+        p_metadata: params.metadata || null
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        alreadyPaid: Boolean(data?.already_paid),
+        order: mapOrderRow(data.order),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : void 0
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const order = (this.ordersByOrg.get(params.orgId) || []).find(
+        (o) => o.reference === params.reference
+      );
+      if (!order) {
+        throw new SmsCreditsError("ORDER_NOT_FOUND", "Order not found.", 404);
+      }
+      if (order.status === "paid") {
+        const w2 = this.ensureWalletMem(params.orgId, order.userId);
+        return { alreadyPaid: true, order: { ...order }, wallet: { ...w2 } };
+      }
+      if (order.status === "failed") {
+        throw new SmsCreditsError("ORDER_ALREADY_FAILED", "Order was already marked failed.", 409);
+      }
+      if (Number(params.amountMinor) !== order.amountMinor || String(params.currency || "").trim().toUpperCase() !== order.currency.toUpperCase()) {
+        throw new SmsCreditsError(
+          "PAYMENT_MISMATCH",
+          "Verified payment amount or currency does not match the order.",
+          400
+        );
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, order.userId);
+      p.reservedCredits = Math.max(0, p.reservedCredits - order.credits);
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      w.purchasedCredits += order.credits;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      order.status = "paid";
+      order.providerStatus = "success";
+      order.providerChannel = params.channel ?? null;
+      order.paidAt = now;
+      order.updatedAt = now;
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "purchase_credit",
+        actorId: "paystack",
+        targetUserId: order.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: -order.credits,
+        walletManualDelta: 0,
+        walletPurchasedDelta: order.credits,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: "order",
+        referenceId: order.id,
+        reason: `Verified bundle purchase ${order.bundleCode}`,
+        idempotencyKey: order.reference
+      });
+      return { alreadyPaid: false, order: { ...order }, wallet: { ...w } };
+    });
+  }
+  async failOrderAndRelease(params) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_fail_order_and_release", {
+        p_org_id: params.orgId,
+        p_reference: params.reference,
+        p_provider_status: params.providerStatus || "failed",
+        p_metadata: params.metadata || null
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        alreadyFailed: Boolean(data?.already_failed),
+        alreadyPaid: Boolean(data?.already_paid),
+        order: mapOrderRow(data.order)
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const order = (this.ordersByOrg.get(params.orgId) || []).find(
+        (o) => o.reference === params.reference
+      );
+      if (!order) {
+        throw new SmsCreditsError("ORDER_NOT_FOUND", "Order not found.", 404);
+      }
+      if (order.status === "failed") {
+        return { alreadyFailed: true, order: { ...order } };
+      }
+      if (order.status === "paid") {
+        return { alreadyFailed: false, alreadyPaid: true, order: { ...order } };
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      p.reservedCredits = Math.max(0, p.reservedCredits - order.credits);
+      p.availableCredits += order.credits;
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      order.status = "failed";
+      order.providerStatus = params.providerStatus || "failed";
+      order.failedAt = now;
+      order.updatedAt = now;
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "order_release",
+        actorId: "paystack",
+        targetUserId: order.userId,
+        poolAvailableDelta: order.credits,
+        poolReservedDelta: -order.credits,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: "order",
+        referenceId: order.id,
+        reason: `Confirmed payment failure: ${params.providerStatus || "failed"}`,
+        idempotencyKey: order.reference
+      });
+      return { alreadyFailed: false, order: { ...order } };
+    });
+  }
+  async allocateManualCredits(params) {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      throw new SmsCreditsError("INVALID_CREDITS", "Credits must be a positive whole number.");
+    }
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_allocate_manual_credits", {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_admin_email: params.adminEmail || null,
+        p_user_id: params.userId,
+        p_credits: params.credits,
+        p_reason: params.reason,
+        p_idempotency_key: params.idempotencyKey
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        allocation: mapAllocationRow(data.allocation),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : void 0
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const list = this.allocationsByOrg.get(params.orgId) || [];
+      const existing = list.find((a) => a.idempotencyKey === params.idempotencyKey);
+      if (existing) {
+        const w2 = this.ensureWalletMem(params.orgId, existing.userId);
+        return { duplicate: true, allocation: { ...existing }, wallet: { ...w2 } };
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      if (p.availableCredits < params.credits) {
+        throw new SmsCreditsError(
+          "POOL_INSUFFICIENT",
+          "The central SMS credit pool does not have enough available credits.",
+          409
+        );
+      }
+      p.availableCredits -= params.credits;
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const w = this.ensureWalletMem(params.orgId, params.userId);
+      w.manualCredits += params.credits;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const alloc = {
+        id: (0, import_crypto6.randomUUID)(),
+        organizationId: params.orgId,
+        userId: params.userId,
+        adminId: params.adminId,
+        adminEmail: params.adminEmail ?? null,
+        credits: params.credits,
+        remainingCredits: params.credits,
+        reversedCredits: 0,
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey,
+        createdAt: now,
+        updatedAt: now
+      };
+      list.unshift(alloc);
+      this.allocationsByOrg.set(params.orgId, list);
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "manual_allocation",
+        actorId: params.adminId,
+        targetUserId: params.userId,
+        poolAvailableDelta: -params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: params.credits,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: "allocation",
+        referenceId: alloc.id,
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey
+      });
+      return { duplicate: false, allocation: { ...alloc }, wallet: { ...w } };
+    });
+  }
+  async reverseManualAllocation(params) {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      throw new SmsCreditsError("INVALID_CREDITS", "Reversal credits must be a positive whole number.");
+    }
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_reverse_manual_allocation", {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_allocation_id: params.allocationId,
+        p_credits: params.credits,
+        p_reason: params.reason,
+        p_idempotency_key: params.idempotencyKey
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        allocation: mapAllocationRow(data.allocation),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : void 0
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const existing = (this.ledgerByOrg.get(params.orgId) || []).find(
+        (l) => l.entryType === "manual_reversal" && l.idempotencyKey === params.idempotencyKey
+      );
+      const list = this.allocationsByOrg.get(params.orgId) || [];
+      const alloc = list.find((a) => a.id === params.allocationId);
+      if (existing && alloc) {
+        const w2 = this.ensureWalletMem(params.orgId, alloc.userId);
+        return { duplicate: true, allocation: { ...alloc }, wallet: { ...w2 } };
+      }
+      if (!alloc) {
+        throw new SmsCreditsError("ALLOCATION_NOT_FOUND", "Manual allocation not found.", 404);
+      }
+      const w = this.ensureWalletMem(params.orgId, alloc.userId);
+      if (alloc.remainingCredits < params.credits || w.manualCredits < params.credits) {
+        throw new SmsCreditsError(
+          "REVERSAL_EXCEEDS_UNUSED_MANUAL",
+          "Only unused manually allocated credits can be reversed. Purchased or already-spent credits cannot be removed.",
+          409
+        );
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      alloc.remainingCredits -= params.credits;
+      alloc.reversedCredits += params.credits;
+      alloc.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      w.manualCredits -= params.credits;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      p.availableCredits += params.credits;
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "manual_reversal",
+        actorId: params.adminId,
+        targetUserId: alloc.userId,
+        poolAvailableDelta: params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: -params.credits,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: "allocation",
+        referenceId: alloc.id,
+        reason: params.reason.trim(),
+        idempotencyKey: params.idempotencyKey
+      });
+      return { duplicate: false, allocation: { ...alloc }, wallet: { ...w } };
+    });
+  }
+  async prepareSendAndDebit(params) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_prepare_send_and_debit", {
+        p_org_id: params.orgId,
+        p_user_id: params.userId,
+        p_recipient: params.recipient,
+        p_sender_id: params.senderId,
+        p_message: params.message,
+        p_encoding: params.encoding,
+        p_segments: params.segments,
+        p_sandbox: params.sandbox,
+        p_idempotency_key: params.idempotencyKey
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        duplicate: Boolean(data?.duplicate),
+        message: mapMessageRow(data.message),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : void 0
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const msgs = this.messagesByOrg.get(params.orgId) || [];
+      const existing = msgs.find((m) => m.idempotencyKey === params.idempotencyKey);
+      if (existing) {
+        const w2 = this.ensureWalletMem(params.orgId, existing.userId);
+        return { duplicate: true, message: { ...existing }, wallet: { ...w2 } };
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, params.userId);
+      if (p.dailyUserCap !== null) {
+        const startOfDay = /* @__PURE__ */ new Date();
+        startOfDay.setUTCHours(0, 0, 0, 0);
+        const startIso = startOfDay.toISOString();
+        const usedToday = msgs.filter(
+          (m) => m.userId === params.userId && (m.status === "pending" || m.status === "sent" || m.status === "unknown") && m.createdAt >= startIso
+        ).reduce((acc, m) => acc + m.segments, 0);
+        if (usedToday + params.segments > p.dailyUserCap) {
+          throw new SmsCreditsError(
+            "DAILY_CAP_EXCEEDED",
+            "You have reached your daily SMS sending limit.",
+            429
+          );
+        }
+      }
+      if (w.balance < params.segments) {
+        throw new SmsCreditsError(
+          "INSUFFICIENT_BALANCE",
+          "Insufficient SMS credit balance for this message.",
+          402
+        );
+      }
+      let remaining = params.segments;
+      let manualUsed = 0;
+      const slices = [];
+      const allocs = (this.allocationsByOrg.get(params.orgId) || []).filter((a) => a.userId === params.userId && a.remainingCredits > 0).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      for (const a of allocs) {
+        if (remaining <= 0) break;
+        const take = Math.min(a.remainingCredits, remaining);
+        a.remainingCredits -= take;
+        a.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+        manualUsed += take;
+        remaining -= take;
+        slices.push({ allocationId: a.id, credits: take });
+      }
+      const purchasedUsed = remaining;
+      w.manualCredits -= manualUsed;
+      w.purchasedCredits -= purchasedUsed;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const msg = {
+        id: (0, import_crypto6.randomUUID)(),
+        organizationId: params.orgId,
+        userId: params.userId,
+        recipient: params.recipient,
+        senderId: params.senderId,
+        message: params.message,
+        encoding: params.encoding,
+        segments: params.segments,
+        creditsCharged: params.segments,
+        manualCreditsUsed: manualUsed,
+        purchasedCreditsUsed: purchasedUsed,
+        manualAllocationsUsed: slices,
+        status: "pending",
+        arkeselMessageId: null,
+        sandbox: params.sandbox,
+        idempotencyKey: params.idempotencyKey,
+        errorCode: null,
+        errorMessage: null,
+        resolvedBy: null,
+        resolvedNote: null,
+        resolvedAt: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      msgs.unshift(msg);
+      this.messagesByOrg.set(params.orgId, msgs);
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "send_debit",
+        actorId: params.userId,
+        targetUserId: params.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: 0,
+        walletManualDelta: -manualUsed,
+        walletPurchasedDelta: -purchasedUsed,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: "message",
+        referenceId: msg.id,
+        reason: `Send SMS (${params.segments} seg)`,
+        idempotencyKey: params.idempotencyKey
+      });
+      const { manualAllocationsUsed: _omit, ...publicMsg } = msg;
+      return { duplicate: false, message: publicMsg, wallet: { ...w } };
+    });
+  }
+  async finalizeSendResult(params) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_finalize_send_result", {
+        p_org_id: params.orgId,
+        p_message_id: params.messageId,
+        p_outcome: params.outcome,
+        p_arkesel_id: params.arkeselMessageId || null,
+        p_error_code: params.errorCode || null,
+        p_error_message: params.errorMessage || null,
+        p_provider_response: params.providerResponse || null
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        alreadyFinalized: Boolean(data?.already_finalized),
+        message: mapMessageRow(data.message),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : void 0
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const msgs = this.messagesByOrg.get(params.orgId) || [];
+      const msg = msgs.find((m) => m.id === params.messageId);
+      if (!msg) {
+        throw new SmsCreditsError("MESSAGE_NOT_FOUND", "SMS message record not found.", 404);
+      }
+      if (msg.status !== "pending") {
+        const { manualAllocationsUsed: _omit2, ...pub2 } = msg;
+        return { alreadyFinalized: true, message: pub2 };
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      if (params.outcome === "sent") {
+        msg.status = "sent";
+        msg.arkeselMessageId = params.arkeselMessageId ?? null;
+        msg.updatedAt = now;
+        const { manualAllocationsUsed: _omit2, ...pub2 } = msg;
+        return { alreadyFinalized: false, message: pub2 };
+      }
+      if (params.outcome === "unknown") {
+        msg.status = "unknown";
+        msg.errorCode = params.errorCode ?? null;
+        msg.errorMessage = params.errorMessage ?? null;
+        msg.updatedAt = now;
+        const { manualAllocationsUsed: _omit2, ...pub2 } = msg;
+        return { alreadyFinalized: false, message: pub2 };
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, msg.userId);
+      const allocs = this.allocationsByOrg.get(params.orgId) || [];
+      for (const slice of msg.manualAllocationsUsed) {
+        const alloc = allocs.find((a) => a.id === slice.allocationId);
+        if (alloc) {
+          alloc.remainingCredits = Math.min(
+            alloc.credits - alloc.reversedCredits,
+            alloc.remainingCredits + slice.credits
+          );
+          alloc.updatedAt = now;
+        }
+      }
+      w.manualCredits += msg.manualCreditsUsed;
+      w.purchasedCredits += msg.purchasedCreditsUsed;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = now;
+      msg.status = "failed";
+      msg.errorCode = params.errorCode ?? null;
+      msg.errorMessage = params.errorMessage ?? null;
+      msg.updatedAt = now;
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "send_refund",
+        actorId: "arkesel",
+        targetUserId: msg.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: 0,
+        walletManualDelta: msg.manualCreditsUsed,
+        walletPurchasedDelta: msg.purchasedCreditsUsed,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: "message",
+        referenceId: msg.id,
+        reason: `Definite rejection refund: ${params.errorCode || "rejected"}`,
+        idempotencyKey: msg.idempotencyKey
+      });
+      const { manualAllocationsUsed: _omit, ...pub } = msg;
+      return { alreadyFinalized: false, message: pub, wallet: { ...w } };
+    });
+  }
+  async resolveUnknownMessage(params) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.rpc("sms_resolve_unknown_message", {
+        p_org_id: params.orgId,
+        p_admin_id: params.adminId,
+        p_message_id: params.messageId,
+        p_outcome: params.outcome,
+        p_note: params.note
+      });
+      if (error) throw translateRpcError(error);
+      return {
+        message: mapMessageRow(data.message),
+        wallet: data.wallet ? mapWalletRow(data.wallet) : void 0
+      };
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const msgs = this.messagesByOrg.get(params.orgId) || [];
+      const msg = msgs.find((m) => m.id === params.messageId);
+      if (!msg) {
+        throw new SmsCreditsError("MESSAGE_NOT_FOUND", "SMS message record not found.", 404);
+      }
+      if (msg.status !== "unknown") {
+        throw new SmsCreditsError(
+          "MESSAGE_NOT_UNKNOWN",
+          "Only messages in unknown status can be resolved manually.",
+          409
+        );
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      if (params.outcome === "delivered") {
+        msg.status = "sent";
+        msg.resolvedBy = params.adminId;
+        msg.resolvedNote = params.note.trim();
+        msg.resolvedAt = now;
+        msg.updatedAt = now;
+        const { manualAllocationsUsed: _omit2, ...pub2 } = msg;
+        return { message: pub2 };
+      }
+      const p = this.ensurePoolMem(params.orgId);
+      const w = this.ensureWalletMem(params.orgId, msg.userId);
+      const allocs = this.allocationsByOrg.get(params.orgId) || [];
+      for (const slice of msg.manualAllocationsUsed) {
+        const alloc = allocs.find((a) => a.id === slice.allocationId);
+        if (alloc) {
+          alloc.remainingCredits = Math.min(
+            alloc.credits - alloc.reversedCredits,
+            alloc.remainingCredits + slice.credits
+          );
+          alloc.updatedAt = now;
+        }
+      }
+      w.manualCredits += msg.manualCreditsUsed;
+      w.purchasedCredits += msg.purchasedCreditsUsed;
+      w.balance = w.purchasedCredits + w.manualCredits;
+      w.updatedAt = now;
+      msg.status = "failed";
+      msg.resolvedBy = params.adminId;
+      msg.resolvedNote = params.note.trim();
+      msg.resolvedAt = now;
+      msg.updatedAt = now;
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "unknown_resolve_refund",
+        actorId: params.adminId,
+        targetUserId: msg.userId,
+        poolAvailableDelta: 0,
+        poolReservedDelta: 0,
+        walletManualDelta: msg.manualCreditsUsed,
+        walletPurchasedDelta: msg.purchasedCreditsUsed,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: w.balance,
+        referenceType: "message",
+        referenceId: msg.id,
+        reason: params.note.trim(),
+        idempotencyKey: msg.idempotencyKey
+      });
+      const { manualAllocationsUsed: _omit, ...pub } = msg;
+      return { message: pub, wallet: { ...w } };
+    });
+  }
+  async getUserOverview(orgId, userId) {
+    const [wallet, pool, dailyUsed, bundles] = await Promise.all([
+      this.getUserWallet(orgId, userId),
+      this.getPoolSummary(orgId),
+      this.getUserDailyUsage(orgId, userId),
+      this.listBundles(orgId, false)
+    ]);
+    if (this.supabase) {
+      const [{ data: orders }, { data: messages }] = await Promise.all([
+        this.supabase.from("sms_orders").select("*").eq("organization_id", orgId).eq("user_id", userId).order("created_at", { ascending: false }).limit(50),
+        this.supabase.from("sms_messages").select("*").eq("organization_id", orgId).eq("user_id", userId).order("created_at", { ascending: false }).limit(50)
+      ]);
+      return {
+        wallet,
+        dailyUserCap: pool.dailyUserCap,
+        dailyUsed,
+        bundles,
+        orders: (orders || []).map(mapOrderRow),
+        messages: (messages || []).map(mapMessageRow)
+      };
+    }
+    return this.withOrgLock(orgId, () => {
+      const orders = (this.ordersByOrg.get(orgId) || []).filter((o) => o.userId === userId).slice(0, 50).map((o) => ({ ...o }));
+      const messages = (this.messagesByOrg.get(orgId) || []).filter((m) => m.userId === userId).slice(0, 50).map(({ manualAllocationsUsed: _omit, ...pub }) => pub);
+      return {
+        wallet,
+        dailyUserCap: pool.dailyUserCap,
+        dailyUsed,
+        bundles,
+        orders,
+        messages
+      };
+    });
+  }
+  async getAdminOverview(orgId) {
+    const [pool, bundles] = await Promise.all([
+      this.getPoolSummary(orgId),
+      this.listBundles(orgId, true)
+    ]);
+    if (this.supabase) {
+      const [
+        { data: orders },
+        { data: allocations },
+        { data: unknowns },
+        { data: recent },
+        { data: ledger }
+      ] = await Promise.all([
+        this.supabase.from("sms_orders").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(100),
+        this.supabase.from("sms_manual_allocations").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(100),
+        this.supabase.from("sms_messages").select("*").eq("organization_id", orgId).eq("status", "unknown").order("created_at", { ascending: false }).limit(100),
+        this.supabase.from("sms_messages").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(50),
+        this.supabase.from("sms_credit_ledger").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(150)
+      ]);
+      return {
+        pool,
+        bundles,
+        orders: (orders || []).map(mapOrderRow),
+        allocations: (allocations || []).map(mapAllocationRow),
+        unknownMessages: (unknowns || []).map(mapMessageRow),
+        recentMessages: (recent || []).map(mapMessageRow),
+        ledger: (ledger || []).map(mapLedgerRow)
+      };
+    }
+    return this.withOrgLock(orgId, () => {
+      const orders = (this.ordersByOrg.get(orgId) || []).slice(0, 100).map((o) => ({ ...o }));
+      const allocations = (this.allocationsByOrg.get(orgId) || []).slice(0, 100).map((a) => ({ ...a }));
+      const allMessages = (this.messagesByOrg.get(orgId) || []).map(
+        ({ manualAllocationsUsed: _omit, ...pub }) => pub
+      );
+      const unknownMessages = allMessages.filter((m) => m.status === "unknown").slice(0, 100);
+      const recentMessages = allMessages.slice(0, 50);
+      const ledger = (this.ledgerByOrg.get(orgId) || []).slice(0, 150).map((l) => ({ ...l }));
+      return { pool, bundles, orders, allocations, unknownMessages, recentMessages, ledger };
+    });
+  }
+};
+var smsCreditsStore = new SmsCreditsStore();
+
+// src/server/smsCreditsRouter.ts
+var overrideArkeselFetch;
+var overridePaystackFetch;
+function requireAuthRoleLocal(...allowedRoles) {
+  const roleGuard = requireRoles(...allowedRoles);
+  return async (req, res, next) => {
+    await requireUser(req, res, async () => {
+      roleGuard(req, res, async () => {
+        await enforceOrganizationScope(req, res, next);
+      });
+    });
+  };
+}
+function getOrgId(req) {
+  return String(req.organizationId || req.user?.organization_id || req.user?.tenant_id || "").trim().toLowerCase();
+}
+function getUserId(req) {
+  return String(req.user?.id || "").trim();
+}
+async function resolveTenantPaystackKeys(orgId) {
+  try {
+    const resolved = await platformStore.getResolvedPaystackKeys(orgId);
+    if (resolved?.secretKey) return resolved;
+  } catch {
+  }
+  const envSecret = (process.env.PAYSTACK_SECRET_KEY || "").trim();
+  const envPublic = (process.env.PAYSTACK_PUBLIC_KEY || "").trim();
+  return {
+    publicKey: envPublic,
+    secretKey: envSecret,
+    source: envSecret ? "platform_env" : "none"
+  };
+}
+async function resolveTenantArkeselKey(orgId) {
+  try {
+    const resolved = await platformStore.getResolvedArkeselApiKey(orgId);
+    if (resolved?.apiKey) return resolved;
+  } catch {
+  }
+  const envKey = (process.env.ARKESEL_API_KEY || "").trim();
+  return {
+    apiKey: envKey,
+    source: envKey ? "platform_env" : "none"
+  };
+}
+function handleError(res, err) {
+  if (err instanceof SmsCreditsError) {
+    return res.status(err.status).json({
+      error: err.code.toLowerCase(),
+      message: err.message
+    });
+  }
+  const msg = err instanceof Error ? err.message : "SMS credits operation failed.";
+  return res.status(500).json({
+    error: "sms_credits_error",
+    message: msg
+  });
+}
+function isAllowedCallbackUrl(raw) {
+  if (!raw || typeof raw !== "string") return void 0;
+  const trimmed = raw.trim();
+  if (!trimmed) return void 0;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.toString();
+    }
+    return void 0;
+  } catch {
+    return void 0;
+  }
+}
+var estimateSchema = import_zod2.z.object({
+  message: import_zod2.z.string().max(2e3)
+});
+var createOrderSchema = import_zod2.z.object({
+  bundleId: import_zod2.z.string().trim().min(1, "Bundle ID is required").max(120),
+  idempotencyKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140),
+  callbackUrl: import_zod2.z.string().trim().max(500).optional()
+}).strict();
+var sendSmsSchema = import_zod2.z.object({
+  recipient: import_zod2.z.string().trim().min(7, "A valid Ghana mobile number is required").max(32),
+  message: import_zod2.z.string().trim().min(1, "Message text is required").max(1600),
+  requestKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140),
+  senderId: import_zod2.z.string().trim().min(1).max(11).optional()
+}).strict();
+var topupPoolSchema = import_zod2.z.object({
+  credits: import_zod2.z.number().int().positive("Credits must be a positive whole number").max(1e7),
+  reason: import_zod2.z.string().trim().min(3, "Reason is required").max(280),
+  reference: import_zod2.z.string().trim().max(140).optional(),
+  requestKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140)
+});
+var updateSettingsSchema = import_zod2.z.object({
+  lowPoolThreshold: import_zod2.z.number().int().min(0).max(1e7).optional(),
+  dailyUserCap: import_zod2.z.number().int().positive().max(1e6).nullable().optional(),
+  defaultSenderId: import_zod2.z.string().trim().min(1).max(11).nullable().optional()
+});
+var upsertBundleSchema = import_zod2.z.object({
+  code: import_zod2.z.string().trim().min(2).max(60).regex(/^[a-zA-Z0-9_-]+$/, "Bundle code may only contain letters, numbers, - and _."),
+  name: import_zod2.z.string().trim().min(2).max(100),
+  description: import_zod2.z.string().trim().max(260).nullable().optional(),
+  credits: import_zod2.z.number().int().positive().max(1e6),
+  priceMinor: import_zod2.z.number().int().positive().max(1e8),
+  currency: import_zod2.z.string().trim().length(3).optional(),
+  isActive: import_zod2.z.boolean().optional(),
+  sortOrder: import_zod2.z.number().int().min(0).max(1e3).optional()
+});
+var manualAllocationSchema = import_zod2.z.object({
+  userId: import_zod2.z.string().trim().min(1, "Target user ID is required").max(140),
+  credits: import_zod2.z.number().int().positive("Credits must be a positive whole number").max(1e6),
+  reason: import_zod2.z.string().trim().min(3, "Allocation reason is required").max(280),
+  requestKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140)
+});
+var reverseAllocationSchema = import_zod2.z.object({
+  credits: import_zod2.z.number().int().positive("Reversal credits must be a positive whole number").max(1e6),
+  reason: import_zod2.z.string().trim().min(3, "Reversal reason is required").max(280),
+  requestKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140)
+});
+var resolveUnknownSchema = import_zod2.z.object({
+  outcome: import_zod2.z.enum(["delivered", "failed_refund"]),
+  note: import_zod2.z.string().trim().min(3, "Resolution note is required").max(400)
+});
+async function verifyAndSettleOrder(params) {
+  const order = await smsCreditsStore.getOrderByReference(params.orgId, params.reference);
+  if (!order) {
+    throw new SmsCreditsError("ORDER_NOT_FOUND", "Order not found.", 404);
+  }
+  if (order.status === "paid") {
+    return {
+      status: "paid",
+      alreadyPaid: true,
+      message: "Order has already been paid and credited.",
+      order
+    };
+  }
+  if (order.status === "failed") {
+    return {
+      status: "failed",
+      alreadyFailed: true,
+      message: "Order was already marked failed and reservation returned to the pool.",
+      order
+    };
+  }
+  const keys = await resolveTenantPaystackKeys(params.orgId);
+  const verify = await verifyPaystackTransaction({
+    secretKey: keys.secretKey,
+    reference: order.reference,
+    fetchImpl: params.paystackFetch || overridePaystackFetch
+  });
+  if (!verify.ok) {
+    return {
+      status: "pending",
+      message: verify.message || "Payment status is still unclear; credits remain reserved.",
+      order
+    };
+  }
+  if (verify.status === "paid") {
+    const refMatch = verify.reference === order.reference;
+    const amountMatch = typeof verify.amountMinor === "number" && verify.amountMinor === order.amountMinor;
+    const currencyMatch = typeof verify.currency === "string" && verify.currency.trim().toUpperCase() === order.currency.toUpperCase();
+    if (!refMatch || !amountMatch || !currencyMatch) {
+      return {
+        status: "mismatch",
+        message: "Verified payment reference, amount, or currency does not match this order. Credits remain reserved for review.",
+        order
+      };
+    }
+    const settled = await smsCreditsStore.settleOrderPaid({
+      orgId: params.orgId,
+      reference: order.reference,
+      amountMinor: verify.amountMinor,
+      currency: verify.currency,
+      channel: verify.channel,
+      metadata: {
+        gatewayResponse: verify.gatewayResponse,
+        paidAt: verify.paidAt
+      }
+    });
+    return {
+      status: "paid",
+      alreadyPaid: settled.alreadyPaid,
+      message: settled.alreadyPaid ? "Order was already credited." : "Payment verified and SMS credits added to your wallet.",
+      order: settled.order,
+      wallet: settled.wallet
+    };
+  }
+  if (verify.status === "failed") {
+    const failed = await smsCreditsStore.failOrderAndRelease({
+      orgId: params.orgId,
+      reference: order.reference,
+      providerStatus: verify.gatewayResponse || "failed",
+      metadata: {
+        gatewayResponse: verify.gatewayResponse
+      }
+    });
+    return {
+      status: "failed",
+      alreadyFailed: failed.alreadyFailed,
+      message: failed.alreadyPaid ? "Order was already paid." : "Confirmed payment failure. Reserved credits have been returned to the pool.",
+      order: failed.order
+    };
+  }
+  return {
+    status: "pending",
+    message: verify.message || "Payment is still pending confirmation; credits remain reserved.",
+    order
+  };
+}
+function createSmsCreditsRouter(options) {
+  const router = (0, import_express2.Router)();
+  const isAdmin = requireAuthRoleLocal("admin", "super_admin", "creator");
+  const maxPerMin = Math.max(
+    1,
+    Number.parseInt(process.env.SMS_SEND_RATE_LIMIT_PER_MIN || "20", 10) || 20
+  );
+  const perUserSendLimiter = (0, import_express_rate_limit2.rateLimit)({
+    windowMs: 60 * 1e3,
+    max: maxPerMin,
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req) => {
+      const uid = getUserId(req);
+      if (uid) return `sms-send:${getOrgId(req)}:${uid}`;
+      return `sms-send-ip:${(0, import_express_rate_limit2.ipKeyGenerator)(req.ip || "unknown")}`;
+    },
+    skip: () => (process.env.VITEST === "true" || process.env.NODE_ENV === "test") && process.env.SMS_TEST_ENABLE_RATE_LIMIT !== "true",
+    message: {
+      error: "rate_limit_exceeded",
+      message: `Too many SMS send requests. Limit is ${maxPerMin} per minute per user.`
+    }
+  });
+  router.post("/webhooks/paystack/:organizationId?", async (req, res) => {
+    try {
+      const paramOrg = req.params.organizationId?.trim().toLowerCase();
+      const bodyOrg = typeof req.body?.data?.metadata?.organizationId === "string" ? req.body.data.metadata.organizationId.trim().toLowerCase() : "";
+      const orgId = paramOrg || bodyOrg;
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Organization ID is required on webhook path or transaction metadata."
+        });
+      }
+      const keys = await resolveTenantPaystackKeys(orgId);
+      const signature = req.headers["x-paystack-signature"];
+      const sigHeader = Array.isArray(signature) ? signature[0] : signature;
+      const rawBody = req.rawBody || JSON.stringify(req.body || {});
+      if (!keys.secretKey || !verifyPaystackWebhookSignature({
+        secretKey: keys.secretKey,
+        rawBody,
+        signature: sigHeader
+      })) {
+        return res.status(401).json({
+          error: "invalid_webhook_signature",
+          message: "Invalid Paystack webhook signature."
+        });
+      }
+      const eventType = String(req.body?.event || "").toLowerCase();
+      const reference = String(req.body?.data?.reference || "").trim();
+      if (!reference) {
+        return res.status(200).json({ received: true });
+      }
+      if (eventType === "charge.success" || eventType === "charge.failed") {
+        const order = await smsCreditsStore.getOrderByReference(orgId, reference);
+        if (order) {
+          const result = await verifyAndSettleOrder({
+            orgId,
+            reference,
+            paystackFetch: options?.paystackFetch
+          });
+          return res.status(200).json({
+            received: true,
+            status: result.status,
+            alreadyPaid: result.alreadyPaid,
+            alreadyFailed: result.alreadyFailed
+          });
+        }
+      }
+      return res.status(200).json({ received: true });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.get("/me", requireUser, enforceOrganizationScope, async (req, res) => {
+    try {
+      const orgId = getOrgId(req);
+      const userId = getUserId(req);
+      const overview = await smsCreditsStore.getUserOverview(orgId, userId);
+      return res.status(200).json(overview);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.get(
+    "/bundles",
+    requireUser,
+    enforceOrganizationScope,
+    async (req, res) => {
+      try {
+        const orgId = getOrgId(req);
+        const bundles = await smsCreditsStore.listBundles(orgId, false);
+        return res.status(200).json({ bundles });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.post(
+    "/estimate",
+    requireUser,
+    enforceOrganizationScope,
+    (req, res) => {
+      const parsed = estimateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid message payload."
+        });
+      }
+      return res.status(200).json(calculateSmsSegments(parsed.data.message));
+    }
+  );
+  router.post(
+    "/orders",
+    requireUser,
+    enforceOrganizationScope,
+    async (req, res) => {
+      try {
+        const parsed = createOrderSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: "Only bundleId and idempotencyKey (plus optional callbackUrl) are accepted. Never send price or credit amounts.",
+            details: parsed.error.issues
+          });
+        }
+        const orgId = getOrgId(req);
+        const userId = getUserId(req);
+        const reference = `smsb_${Date.now()}_${(0, import_crypto7.randomUUID)().replace(/-/g, "").slice(0, 12)}`;
+        const reserved = await smsCreditsStore.createOrderAndReserve({
+          orgId,
+          userId,
+          bundleId: parsed.data.bundleId,
+          reference,
+          idempotencyKey: parsed.data.idempotencyKey
+        });
+        if (reserved.duplicate) {
+          return res.status(200).json({
+            duplicate: true,
+            order: reserved.order,
+            authorizationUrl: reserved.order.authorizationUrl ?? null
+          });
+        }
+        const keys = await resolveTenantPaystackKeys(orgId);
+        const userEmail = typeof req.user?.email === "string" && req.user.email.trim() || `user-${userId.slice(0, 8)}@ekklesphere.local`;
+        const callbackUrl = isAllowedCallbackUrl(parsed.data.callbackUrl);
+        const init = await initializePaystackTransaction({
+          secretKey: keys.secretKey,
+          publicKey: keys.publicKey,
+          email: userEmail,
+          amountMinor: reserved.order.amountMinor,
+          currency: reserved.order.currency,
+          reference: reserved.order.reference,
+          callbackUrl,
+          metadata: {
+            organizationId: orgId,
+            userId,
+            orderId: reserved.order.id,
+            bundleCode: reserved.order.bundleCode,
+            purpose: "sms_bundle_purchase"
+          },
+          fetchImpl: options?.paystackFetch || overridePaystackFetch
+        });
+        if (!init.ok || !init.authorizationUrl) {
+          if (!init.configured) {
+            await smsCreditsStore.failOrderAndRelease({
+              orgId,
+              reference: reserved.order.reference,
+              providerStatus: "paystack_not_configured"
+            });
+            return res.status(503).json({
+              error: "paystack_not_configured",
+              message: init.message
+            });
+          }
+          return res.status(502).json({
+            error: init.error || "paystack_init_failed",
+            message: init.message,
+            order: reserved.order
+          });
+        }
+        await smsCreditsStore.attachOrderAuthorizationUrl(
+          orgId,
+          reserved.order.id,
+          init.authorizationUrl
+        );
+        return res.status(201).json({
+          duplicate: false,
+          order: { ...reserved.order, authorizationUrl: init.authorizationUrl },
+          authorizationUrl: init.authorizationUrl,
+          mode: init.mode
+        });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.post(
+    "/orders/:reference/verify",
+    requireUser,
+    enforceOrganizationScope,
+    async (req, res) => {
+      try {
+        const orgId = getOrgId(req);
+        const userId = getUserId(req);
+        const reference = String(req.params.reference || "").trim();
+        if (!reference) {
+          return res.status(400).json({ error: "invalid_reference", message: "Reference required." });
+        }
+        const existing = await smsCreditsStore.getOrderByReference(orgId, reference);
+        if (!existing) {
+          return res.status(404).json({ error: "order_not_found", message: "Order not found." });
+        }
+        const role = String(req.user?.role || "").toLowerCase();
+        const isAdminRole = role === "admin" || role === "super_admin" || role === "creator";
+        if (existing.userId !== userId && !isAdminRole) {
+          return res.status(403).json({
+            error: "forbidden",
+            message: "You can only verify your own SMS bundle orders."
+          });
+        }
+        const result = await verifyAndSettleOrder({
+          orgId,
+          reference,
+          paystackFetch: options?.paystackFetch
+        });
+        const httpStatus = result.status === "mismatch" ? 400 : 200;
+        return res.status(httpStatus).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.post(
+    "/send",
+    requireUser,
+    enforceOrganizationScope,
+    perUserSendLimiter,
+    async (req, res) => {
+      try {
+        const parsed = sendSmsSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid SMS send payload.",
+            details: parsed.error.issues
+          });
+        }
+        const normalizedRecipient = normalizeGhanaMobileNumber(parsed.data.recipient);
+        if (!normalizedRecipient) {
+          return res.status(400).json({
+            error: "invalid_ghana_number",
+            message: "Please provide one valid Ghana mobile number (e.g., 0241234567 or 233241234567)."
+          });
+        }
+        const estimate = calculateSmsSegments(parsed.data.message);
+        if (estimate.segments <= 0) {
+          return res.status(400).json({
+            error: "empty_message",
+            message: "Message text cannot be empty."
+          });
+        }
+        const orgId = getOrgId(req);
+        const userId = getUserId(req);
+        const pool = await smsCreditsStore.getPoolSummary(orgId);
+        const senderId = normalizeArkeselSenderId(parsed.data.senderId || pool.defaultSenderId);
+        const sandbox = resolveServerArkeselSandbox();
+        const prepared = await smsCreditsStore.prepareSendAndDebit({
+          orgId,
+          userId,
+          recipient: normalizedRecipient,
+          senderId,
+          message: parsed.data.message,
+          encoding: estimate.encoding,
+          segments: estimate.segments,
+          sandbox,
+          idempotencyKey: parsed.data.requestKey
+        });
+        if (prepared.duplicate) {
+          return res.status(200).json({
+            duplicate: true,
+            message: prepared.message,
+            wallet: prepared.wallet
+          });
+        }
+        const resolvedKey = await resolveTenantArkeselKey(orgId);
+        const arkeselResult = await sendResoldArkeselSms({
+          recipient: normalizedRecipient,
+          message: parsed.data.message,
+          senderId,
+          apiKey: resolvedKey.apiKey,
+          sandbox,
+          fetchImpl: options?.arkeselFetch || overrideArkeselFetch
+        });
+        const finalized = await smsCreditsStore.finalizeSendResult({
+          orgId,
+          messageId: prepared.message.id,
+          outcome: arkeselResult.outcome,
+          arkeselMessageId: arkeselResult.arkeselMessageId,
+          errorCode: arkeselResult.errorCode,
+          errorMessage: arkeselResult.errorMessage,
+          providerResponse: arkeselResult.providerResponse
+        });
+        const httpStatus = arkeselResult.outcome === "sent" ? 200 : arkeselResult.outcome === "unknown" ? 202 : arkeselResult.httpStatus === 429 ? 429 : 502;
+        return res.status(httpStatus).json({
+          duplicate: false,
+          outcome: arkeselResult.outcome,
+          message: finalized.message,
+          wallet: finalized.wallet || await smsCreditsStore.getUserWallet(orgId, userId)
+        });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.get("/admin/overview", isAdmin, async (req, res) => {
+    try {
+      const orgId = getOrgId(req);
+      const overview = await smsCreditsStore.getAdminOverview(orgId);
+      return res.status(200).json(overview);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.post("/admin/pool/topup", isAdmin, async (req, res) => {
+    try {
+      const parsed = topupPoolSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid pool top-up payload."
+        });
+      }
+      const orgId = getOrgId(req);
+      const adminId = getUserId(req);
+      const result = await smsCreditsStore.topupPool({
+        orgId,
+        adminId,
+        credits: parsed.data.credits,
+        reason: parsed.data.reason,
+        reference: parsed.data.reference,
+        idempotencyKey: parsed.data.requestKey
+      });
+      return res.status(result.duplicate ? 200 : 201).json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.patch("/admin/settings", isAdmin, async (req, res) => {
+    try {
+      const parsed = updateSettingsSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid SMS credit settings."
+        });
+      }
+      const orgId = getOrgId(req);
+      const pool = await smsCreditsStore.updatePoolSettings(orgId, parsed.data);
+      return res.status(200).json({ pool });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.post("/admin/bundles", isAdmin, async (req, res) => {
+    try {
+      const parsed = upsertBundleSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid bundle configuration."
+        });
+      }
+      const orgId = getOrgId(req);
+      const bundle = await smsCreditsStore.upsertBundle(orgId, parsed.data);
+      return res.status(200).json({ bundle });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.post("/admin/allocations", isAdmin, async (req, res) => {
+    try {
+      const parsed = manualAllocationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid manual allocation payload."
+        });
+      }
+      const orgId = getOrgId(req);
+      const adminId = getUserId(req);
+      const result = await smsCreditsStore.allocateManualCredits({
+        orgId,
+        adminId,
+        adminEmail: req.user?.email,
+        userId: parsed.data.userId,
+        credits: parsed.data.credits,
+        reason: parsed.data.reason,
+        idempotencyKey: parsed.data.requestKey
+      });
+      return res.status(result.duplicate ? 200 : 201).json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.post("/admin/allocations/:id/reverse", isAdmin, async (req, res) => {
+    try {
+      const parsed = reverseAllocationSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid reversal payload."
+        });
+      }
+      const orgId = getOrgId(req);
+      const adminId = getUserId(req);
+      const allocationId = String(req.params.id || "").trim();
+      const result = await smsCreditsStore.reverseManualAllocation({
+        orgId,
+        adminId,
+        allocationId,
+        credits: parsed.data.credits,
+        reason: parsed.data.reason,
+        idempotencyKey: parsed.data.requestKey
+      });
+      return res.status(result.duplicate ? 200 : 200).json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.post("/admin/orders/:reference/recheck", isAdmin, async (req, res) => {
+    try {
+      const orgId = getOrgId(req);
+      const reference = String(req.params.reference || "").trim();
+      const result = await verifyAndSettleOrder({
+        orgId,
+        reference,
+        paystackFetch: options?.paystackFetch
+      });
+      return res.status(result.status === "mismatch" ? 400 : 200).json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.post("/admin/messages/:id/resolve", isAdmin, async (req, res) => {
+    try {
+      const parsed = resolveUnknownSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid resolution payload."
+        });
+      }
+      const orgId = getOrgId(req);
+      const adminId = getUserId(req);
+      const messageId = String(req.params.id || "").trim();
+      const result = await smsCreditsStore.resolveUnknownMessage({
+        orgId,
+        adminId,
+        messageId,
+        outcome: parsed.data.outcome,
+        note: parsed.data.note
+      });
+      return res.status(200).json(result);
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  return router;
+}
+
+// src/server/programOutlinesStore.ts
+var import_supabase_js4 = require("@supabase/supabase-js");
+var import_crypto8 = require("crypto");
 
 // src/shared/programOutlinePresets.ts
 var DEFAULT_DISPLAY_OPTIONS = {
@@ -17840,7 +20217,7 @@ function buildServiceClient2() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
   if (!url || !key) return null;
-  return (0, import_supabase_js3.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return (0, import_supabase_js4.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 function sanitizeDisplayOptions(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -17962,7 +20339,7 @@ var ProgramOutlinesStore = class {
   }
   async createOutline(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX3.test(input.id) ? input.id : (0, import_crypto6.randomUUID)();
+    const id = input.id && UUID_REGEX3.test(input.id) ? input.id : (0, import_crypto8.randomUUID)();
     const tpl = input.templateId && VALID_TEMPLATES.has(input.templateId) ? input.templateId : "royal_navy";
     const fmt = input.format && VALID_FORMATS.has(input.format) ? input.format : "a4_portrait";
     const fontStyle = input.fontStyle === "modern_sans" ? "modern_sans" : "editorial_serif";
@@ -18154,8 +20531,8 @@ var ProgramOutlinesStore = class {
 var programOutlinesStore = new ProgramOutlinesStore();
 
 // src/server/annualCalendarStore.ts
-var import_supabase_js4 = require("@supabase/supabase-js");
-var import_crypto7 = require("crypto");
+var import_supabase_js5 = require("@supabase/supabase-js");
+var import_crypto9 = require("crypto");
 
 // src/shared/annualCalendar.ts
 var CALENDAR_CATEGORIES = [
@@ -18294,7 +20671,7 @@ function buildServiceClient3() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
   if (!url || !key) return null;
-  return (0, import_supabase_js4.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return (0, import_supabase_js5.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 function sanitizeRecurrence(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -18382,7 +20759,7 @@ var AnnualCalendarStore = class {
   }
   buildActivityRecord(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX4.test(input.id) ? input.id : (0, import_crypto7.randomUUID)();
+    const id = input.id && UUID_REGEX4.test(input.id) ? input.id : (0, import_crypto9.randomUUID)();
     const category = input.category && VALID_CATEGORIES2.has(input.category) ? input.category : "ministry_program";
     const visibility = input.visibility && VALID_VISIBILITIES.has(input.visibility) ? input.visibility : "members";
     const status = input.status && VALID_STATUSES.has(input.status) ? input.status : "planned";
@@ -19096,7 +21473,7 @@ function generateMemberImportTemplate(options) {
 }
 
 // src/server/mediaProxy.ts
-var import_crypto8 = require("crypto");
+var import_crypto10 = require("crypto");
 var import_promises = __toESM(require("dns/promises"), 1);
 var import_net = __toESM(require("net"), 1);
 
@@ -19493,7 +21870,7 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
   }
 }
 function computeEtag(buffer) {
-  const hash = (0, import_crypto8.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
+  const hash = (0, import_crypto10.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
   return `"${hash}"`;
 }
 async function proxyExternalImage(rawUrl, options = {}) {
@@ -19606,10 +21983,10 @@ registerUserOrganizationResolver(async (user) => {
 var __filename = typeof define_import_meta_default !== "undefined" && typeof define_import_meta_default.url === "string" && define_import_meta_default.url ? (0, import_url.fileURLToPath)(define_import_meta_default.url) : import_path.default.resolve(process.cwd(), "server.ts");
 var __dirname = import_path.default.dirname(__filename);
 var PORT = 3e3;
-var app = (0, import_express2.default)();
+var app = (0, import_express3.default)();
 app.set("trust proxy", 1);
 app.use(
-  import_express2.default.json({
+  import_express3.default.json({
     limit: "2mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
@@ -19618,6 +21995,7 @@ app.use(
 );
 app.use(expressOrganizationMiddleware);
 app.use("/api/console", consoleRouter);
+app.use("/api/sms-credits", createSmsCreditsRouter());
 function getClientIpKey(req) {
   try {
     const xff = req.headers?.["x-forwarded-for"];
@@ -19637,7 +22015,7 @@ function getClientIpKey(req) {
     return "127.0.0.1";
   }
 }
-var attendanceLimiter = (0, import_express_rate_limit2.default)({
+var attendanceLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 60 * 1e3,
   max: 180,
   standardHeaders: true,
@@ -19647,7 +22025,7 @@ var attendanceLimiter = (0, import_express_rate_limit2.default)({
   validate: false,
   message: { error: "rate_limit_exceeded", message: "Too many attendance submissions. Please wait." }
 });
-var authIpBurstLimiter = (0, import_express_rate_limit2.default)({
+var authIpBurstLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 15 * 60 * 1e3,
   max: 30,
   standardHeaders: true,
@@ -19661,7 +22039,7 @@ var authIpBurstLimiter = (0, import_express_rate_limit2.default)({
     message: "Too many authentication attempts from this network. Please wait 15 minutes and try again."
   }
 });
-var authLoginLimiter = (0, import_express_rate_limit2.default)({
+var authLoginLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 15 * 60 * 1e3,
   max: 10,
   skipSuccessfulRequests: true,
@@ -19686,7 +22064,7 @@ var authLoginLimiter = (0, import_express_rate_limit2.default)({
     message: "Too many failed sign-in attempts. Please wait 15 minutes before retrying."
   }
 });
-var authRegisterLimiter = (0, import_express_rate_limit2.default)({
+var authRegisterLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 15 * 60 * 1e3,
   max: 8,
   standardHeaders: true,
@@ -19700,7 +22078,7 @@ var authRegisterLimiter = (0, import_express_rate_limit2.default)({
     message: "Too many registration attempts from this IP. Please wait before trying again."
   }
 });
-var authSessionLimiter = (0, import_express_rate_limit2.default)({
+var authSessionLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 60 * 1e3,
   max: 30,
   standardHeaders: true,
@@ -19714,59 +22092,59 @@ var authSessionLimiter = (0, import_express_rate_limit2.default)({
     message: "Too many session exchange requests. Please wait a moment."
   }
 });
-var loginRequestSchema = import_zod2.z.object({
-  identifier: import_zod2.z.string().trim().min(1).max(160).optional(),
-  email: import_zod2.z.string().trim().min(1).max(160).optional(),
-  password: import_zod2.z.string().min(1, "Password is required.").max(256)
+var loginRequestSchema = import_zod3.z.object({
+  identifier: import_zod3.z.string().trim().min(1).max(160).optional(),
+  email: import_zod3.z.string().trim().min(1).max(160).optional(),
+  password: import_zod3.z.string().min(1, "Password is required.").max(256)
 }).refine((data) => Boolean((data.identifier || data.email || "").trim()), {
   message: "Email, phone, or username is required."
 });
-var changePasswordSchema = import_zod2.z.object({
-  currentPassword: import_zod2.z.string().min(1, "Current password is required.").max(256),
-  newPassword: import_zod2.z.string().min(8, "New password must be at least 8 characters long.").max(256),
-  confirmPassword: import_zod2.z.string().max(256).optional()
+var changePasswordSchema = import_zod3.z.object({
+  currentPassword: import_zod3.z.string().min(1, "Current password is required.").max(256),
+  newPassword: import_zod3.z.string().min(8, "New password must be at least 8 characters long.").max(256),
+  confirmPassword: import_zod3.z.string().max(256).optional()
 });
-var registerRequestSchema = import_zod2.z.object({
-  firstName: import_zod2.z.string().trim().min(1, "First name is required.").max(80),
-  lastName: import_zod2.z.string().trim().min(1, "Last name is required.").max(80),
-  email: import_zod2.z.string().trim().email("Invalid email address.").max(160).optional().or(import_zod2.z.literal("")),
-  phone: import_zod2.z.string().trim().min(7).max(32).optional().or(import_zod2.z.literal("")),
-  password: import_zod2.z.string().min(8, "Password must be at least 8 characters long.").max(256),
-  organizationId: import_zod2.z.string().trim().uuid().optional(),
-  organizationSlug: import_zod2.z.string().trim().max(80).optional(),
-  groupName: import_zod2.z.string().trim().max(120).optional(),
-  autoCheckinOptedIn: import_zod2.z.boolean().optional()
+var registerRequestSchema = import_zod3.z.object({
+  firstName: import_zod3.z.string().trim().min(1, "First name is required.").max(80),
+  lastName: import_zod3.z.string().trim().min(1, "Last name is required.").max(80),
+  email: import_zod3.z.string().trim().email("Invalid email address.").max(160).optional().or(import_zod3.z.literal("")),
+  phone: import_zod3.z.string().trim().min(7).max(32).optional().or(import_zod3.z.literal("")),
+  password: import_zod3.z.string().min(8, "Password must be at least 8 characters long.").max(256),
+  organizationId: import_zod3.z.string().trim().uuid().optional(),
+  organizationSlug: import_zod3.z.string().trim().max(80).optional(),
+  groupName: import_zod3.z.string().trim().max(120).optional(),
+  autoCheckinOptedIn: import_zod3.z.boolean().optional()
 }).refine((data) => Boolean((data.email || "").trim() || (data.phone || "").trim()), {
   message: "Either a valid email address or phone number is required."
 });
-var bootstrapCreatorSchema = import_zod2.z.object({
-  email: import_zod2.z.string().trim().email("A valid Creator email address is required.").max(160),
-  password: import_zod2.z.string().min(8, "Creator password must be at least 8 characters long.").max(256),
-  username: import_zod2.z.string().trim().min(2).max(80).optional().or(import_zod2.z.literal("")),
-  phone: import_zod2.z.string().trim().min(7).max(32).optional().or(import_zod2.z.literal("")),
-  name: import_zod2.z.string().trim().min(2).max(160).optional().or(import_zod2.z.literal("")),
-  organizationId: import_zod2.z.string().trim().uuid().optional().or(import_zod2.z.literal("")),
-  bootstrapSecret: import_zod2.z.string().trim().min(1).max(256).optional()
+var bootstrapCreatorSchema = import_zod3.z.object({
+  email: import_zod3.z.string().trim().email("A valid Creator email address is required.").max(160),
+  password: import_zod3.z.string().min(8, "Creator password must be at least 8 characters long.").max(256),
+  username: import_zod3.z.string().trim().min(2).max(80).optional().or(import_zod3.z.literal("")),
+  phone: import_zod3.z.string().trim().min(7).max(32).optional().or(import_zod3.z.literal("")),
+  name: import_zod3.z.string().trim().min(2).max(160).optional().or(import_zod3.z.literal("")),
+  organizationId: import_zod3.z.string().trim().uuid().optional().or(import_zod3.z.literal("")),
+  bootstrapSecret: import_zod3.z.string().trim().min(1).max(256).optional()
 });
-var registerOrganisationSchema = import_zod2.z.object({
-  organizationName: import_zod2.z.string().trim().min(2, "Organisation / church name is required.").max(160),
-  orgType: import_zod2.z.enum(["church", "organisation"]).default("church"),
-  city: import_zod2.z.string().trim().max(100).optional(),
-  country: import_zod2.z.string().trim().max(100).optional(),
-  adminFirstName: import_zod2.z.string().trim().min(1, "Administrator first name is required.").max(80),
-  adminLastName: import_zod2.z.string().trim().min(1, "Administrator last name is required.").max(80),
-  email: import_zod2.z.string().trim().email("A valid email address is required.").max(160),
-  phone: import_zod2.z.string().trim().max(32).optional().or(import_zod2.z.literal("")),
-  password: import_zod2.z.string().min(8, "Password must be at least 8 characters long.").max(256),
-  trialPlan: import_zod2.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]).default("grace_starter")
+var registerOrganisationSchema = import_zod3.z.object({
+  organizationName: import_zod3.z.string().trim().min(2, "Organisation / church name is required.").max(160),
+  orgType: import_zod3.z.enum(["church", "organisation"]).default("church"),
+  city: import_zod3.z.string().trim().max(100).optional(),
+  country: import_zod3.z.string().trim().max(100).optional(),
+  adminFirstName: import_zod3.z.string().trim().min(1, "Administrator first name is required.").max(80),
+  adminLastName: import_zod3.z.string().trim().min(1, "Administrator last name is required.").max(80),
+  email: import_zod3.z.string().trim().email("A valid email address is required.").max(160),
+  phone: import_zod3.z.string().trim().max(32).optional().or(import_zod3.z.literal("")),
+  password: import_zod3.z.string().min(8, "Password must be at least 8 characters long.").max(256),
+  trialPlan: import_zod3.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]).default("grace_starter")
 });
-var upgradeOrganisationSchema = import_zod2.z.object({
-  tier: import_zod2.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]),
-  billingCycle: import_zod2.z.enum(["monthly", "annual", "lifetime"]).default("annual"),
-  paymentMethod: import_zod2.z.enum(["momo", "bank", "cash"]).default("momo"),
-  paymentReference: import_zod2.z.string().trim().min(2, "Payment reference is required.").max(160),
-  currency: import_zod2.z.enum(["GHS", "USD"]).default("USD"),
-  notes: import_zod2.z.string().trim().max(400).optional()
+var upgradeOrganisationSchema = import_zod3.z.object({
+  tier: import_zod3.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]),
+  billingCycle: import_zod3.z.enum(["monthly", "annual", "lifetime"]).default("annual"),
+  paymentMethod: import_zod3.z.enum(["momo", "bank", "cash"]).default("momo"),
+  paymentReference: import_zod3.z.string().trim().min(2, "Payment reference is required.").max(160),
+  currency: import_zod3.z.enum(["GHS", "USD"]).default("USD"),
+  notes: import_zod3.z.string().trim().max(400).optional()
 });
 function requireAuthRole(...allowedRoles) {
   const roleGuard = requireRoles(...allowedRoles);
@@ -19793,6 +22171,47 @@ async function resolveRequestOversightAccess(req) {
     }
   }
   return false;
+}
+async function resolveRequestSeniorPastor(req) {
+  if (!req.user) return false;
+  if (req.user.role !== "pastor") return false;
+  if (isSeniorPastorUser(req.user)) return true;
+  if (req.organizationId) {
+    const resolved = await platformStore.resolveUserDesignation(
+      req.organizationId,
+      req.user.id,
+      req.user.email
+    );
+    if (resolved) {
+      req.user.designation = resolved;
+      return isSeniorPastorUser(req.user);
+    }
+  }
+  return false;
+}
+function requireAdminOrSeniorPastor(options) {
+  const allowFinance = Boolean(options?.allowFinance);
+  return async (req, res, next) => {
+    await requireUser(req, res, async () => {
+      await enforceOrganizationScope(req, res, async () => {
+        const user = req.user;
+        const role = user.role;
+        if (isCreatorClaim(user) || role === "super_admin" || role === "creator" || role === "admin" || allowFinance && role === "finance") {
+          next();
+          return;
+        }
+        const seniorPastorAllowed = await resolveRequestSeniorPastor(req);
+        if (seniorPastorAllowed) {
+          next();
+          return;
+        }
+        res.status(403).json({
+          error: "forbidden",
+          message: `Access denied. Role '${role}' does not possess required church permissions.`
+        });
+      });
+    });
+  };
 }
 async function requirePastoralOversight(req, res, next) {
   await requireUser(req, res, async () => {
@@ -20334,7 +22753,7 @@ app.post(
     const providedSecret = ((typeof headerSecretRaw === "string" ? headerSecretRaw : "") || parsed.data.bootstrapSecret || "").trim();
     const expectedBuf = Buffer.from(expectedSecret, "utf8");
     const providedBuf = Buffer.from(providedSecret, "utf8");
-    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto9.timingSafeEqual)(providedBuf, expectedBuf);
+    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto11.timingSafeEqual)(providedBuf, expectedBuf);
     if (!matches) {
       return res.status(403).json({
         error: "forbidden",
@@ -20390,7 +22809,7 @@ app.post(
     }
   }
 );
-var landingLeadSubmissionLimiter = (0, import_express_rate_limit2.default)({
+var landingLeadSubmissionLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 15 * 60 * 1e3,
   max: 25,
   standardHeaders: true,
@@ -20403,15 +22822,15 @@ var landingLeadSubmissionLimiter = (0, import_express_rate_limit2.default)({
     message: "Too many submissions from this network. Please wait a few minutes and try again."
   }
 });
-var publicLandingLeadSchema = import_zod2.z.object({
-  leadType: import_zod2.z.enum(["demo_request", "contact_inquiry", "quick_interest", "trial_intent"]).optional().default("demo_request"),
-  email: import_zod2.z.string().trim().email("Please provide a valid email address.").max(160),
-  fullName: import_zod2.z.string().trim().max(140).optional(),
-  phone: import_zod2.z.string().trim().max(40).optional(),
-  churchName: import_zod2.z.string().trim().max(160).optional().default(""),
-  interest: import_zod2.z.string().trim().max(160).optional(),
-  message: import_zod2.z.string().trim().max(2e3).optional(),
-  sourceSection: import_zod2.z.string().trim().max(100).optional()
+var publicLandingLeadSchema = import_zod3.z.object({
+  leadType: import_zod3.z.enum(["demo_request", "contact_inquiry", "quick_interest", "trial_intent"]).optional().default("demo_request"),
+  email: import_zod3.z.string().trim().email("Please provide a valid email address.").max(160),
+  fullName: import_zod3.z.string().trim().max(140).optional(),
+  phone: import_zod3.z.string().trim().max(40).optional(),
+  churchName: import_zod3.z.string().trim().max(160).optional().default(""),
+  interest: import_zod3.z.string().trim().max(160).optional(),
+  message: import_zod3.z.string().trim().max(2e3).optional(),
+  sourceSection: import_zod3.z.string().trim().max(100).optional()
 });
 app.get(["/api/landing-config", "/api/public/landing-overview"], async (_req, res) => {
   try {
@@ -20515,18 +22934,18 @@ ${lead.message}` : null,
     }
   }
 );
-var publicDataDeletionSchema = import_zod2.z.object({
-  fullName: import_zod2.z.string().trim().min(2, "Please provide your full name.").max(140),
-  email: import_zod2.z.string().trim().email("Please provide a valid email address.").max(160),
-  phone: import_zod2.z.string().trim().max(40).optional(),
-  churchName: import_zod2.z.string().trim().max(160).optional().default(""),
-  deletionScope: import_zod2.z.enum([
+var publicDataDeletionSchema = import_zod3.z.object({
+  fullName: import_zod3.z.string().trim().min(2, "Please provide your full name.").max(140),
+  email: import_zod3.z.string().trim().email("Please provide a valid email address.").max(160),
+  phone: import_zod3.z.string().trim().max(40).optional(),
+  churchName: import_zod3.z.string().trim().max(160).optional().default(""),
+  deletionScope: import_zod3.z.enum([
     "full_account_and_profile",
     "attendance_and_geofence_logs",
     "communications_and_sms_logs",
     "member_directory_only"
   ]).optional().default("full_account_and_profile"),
-  message: import_zod2.z.string().trim().max(2e3).optional()
+  message: import_zod3.z.string().trim().max(2e3).optional()
 });
 var DELETION_SCOPE_LABELS = {
   full_account_and_profile: "Complete account, member profile & check-in records",
@@ -20663,7 +23082,7 @@ app.get(
 );
 app.post(
   "/api/organisation/upgrade",
-  requireAuthRole("admin", "finance", "super_admin", "creator"),
+  requireAdminOrSeniorPastor({ allowFinance: true }),
   async (req, res) => {
     const parsed = upgradeOrganisationSchema.safeParse(req.body || {});
     if (!parsed.success) {
@@ -20728,68 +23147,68 @@ function computeDistanceMeters(lat1, lon1, lat2, lon2) {
 }
 var uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var MAX_ACCURACY_M = 100;
-var EventSchema = import_zod2.z.object({
-  clientEventId: import_zod2.z.string().regex(uuidRegex, "Invalid UUID"),
-  siteId: import_zod2.z.string().regex(uuidRegex, "Invalid UUID").default(PRIMARY_CAMPUS_SITE_ID),
-  organizationId: import_zod2.z.string().regex(uuidRegex, "Invalid UUID").optional(),
-  personId: import_zod2.z.string().min(1).max(128).optional(),
-  personName: import_zod2.z.string().min(1).max(160).optional(),
-  serviceInstanceId: import_zod2.z.string().max(128).optional(),
-  type: import_zod2.z.enum(["enter", "exit", "manual_in", "manual_out"]),
-  source: import_zod2.z.enum(["geofence", "manual", "web"]),
-  platform: import_zod2.z.enum(["android", "web", "ios"]).default("web"),
-  lat: import_zod2.z.number().min(-90).max(90).nullable(),
-  lng: import_zod2.z.number().min(-180).max(180).nullable(),
-  accuracyM: import_zod2.z.number().nonnegative().nullable(),
-  isMock: import_zod2.z.boolean().default(false),
-  deviceTime: import_zod2.z.string().datetime()
+var EventSchema = import_zod3.z.object({
+  clientEventId: import_zod3.z.string().regex(uuidRegex, "Invalid UUID"),
+  siteId: import_zod3.z.string().regex(uuidRegex, "Invalid UUID").default(PRIMARY_CAMPUS_SITE_ID),
+  organizationId: import_zod3.z.string().regex(uuidRegex, "Invalid UUID").optional(),
+  personId: import_zod3.z.string().min(1).max(128).optional(),
+  personName: import_zod3.z.string().min(1).max(160).optional(),
+  serviceInstanceId: import_zod3.z.string().max(128).optional(),
+  type: import_zod3.z.enum(["enter", "exit", "manual_in", "manual_out"]),
+  source: import_zod3.z.enum(["geofence", "manual", "web"]),
+  platform: import_zod3.z.enum(["android", "web", "ios"]).default("web"),
+  lat: import_zod3.z.number().min(-90).max(90).nullable(),
+  lng: import_zod3.z.number().min(-180).max(180).nullable(),
+  accuracyM: import_zod3.z.number().nonnegative().nullable(),
+  isMock: import_zod3.z.boolean().default(false),
+  deviceTime: import_zod3.z.string().datetime()
 });
-var PremiseConfigSchema = import_zod2.z.object({
-  siteId: import_zod2.z.string().regex(uuidRegex, "Invalid site UUID").optional(),
-  churchName: import_zod2.z.preprocess(
+var PremiseConfigSchema = import_zod3.z.object({
+  siteId: import_zod3.z.string().regex(uuidRegex, "Invalid site UUID").optional(),
+  churchName: import_zod3.z.preprocess(
     (val) => typeof val === "string" ? val.trim() : "",
-    import_zod2.z.string().max(300).default("")
+    import_zod3.z.string().max(300).default("")
   ),
-  campusName: import_zod2.z.preprocess(
+  campusName: import_zod3.z.preprocess(
     (val) => typeof val === "string" && val.trim().length > 0 ? val.trim() : "Main Campus",
-    import_zod2.z.string().max(300).default("Main Campus")
+    import_zod3.z.string().max(300).default("Main Campus")
   ),
-  campusAddress: import_zod2.z.preprocess(
+  campusAddress: import_zod3.z.preprocess(
     (val) => typeof val === "string" ? val.trim() : "",
-    import_zod2.z.string().max(500).default("")
+    import_zod3.z.string().max(500).default("")
   ),
-  lat: import_zod2.z.preprocess((val) => {
+  lat: import_zod3.z.preprocess((val) => {
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? num : NaN;
-  }, import_zod2.z.number().min(-90).max(90)),
-  lng: import_zod2.z.preprocess((val) => {
+  }, import_zod3.z.number().min(-90).max(90)),
+  lng: import_zod3.z.preprocess((val) => {
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? num : NaN;
-  }, import_zod2.z.number().min(-180).max(180)),
-  accuracyM: import_zod2.z.preprocess((val) => {
+  }, import_zod3.z.number().min(-180).max(180)),
+  accuracyM: import_zod3.z.preprocess((val) => {
     if (val == null || val === "") return null;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(0, num) : null;
-  }, import_zod2.z.number().nullable().default(null)),
-  innerGeofenceMeters: import_zod2.z.preprocess((val) => {
+  }, import_zod3.z.number().nullable().default(null)),
+  innerGeofenceMeters: import_zod3.z.preprocess((val) => {
     if (val == null || val === "") return 50;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(10, Math.min(5e3, Math.round(num))) : 50;
-  }, import_zod2.z.number().default(50)),
-  outerGeofenceMeters: import_zod2.z.preprocess((val) => {
+  }, import_zod3.z.number().default(50)),
+  outerGeofenceMeters: import_zod3.z.preprocess((val) => {
     if (val == null || val === "") return 300;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(25, Math.min(1e4, Math.round(num))) : 300;
-  }, import_zod2.z.number().default(300)),
-  dwellTimeMinutes: import_zod2.z.preprocess((val) => {
+  }, import_zod3.z.number().default(300)),
+  dwellTimeMinutes: import_zod3.z.preprocess((val) => {
     if (val == null || val === "") return 5;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(1, Math.min(120, Math.round(num))) : 5;
-  }, import_zod2.z.number().default(5)),
-  geofenceEnabled: import_zod2.z.boolean().optional().default(true),
-  updatedBy: import_zod2.z.preprocess(
+  }, import_zod3.z.number().default(5)),
+  geofenceEnabled: import_zod3.z.boolean().optional().default(true),
+  updatedBy: import_zod3.z.preprocess(
     (val) => typeof val === "string" && val.trim().length > 0 ? val.trim() : "Administrator",
-    import_zod2.z.string().max(200).default("Administrator")
+    import_zod3.z.string().max(200).default("Administrator")
   )
 });
 function computeTelemetrySummaryFromEvents(events, includeNamedSignals = true) {
@@ -20885,7 +23304,7 @@ app.get(
 );
 app.post(
   ["/campus-premise", "/api/campus-premise"],
-  requireAuthRole("admin", "super_admin", "creator"),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req, res) => {
     const parsed = PremiseConfigSchema.safeParse(req.body);
@@ -20939,7 +23358,7 @@ app.post(
 );
 app.delete(
   ["/campus-premise", "/api/campus-premise"],
-  requireAuthRole("admin", "super_admin", "creator"),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req, res) => {
     const premiseSettings = await platformStore.clearPremiseSettings(req.organizationId);
@@ -20952,114 +23371,114 @@ app.delete(
     });
   }
 );
-var SystemSettingsPatchSchema = import_zod2.z.object({
-  churchName: import_zod2.z.string().trim().max(300).optional(),
-  churchLogoUrl: import_zod2.z.string().trim().max(4e4).optional(),
-  campusName: import_zod2.z.string().trim().max(300).optional(),
-  campusAddress: import_zod2.z.string().trim().max(500).optional(),
-  campusLatitude: import_zod2.z.number().min(-90).max(90).nullable().optional(),
-  campusLongitude: import_zod2.z.number().min(-180).max(180).nullable().optional(),
-  campusLocationAccuracyM: import_zod2.z.number().min(0).nullable().optional(),
-  campusLocationUpdatedAt: import_zod2.z.string().max(100).nullable().optional(),
-  seniorPastor: import_zod2.z.string().trim().max(200).optional(),
-  contactEmail: import_zod2.z.string().trim().max(200).optional(),
-  contactPhone: import_zod2.z.string().trim().max(64).optional(),
-  timezone: import_zod2.z.string().trim().max(120).optional(),
-  currency: import_zod2.z.string().trim().max(80).optional(),
-  outerGeofenceMeters: import_zod2.z.number().min(25).max(1e4).optional(),
-  innerGeofenceMeters: import_zod2.z.number().min(10).max(5e3).optional(),
-  dwellTimeMinutes: import_zod2.z.number().min(1).max(120).optional(),
-  geofenceEnabled: import_zod2.z.boolean().optional(),
-  serviceWindowBeforeMinutes: import_zod2.z.number().min(0).max(240).optional(),
-  serviceWindowAfterMinutes: import_zod2.z.number().min(0).max(240).optional(),
-  bleBeaconRssiThreshold: import_zod2.z.number().min(-100).max(-20).optional(),
-  driveByProtection: import_zod2.z.boolean().optional(),
-  absenteeThresholdServices: import_zod2.z.number().min(1).max(12).optional(),
-  firstTimerFollowupHours: import_zod2.z.number().min(1).max(336).optional(),
-  autoAssignCellLeaders: import_zod2.z.boolean().optional(),
-  autoMessageAbsentMembers: import_zod2.z.boolean().optional(),
-  absentMemberMessageChannel: import_zod2.z.enum(["sms", "email", "sms_and_email"]).optional(),
-  absentMemberMessageTemplate: import_zod2.z.string().trim().max(1e3).optional(),
-  autoMessageAttendedMembers: import_zod2.z.boolean().optional(),
-  checkinWelcomeChannel: import_zod2.z.enum(["sms", "email", "sms_and_email"]).optional(),
-  checkinWelcomeMemberTemplate: import_zod2.z.string().trim().max(1e3).optional(),
-  checkinWelcomeVisitorTemplate: import_zod2.z.string().trim().max(1e3).optional(),
-  autoSendLeaderCareReminders: import_zod2.z.boolean().optional(),
-  leaderCareReminderTemplate: import_zod2.z.string().trim().max(1e3).optional(),
-  customMessageTemplates: import_zod2.z.array(
-    import_zod2.z.object({
-      id: import_zod2.z.string().trim().min(1).max(80),
-      name: import_zod2.z.string().trim().min(1).max(80),
-      category: import_zod2.z.enum(["announcement", "service_reminder", "visitor_followup", "pastoral", "event", "giving"]).optional(),
-      channel: import_zod2.z.enum(["all", "push", "sms", "email"]).optional(),
-      audience: import_zod2.z.string().trim().max(120).optional(),
-      subject: import_zod2.z.string().trim().min(1).max(160),
-      body: import_zod2.z.string().trim().min(1).max(1500),
-      updatedAt: import_zod2.z.string().trim().max(40).optional()
+var SystemSettingsPatchSchema = import_zod3.z.object({
+  churchName: import_zod3.z.string().trim().max(300).optional(),
+  churchLogoUrl: import_zod3.z.string().trim().max(4e4).optional(),
+  campusName: import_zod3.z.string().trim().max(300).optional(),
+  campusAddress: import_zod3.z.string().trim().max(500).optional(),
+  campusLatitude: import_zod3.z.number().min(-90).max(90).nullable().optional(),
+  campusLongitude: import_zod3.z.number().min(-180).max(180).nullable().optional(),
+  campusLocationAccuracyM: import_zod3.z.number().min(0).nullable().optional(),
+  campusLocationUpdatedAt: import_zod3.z.string().max(100).nullable().optional(),
+  seniorPastor: import_zod3.z.string().trim().max(200).optional(),
+  contactEmail: import_zod3.z.string().trim().max(200).optional(),
+  contactPhone: import_zod3.z.string().trim().max(64).optional(),
+  timezone: import_zod3.z.string().trim().max(120).optional(),
+  currency: import_zod3.z.string().trim().max(80).optional(),
+  outerGeofenceMeters: import_zod3.z.number().min(25).max(1e4).optional(),
+  innerGeofenceMeters: import_zod3.z.number().min(10).max(5e3).optional(),
+  dwellTimeMinutes: import_zod3.z.number().min(1).max(120).optional(),
+  geofenceEnabled: import_zod3.z.boolean().optional(),
+  serviceWindowBeforeMinutes: import_zod3.z.number().min(0).max(240).optional(),
+  serviceWindowAfterMinutes: import_zod3.z.number().min(0).max(240).optional(),
+  bleBeaconRssiThreshold: import_zod3.z.number().min(-100).max(-20).optional(),
+  driveByProtection: import_zod3.z.boolean().optional(),
+  absenteeThresholdServices: import_zod3.z.number().min(1).max(12).optional(),
+  firstTimerFollowupHours: import_zod3.z.number().min(1).max(336).optional(),
+  autoAssignCellLeaders: import_zod3.z.boolean().optional(),
+  autoMessageAbsentMembers: import_zod3.z.boolean().optional(),
+  absentMemberMessageChannel: import_zod3.z.enum(["sms", "email", "sms_and_email"]).optional(),
+  absentMemberMessageTemplate: import_zod3.z.string().trim().max(1e3).optional(),
+  autoMessageAttendedMembers: import_zod3.z.boolean().optional(),
+  checkinWelcomeChannel: import_zod3.z.enum(["sms", "email", "sms_and_email"]).optional(),
+  checkinWelcomeMemberTemplate: import_zod3.z.string().trim().max(1e3).optional(),
+  checkinWelcomeVisitorTemplate: import_zod3.z.string().trim().max(1e3).optional(),
+  autoSendLeaderCareReminders: import_zod3.z.boolean().optional(),
+  leaderCareReminderTemplate: import_zod3.z.string().trim().max(1e3).optional(),
+  customMessageTemplates: import_zod3.z.array(
+    import_zod3.z.object({
+      id: import_zod3.z.string().trim().min(1).max(80),
+      name: import_zod3.z.string().trim().min(1).max(80),
+      category: import_zod3.z.enum(["announcement", "service_reminder", "visitor_followup", "pastoral", "event", "giving"]).optional(),
+      channel: import_zod3.z.enum(["all", "push", "sms", "email"]).optional(),
+      audience: import_zod3.z.string().trim().max(120).optional(),
+      subject: import_zod3.z.string().trim().min(1).max(160),
+      body: import_zod3.z.string().trim().min(1).max(1500),
+      updatedAt: import_zod3.z.string().trim().max(40).optional()
     })
   ).max(30).optional(),
-  requireExplicitConsent: import_zod2.z.boolean().optional(),
-  auditLogRetentionDays: import_zod2.z.number().min(7).max(3650).optional(),
-  sessionTimeoutMinutes: import_zod2.z.number().min(0).max(480).optional(),
-  smsGatewayProvider: import_zod2.z.string().trim().min(1).max(120).optional(),
-  smsSenderId: import_zod2.z.string().trim().min(1).max(11).optional(),
-  emailGatewayProvider: import_zod2.z.string().trim().min(1).max(120).optional(),
-  emailFromAddress: import_zod2.z.string().trim().max(200).optional(),
-  emailSenderName: import_zod2.z.string().trim().max(160).optional(),
-  enablePushNotifications: import_zod2.z.boolean().optional(),
-  customGroupCategories: import_zod2.z.array(
-    import_zod2.z.object({
-      id: import_zod2.z.string().trim().max(64).optional(),
-      label: import_zod2.z.string().trim().min(1).max(48),
-      pluralLabel: import_zod2.z.string().trim().max(56).optional(),
-      description: import_zod2.z.string().trim().max(100).optional(),
-      color: import_zod2.z.enum(["indigo", "emerald", "sky", "violet", "amber", "rose", "teal"]).optional(),
-      isBuiltIn: import_zod2.z.boolean().optional(),
-      createdAt: import_zod2.z.string().trim().max(40).optional()
+  requireExplicitConsent: import_zod3.z.boolean().optional(),
+  auditLogRetentionDays: import_zod3.z.number().min(7).max(3650).optional(),
+  sessionTimeoutMinutes: import_zod3.z.number().min(0).max(480).optional(),
+  smsGatewayProvider: import_zod3.z.string().trim().min(1).max(120).optional(),
+  smsSenderId: import_zod3.z.string().trim().min(1).max(11).optional(),
+  emailGatewayProvider: import_zod3.z.string().trim().min(1).max(120).optional(),
+  emailFromAddress: import_zod3.z.string().trim().max(200).optional(),
+  emailSenderName: import_zod3.z.string().trim().max(160).optional(),
+  enablePushNotifications: import_zod3.z.boolean().optional(),
+  customGroupCategories: import_zod3.z.array(
+    import_zod3.z.object({
+      id: import_zod3.z.string().trim().max(64).optional(),
+      label: import_zod3.z.string().trim().min(1).max(48),
+      pluralLabel: import_zod3.z.string().trim().max(56).optional(),
+      description: import_zod3.z.string().trim().max(100).optional(),
+      color: import_zod3.z.enum(["indigo", "emerald", "sky", "violet", "amber", "rose", "teal"]).optional(),
+      isBuiltIn: import_zod3.z.boolean().optional(),
+      createdAt: import_zod3.z.string().trim().max(40).optional()
     })
   ).max(50).optional()
 });
-var TestSmsGatewaySchema = import_zod2.z.object({
-  provider: import_zod2.z.string().trim().min(1, "SMS gateway provider is required.").max(120),
-  senderId: import_zod2.z.string().trim().min(1, "SMS Sender ID is required.").max(11, "SMS Sender ID must be 11 characters or fewer."),
-  recipientPhone: import_zod2.z.string().trim().max(40).optional(),
-  message: import_zod2.z.string().trim().max(480).optional()
+var TestSmsGatewaySchema = import_zod3.z.object({
+  provider: import_zod3.z.string().trim().min(1, "SMS gateway provider is required.").max(120),
+  senderId: import_zod3.z.string().trim().min(1, "SMS Sender ID is required.").max(11, "SMS Sender ID must be 11 characters or fewer."),
+  recipientPhone: import_zod3.z.string().trim().max(40).optional(),
+  message: import_zod3.z.string().trim().max(480).optional()
 });
-var TestEmailGatewaySchema = import_zod2.z.object({
-  provider: import_zod2.z.string().trim().min(1).max(120).default("Resend Email"),
-  fromEmail: import_zod2.z.string().trim().email("Valid From email address is required.").optional(),
-  fromName: import_zod2.z.string().trim().max(160).optional(),
-  recipientEmail: import_zod2.z.string().trim().email("Valid test recipient email address is required."),
-  subject: import_zod2.z.string().trim().max(200).optional(),
-  message: import_zod2.z.string().trim().max(2e3).optional()
+var TestEmailGatewaySchema = import_zod3.z.object({
+  provider: import_zod3.z.string().trim().min(1).max(120).default("Resend Email"),
+  fromEmail: import_zod3.z.string().trim().email("Valid From email address is required.").optional(),
+  fromName: import_zod3.z.string().trim().max(160).optional(),
+  recipientEmail: import_zod3.z.string().trim().email("Valid test recipient email address is required."),
+  subject: import_zod3.z.string().trim().max(200).optional(),
+  message: import_zod3.z.string().trim().max(2e3).optional()
 });
-var BroadcastDispatchSchema = import_zod2.z.object({
-  channel: import_zod2.z.enum(["push", "sms", "email"]),
-  audience: import_zod2.z.string().trim().min(1).max(160),
-  subject: import_zod2.z.string().trim().min(1, "Subject is required.").max(200),
-  body: import_zod2.z.string().trim().min(1, "Message body is required.").max(4e3)
+var BroadcastDispatchSchema = import_zod3.z.object({
+  channel: import_zod3.z.enum(["push", "sms", "email"]),
+  audience: import_zod3.z.string().trim().min(1).max(160),
+  subject: import_zod3.z.string().trim().min(1, "Subject is required.").max(200),
+  body: import_zod3.z.string().trim().min(1, "Message body is required.").max(4e3)
 });
-var ChurchGroupCategorySchema = import_zod2.z.string().trim().min(1, "Group category is required.").max(64, "Group category must be 64 characters or fewer.").transform((val) => normalizeIncomingGroupCategory(val) || "").refine((val) => isValidGroupCategorySlug(val), {
+var ChurchGroupCategorySchema = import_zod3.z.string().trim().min(1, "Group category is required.").max(64, "Group category must be 64 characters or fewer.").transform((val) => normalizeIncomingGroupCategory(val) || "").refine((val) => isValidGroupCategorySlug(val), {
   message: "Group category must contain letters, numbers, hyphens, or underscores."
 });
-var ChurchGroupCreateSchema = import_zod2.z.object({
-  name: import_zod2.z.string().trim().min(1, "Group name is required.").max(160),
+var ChurchGroupCreateSchema = import_zod3.z.object({
+  name: import_zod3.z.string().trim().min(1, "Group name is required.").max(160),
   category: ChurchGroupCategorySchema,
-  leaderName: import_zod2.z.string().trim().min(1, "Primary leader name is required.").max(160),
-  leaderMemberId: import_zod2.z.string().trim().max(120).optional().nullable(),
-  leaderPhone: import_zod2.z.string().trim().max(64).optional().nullable(),
-  leaderEmail: import_zod2.z.string().trim().max(160).optional().nullable(),
-  assistantLeader: import_zod2.z.string().trim().max(160).optional().nullable(),
-  assistantLeaderMemberId: import_zod2.z.string().trim().max(120).optional().nullable(),
-  meetingDay: import_zod2.z.string().trim().max(100).optional().nullable(),
-  meetingTime: import_zod2.z.string().trim().max(100).optional().nullable(),
-  meetingLocation: import_zod2.z.string().trim().max(240).optional().nullable(),
-  targetDemographic: import_zod2.z.string().trim().max(160).optional().nullable(),
-  description: import_zod2.z.string().trim().max(1e3).optional().default(""),
-  active: import_zod2.z.boolean().optional().default(true)
+  leaderName: import_zod3.z.string().trim().min(1, "Primary leader name is required.").max(160),
+  leaderMemberId: import_zod3.z.string().trim().max(120).optional().nullable(),
+  leaderPhone: import_zod3.z.string().trim().max(64).optional().nullable(),
+  leaderEmail: import_zod3.z.string().trim().max(160).optional().nullable(),
+  assistantLeader: import_zod3.z.string().trim().max(160).optional().nullable(),
+  assistantLeaderMemberId: import_zod3.z.string().trim().max(120).optional().nullable(),
+  meetingDay: import_zod3.z.string().trim().max(100).optional().nullable(),
+  meetingTime: import_zod3.z.string().trim().max(100).optional().nullable(),
+  meetingLocation: import_zod3.z.string().trim().max(240).optional().nullable(),
+  targetDemographic: import_zod3.z.string().trim().max(160).optional().nullable(),
+  description: import_zod3.z.string().trim().max(1e3).optional().default(""),
+  active: import_zod3.z.boolean().optional().default(true)
 });
 var ChurchGroupUpdateSchema = ChurchGroupCreateSchema.partial().extend({
-  leadershipChangeReason: import_zod2.z.string().trim().max(300).optional().nullable()
+  leadershipChangeReason: import_zod3.z.string().trim().max(300).optional().nullable()
 });
 app.get(
   "/api/system-settings",
@@ -21082,7 +23501,7 @@ app.get(
 );
 app.put(
   "/api/system-settings",
-  requireAuthRole("admin", "super_admin", "creator"),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req, res) => {
     const parsed = SystemSettingsPatchSchema.safeParse(req.body || {});
@@ -21127,7 +23546,7 @@ app.put(
 );
 app.patch(
   "/api/system-settings",
-  requireAuthRole("admin", "super_admin", "creator"),
+  requireAdminOrSeniorPastor(),
   requireActiveLicense,
   async (req, res) => {
     const parsed = SystemSettingsPatchSchema.safeParse(req.body || {});
@@ -21195,23 +23614,23 @@ app.post(
     }
   }
 );
-var TenantGatewayKeysPatchSchema = import_zod2.z.object({
-  arkeselApiKey: import_zod2.z.string().trim().max(300).optional(),
-  clearArkeselApiKey: import_zod2.z.boolean().optional(),
-  resendApiKey: import_zod2.z.string().trim().max(300).refine(
+var TenantGatewayKeysPatchSchema = import_zod3.z.object({
+  arkeselApiKey: import_zod3.z.string().trim().max(300).optional(),
+  clearArkeselApiKey: import_zod3.z.boolean().optional(),
+  resendApiKey: import_zod3.z.string().trim().max(300).refine(
     (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val),
     "Resend API Key must start with re_ followed by your Resend key characters."
   ).optional(),
-  clearResendApiKey: import_zod2.z.boolean().optional(),
-  paystackPublicKey: import_zod2.z.string().trim().max(300).refine(
+  clearResendApiKey: import_zod3.z.boolean().optional(),
+  paystackPublicKey: import_zod3.z.string().trim().max(300).refine(
     (val) => !val || /^pk_(live|test)_[a-zA-Z0-9]+$/.test(val) || val.length >= 8,
     "Paystack Public Key should start with pk_live_ or pk_test_."
   ).optional(),
-  paystackSecretKey: import_zod2.z.string().trim().max(300).refine(
+  paystackSecretKey: import_zod3.z.string().trim().max(300).refine(
     (val) => !val || /^sk_(live|test)_[a-zA-Z0-9]+$/.test(val) || val.length >= 8,
     "Paystack Secret Key should start with sk_live_ or sk_test_."
   ).optional(),
-  clearPaystackKeys: import_zod2.z.boolean().optional()
+  clearPaystackKeys: import_zod3.z.boolean().optional()
 });
 app.get(
   "/api/system-settings/gateways",
@@ -21938,15 +24357,15 @@ app.post(
     }
   }
 );
-var ArkeselPurchaseSchema = import_zod2.z.object({
-  purchasedAt: import_zod2.z.string().trim().max(64).optional(),
-  packageName: import_zod2.z.string().trim().min(2).max(120),
-  creditsAdded: import_zod2.z.coerce.number().int().min(1).max(1e7),
-  amountPaid: import_zod2.z.coerce.number().min(0).max(1e7),
-  currency: import_zod2.z.string().trim().min(3).max(6).default("GHS"),
-  paymentMethod: import_zod2.z.string().trim().min(2).max(64).default("Mobile Money"),
-  reference: import_zod2.z.string().trim().max(120).optional(),
-  notes: import_zod2.z.string().trim().max(300).optional()
+var ArkeselPurchaseSchema = import_zod3.z.object({
+  purchasedAt: import_zod3.z.string().trim().max(64).optional(),
+  packageName: import_zod3.z.string().trim().min(2).max(120),
+  creditsAdded: import_zod3.z.coerce.number().int().min(1).max(1e7),
+  amountPaid: import_zod3.z.coerce.number().min(0).max(1e7),
+  currency: import_zod3.z.string().trim().min(3).max(6).default("GHS"),
+  paymentMethod: import_zod3.z.string().trim().min(2).max(64).default("Mobile Money"),
+  reference: import_zod3.z.string().trim().max(120).optional(),
+  notes: import_zod3.z.string().trim().max(300).optional()
 });
 app.get(
   "/api/communications/arkesel/overview",
@@ -23752,7 +26171,7 @@ app.post(
     }
   }
 );
-var publicConnectCardLimiter = (0, import_express_rate_limit2.default)({
+var publicConnectCardLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 15 * 60 * 1e3,
   max: 30,
   standardHeaders: true,
@@ -24120,50 +26539,50 @@ app.post(
     }
   }
 );
-var optionalIsoDateSchema = import_zod2.z.string().trim().refine(
+var optionalIsoDateSchema = import_zod3.z.string().trim().refine(
   (v) => v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v),
   "Date must be formatted as YYYY-MM-DD"
 ).optional();
-var updateOwnProfileSchema = import_zod2.z.object({
-  firstName: import_zod2.z.string().trim().min(1, "First name is required").max(80).optional(),
-  middleName: import_zod2.z.string().trim().max(80).optional(),
-  lastName: import_zod2.z.string().trim().min(1, "Last name is required").max(80).optional(),
-  preferredName: import_zod2.z.string().trim().max(120).optional(),
-  email: import_zod2.z.string().trim().max(160).refine(
+var updateOwnProfileSchema = import_zod3.z.object({
+  firstName: import_zod3.z.string().trim().min(1, "First name is required").max(80).optional(),
+  middleName: import_zod3.z.string().trim().max(80).optional(),
+  lastName: import_zod3.z.string().trim().min(1, "Last name is required").max(80).optional(),
+  preferredName: import_zod3.z.string().trim().max(120).optional(),
+  email: import_zod3.z.string().trim().max(160).refine(
     (v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
     "Please provide a valid email address"
   ).optional(),
-  phoneE164: import_zod2.z.string().trim().max(32).optional(),
-  phoneNumber: import_zod2.z.string().trim().max(32).optional(),
-  gender: import_zod2.z.enum(["male", "female", "other"]).optional(),
+  phoneE164: import_zod3.z.string().trim().max(32).optional(),
+  phoneNumber: import_zod3.z.string().trim().max(32).optional(),
+  gender: import_zod3.z.enum(["male", "female", "other"]).optional(),
   dateOfBirth: optionalIsoDateSchema,
-  monthOfBirth: import_zod2.z.string().trim().max(32).optional(),
-  birthMonthGroup: import_zod2.z.string().trim().max(64).optional(),
-  placeOfResidence: import_zod2.z.string().trim().max(160).optional(),
-  specificLocation: import_zod2.z.string().trim().max(160).optional(),
-  residentialDigitalAddress: import_zod2.z.string().trim().max(64).optional(),
-  hometown: import_zod2.z.string().trim().max(120).optional(),
-  occupation: import_zod2.z.string().trim().max(120).optional(),
-  maritalStatus: import_zod2.z.string().trim().max(40).optional(),
-  spouseName: import_zod2.z.string().trim().max(120).optional(),
-  numberOfChildren: import_zod2.z.coerce.number().int().min(0).max(50).optional(),
-  emergencyContactPerson: import_zod2.z.string().trim().max(120).optional(),
-  emergencyContactPhone: import_zod2.z.string().trim().max(32).optional(),
-  groupName: import_zod2.z.string().trim().max(120).optional(),
-  homeCellGroup: import_zod2.z.string().trim().max(120).optional(),
-  department: import_zod2.z.string().trim().max(500).optional(),
-  departments: import_zod2.z.array(import_zod2.z.string().trim().max(120)).max(25).optional(),
-  squads: import_zod2.z.string().trim().max(240).optional(),
+  monthOfBirth: import_zod3.z.string().trim().max(32).optional(),
+  birthMonthGroup: import_zod3.z.string().trim().max(64).optional(),
+  placeOfResidence: import_zod3.z.string().trim().max(160).optional(),
+  specificLocation: import_zod3.z.string().trim().max(160).optional(),
+  residentialDigitalAddress: import_zod3.z.string().trim().max(64).optional(),
+  hometown: import_zod3.z.string().trim().max(120).optional(),
+  occupation: import_zod3.z.string().trim().max(120).optional(),
+  maritalStatus: import_zod3.z.string().trim().max(40).optional(),
+  spouseName: import_zod3.z.string().trim().max(120).optional(),
+  numberOfChildren: import_zod3.z.coerce.number().int().min(0).max(50).optional(),
+  emergencyContactPerson: import_zod3.z.string().trim().max(120).optional(),
+  emergencyContactPhone: import_zod3.z.string().trim().max(32).optional(),
+  groupName: import_zod3.z.string().trim().max(120).optional(),
+  homeCellGroup: import_zod3.z.string().trim().max(120).optional(),
+  department: import_zod3.z.string().trim().max(500).optional(),
+  departments: import_zod3.z.array(import_zod3.z.string().trim().max(120)).max(25).optional(),
+  squads: import_zod3.z.string().trim().max(240).optional(),
   dateOfSalvation: optionalIsoDateSchema,
   dateOfBaptism: optionalIsoDateSchema,
   dateOfMarriage: optionalIsoDateSchema,
-  remarks: import_zod2.z.string().trim().max(500).optional(),
-  notes: import_zod2.z.string().trim().max(500).optional(),
-  imageUrl: import_zod2.z.string().trim().max(6e5, "Uploaded image is too large (max ~450KB)").refine(
+  remarks: import_zod3.z.string().trim().max(500).optional(),
+  notes: import_zod3.z.string().trim().max(500).optional(),
+  imageUrl: import_zod3.z.string().trim().max(6e5, "Uploaded image is too large (max ~450KB)").refine(
     (v) => v === "" || v.startsWith("data:image/") || v.startsWith("https://") || v.startsWith("http://"),
     "Photo must be a valid uploaded image or http(s) URL"
   ).nullable().optional(),
-  autoCheckinOptedIn: import_zod2.z.boolean().optional()
+  autoCheckinOptedIn: import_zod3.z.boolean().optional()
 });
 app.get(
   "/api/members/me/profile",
@@ -24309,11 +26728,11 @@ app.delete(
     }
   }
 );
-var createWallPostSchema = import_zod2.z.object({
-  message: import_zod2.z.string().trim().min(1, "Please enter a birthday greeting or celebration note").max(600),
-  category: import_zod2.z.enum(["birthday", "testimony", "celebration"]).optional().default("birthday"),
-  targetMemberId: import_zod2.z.string().trim().max(120).optional(),
-  targetMemberName: import_zod2.z.string().trim().max(120).optional()
+var createWallPostSchema = import_zod3.z.object({
+  message: import_zod3.z.string().trim().min(1, "Please enter a birthday greeting or celebration note").max(600),
+  category: import_zod3.z.enum(["birthday", "testimony", "celebration"]).optional().default("birthday"),
+  targetMemberId: import_zod3.z.string().trim().max(120).optional(),
+  targetMemberName: import_zod3.z.string().trim().max(120).optional()
 });
 app.get(
   "/api/church-wall",
@@ -24377,46 +26796,46 @@ app.post(
     }
   }
 );
-var programOutlineItemSchema = import_zod2.z.object({
-  id: import_zod2.z.string().trim().min(1).max(80),
-  type: import_zod2.z.enum(["segment", "divider"]).optional().default("segment"),
-  time: import_zod2.z.string().trim().max(40).optional().default(""),
-  durationMinutes: import_zod2.z.number().finite().min(0).max(600).optional(),
-  title: import_zod2.z.string().trim().min(1).max(160),
-  lead: import_zod2.z.string().trim().max(120).optional(),
-  category: import_zod2.z.string().trim().max(60).optional(),
-  scriptureOrSong: import_zod2.z.string().trim().max(160).optional(),
-  notes: import_zod2.z.string().trim().max(400).optional()
+var programOutlineItemSchema = import_zod3.z.object({
+  id: import_zod3.z.string().trim().min(1).max(80),
+  type: import_zod3.z.enum(["segment", "divider"]).optional().default("segment"),
+  time: import_zod3.z.string().trim().max(40).optional().default(""),
+  durationMinutes: import_zod3.z.number().finite().min(0).max(600).optional(),
+  title: import_zod3.z.string().trim().min(1).max(160),
+  lead: import_zod3.z.string().trim().max(120).optional(),
+  category: import_zod3.z.string().trim().max(60).optional(),
+  scriptureOrSong: import_zod3.z.string().trim().max(160).optional(),
+  notes: import_zod3.z.string().trim().max(400).optional()
 });
-var programOutlineAnnouncementSchema = import_zod2.z.object({
-  id: import_zod2.z.string().trim().min(1).max(80),
-  title: import_zod2.z.string().trim().max(120).optional().default(""),
-  detail: import_zod2.z.string().trim().max(400).optional().default("")
+var programOutlineAnnouncementSchema = import_zod3.z.object({
+  id: import_zod3.z.string().trim().min(1).max(80),
+  title: import_zod3.z.string().trim().max(120).optional().default(""),
+  detail: import_zod3.z.string().trim().max(400).optional().default("")
 });
-var programOutlineDisplayOptionsSchema = import_zod2.z.object({
-  showLogo: import_zod2.z.boolean().optional(),
-  showTimes: import_zod2.z.boolean().optional(),
-  showDurations: import_zod2.z.boolean().optional(),
-  showLeads: import_zod2.z.boolean().optional(),
-  showScriptureOrSong: import_zod2.z.boolean().optional(),
-  showBorderFrame: import_zod2.z.boolean().optional(),
-  showCheckinQr: import_zod2.z.boolean().optional(),
-  showAnnouncements: import_zod2.z.boolean().optional(),
-  showGivingInfo: import_zod2.z.boolean().optional(),
-  showFooterContact: import_zod2.z.boolean().optional()
+var programOutlineDisplayOptionsSchema = import_zod3.z.object({
+  showLogo: import_zod3.z.boolean().optional(),
+  showTimes: import_zod3.z.boolean().optional(),
+  showDurations: import_zod3.z.boolean().optional(),
+  showLeads: import_zod3.z.boolean().optional(),
+  showScriptureOrSong: import_zod3.z.boolean().optional(),
+  showBorderFrame: import_zod3.z.boolean().optional(),
+  showCheckinQr: import_zod3.z.boolean().optional(),
+  showAnnouncements: import_zod3.z.boolean().optional(),
+  showGivingInfo: import_zod3.z.boolean().optional(),
+  showFooterContact: import_zod3.z.boolean().optional()
 }).optional();
-var programOutlineWriteSchema = import_zod2.z.object({
-  serviceId: import_zod2.z.string().trim().max(120).nullable().optional(),
-  title: import_zod2.z.string().trim().min(1, "Program title is required.").max(180),
-  subtitle: import_zod2.z.string().trim().max(160).optional(),
-  theme: import_zod2.z.string().trim().max(200).optional(),
-  scriptureVerse: import_zod2.z.string().trim().max(200).optional(),
-  date: import_zod2.z.string().trim().max(32).optional(),
-  startTime: import_zod2.z.string().trim().max(20).optional(),
-  endTime: import_zod2.z.string().trim().max(20).optional(),
-  venue: import_zod2.z.string().trim().max(180).optional(),
-  officiatingMinister: import_zod2.z.string().trim().max(140).optional(),
-  templateId: import_zod2.z.enum([
+var programOutlineWriteSchema = import_zod3.z.object({
+  serviceId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  title: import_zod3.z.string().trim().min(1, "Program title is required.").max(180),
+  subtitle: import_zod3.z.string().trim().max(160).optional(),
+  theme: import_zod3.z.string().trim().max(200).optional(),
+  scriptureVerse: import_zod3.z.string().trim().max(200).optional(),
+  date: import_zod3.z.string().trim().max(32).optional(),
+  startTime: import_zod3.z.string().trim().max(20).optional(),
+  endTime: import_zod3.z.string().trim().max(20).optional(),
+  venue: import_zod3.z.string().trim().max(180).optional(),
+  officiatingMinister: import_zod3.z.string().trim().max(140).optional(),
+  templateId: import_zod3.z.enum([
     "royal_navy",
     "ivory_classic",
     "ekklesphere_indigo",
@@ -24424,15 +26843,15 @@ var programOutlineWriteSchema = import_zod2.z.object({
     "burgundy_vespers",
     "midnight_worship"
   ]).optional(),
-  format: import_zod2.z.enum(["a4_portrait", "a5_card", "social_square", "story_vertical"]).optional(),
-  fontStyle: import_zod2.z.enum(["editorial_serif", "modern_sans"]).optional(),
-  items: import_zod2.z.array(programOutlineItemSchema).max(80).optional(),
-  announcements: import_zod2.z.array(programOutlineAnnouncementSchema).max(20).optional(),
-  givingNote: import_zod2.z.string().trim().max(400).optional(),
-  footerBlessing: import_zod2.z.string().trim().max(360).optional(),
-  contactLine: import_zod2.z.string().trim().max(220).optional(),
+  format: import_zod3.z.enum(["a4_portrait", "a5_card", "social_square", "story_vertical"]).optional(),
+  fontStyle: import_zod3.z.enum(["editorial_serif", "modern_sans"]).optional(),
+  items: import_zod3.z.array(programOutlineItemSchema).max(80).optional(),
+  announcements: import_zod3.z.array(programOutlineAnnouncementSchema).max(20).optional(),
+  givingNote: import_zod3.z.string().trim().max(400).optional(),
+  footerBlessing: import_zod3.z.string().trim().max(360).optional(),
+  contactLine: import_zod3.z.string().trim().max(220).optional(),
   displayOptions: programOutlineDisplayOptionsSchema,
-  status: import_zod2.z.enum(["draft", "ready", "archived"]).optional()
+  status: import_zod3.z.enum(["draft", "ready", "archived"]).optional()
 });
 app.get(
   "/api/program-outlines",
@@ -24524,18 +26943,18 @@ app.delete(
     }
   }
 );
-var calendarRecurrenceSchema = import_zod2.z.object({
-  frequency: import_zod2.z.enum(["none", "weekly", "monthly", "nth_weekday", "yearly"]).default("none"),
-  interval: import_zod2.z.number().int().min(1).max(52).optional(),
-  weekday: import_zod2.z.number().int().min(0).max(6).optional(),
-  ordinal: import_zod2.z.number().int().refine((v) => v === -1 || v >= 1 && v <= 4, "Ordinal must be 1\u20134 or -1 (Last).").optional(),
-  endDate: import_zod2.z.string().trim().max(16).optional(),
-  excludedDates: import_zod2.z.array(import_zod2.z.string().trim().max(16)).max(100).optional()
+var calendarRecurrenceSchema = import_zod3.z.object({
+  frequency: import_zod3.z.enum(["none", "weekly", "monthly", "nth_weekday", "yearly"]).default("none"),
+  interval: import_zod3.z.number().int().min(1).max(52).optional(),
+  weekday: import_zod3.z.number().int().min(0).max(6).optional(),
+  ordinal: import_zod3.z.number().int().refine((v) => v === -1 || v >= 1 && v <= 4, "Ordinal must be 1\u20134 or -1 (Last).").optional(),
+  endDate: import_zod3.z.string().trim().max(16).optional(),
+  excludedDates: import_zod3.z.array(import_zod3.z.string().trim().max(16)).max(100).optional()
 }).optional();
-var calendarActivityWriteSchema = import_zod2.z.object({
-  title: import_zod2.z.string().trim().min(1, "Activity title is required.").max(180),
-  description: import_zod2.z.string().trim().max(1e3).optional(),
-  category: import_zod2.z.enum([
+var calendarActivityWriteSchema = import_zod3.z.object({
+  title: import_zod3.z.string().trim().min(1, "Activity title is required.").max(180),
+  description: import_zod3.z.string().trim().max(1e3).optional(),
+  category: import_zod3.z.enum([
     "worship_service",
     "conference",
     "ministry_program",
@@ -24546,28 +26965,28 @@ var calendarActivityWriteSchema = import_zod2.z.object({
     "leadership",
     "giving_harvest"
   ]).optional(),
-  groupId: import_zod2.z.string().trim().max(120).nullable().optional(),
-  groupName: import_zod2.z.string().trim().max(120).nullable().optional(),
-  startDate: import_zod2.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD."),
-  endDate: import_zod2.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD.").optional(),
-  allDay: import_zod2.z.boolean().optional(),
-  startTime: import_zod2.z.string().trim().max(16).optional(),
-  endTime: import_zod2.z.string().trim().max(16).optional(),
-  venue: import_zod2.z.string().trim().max(180).optional(),
-  leadPerson: import_zod2.z.string().trim().max(140).optional(),
-  visibility: import_zod2.z.enum(["public", "members", "leaders"]).optional(),
-  status: import_zod2.z.enum(["planned", "confirmed", "cancelled"]).optional(),
+  groupId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  groupName: import_zod3.z.string().trim().max(120).nullable().optional(),
+  startDate: import_zod3.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD."),
+  endDate: import_zod3.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD.").optional(),
+  allDay: import_zod3.z.boolean().optional(),
+  startTime: import_zod3.z.string().trim().max(16).optional(),
+  endTime: import_zod3.z.string().trim().max(16).optional(),
+  venue: import_zod3.z.string().trim().max(180).optional(),
+  leadPerson: import_zod3.z.string().trim().max(140).optional(),
+  visibility: import_zod3.z.enum(["public", "members", "leaders"]).optional(),
+  status: import_zod3.z.enum(["planned", "confirmed", "cancelled"]).optional(),
   recurrence: calendarRecurrenceSchema,
-  linkedServiceId: import_zod2.z.string().trim().max(120).nullable().optional(),
-  linkedOutlineId: import_zod2.z.string().trim().max(120).nullable().optional()
+  linkedServiceId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  linkedOutlineId: import_zod3.z.string().trim().max(120).nullable().optional()
 });
-var calendarBulkWriteSchema = import_zod2.z.object({
-  activities: import_zod2.z.array(calendarActivityWriteSchema).min(1).max(40)
+var calendarBulkWriteSchema = import_zod3.z.object({
+  activities: import_zod3.z.array(calendarActivityWriteSchema).min(1).max(40)
 });
-var calendarYearSettingsSchema = import_zod2.z.object({
-  themeTitle: import_zod2.z.string().trim().max(180).optional().default(""),
-  scriptureVerse: import_zod2.z.string().trim().max(260).optional(),
-  pastoralNote: import_zod2.z.string().trim().max(600).optional()
+var calendarYearSettingsSchema = import_zod3.z.object({
+  themeTitle: import_zod3.z.string().trim().max(180).optional().default(""),
+  scriptureVerse: import_zod3.z.string().trim().max(260).optional(),
+  pastoralNote: import_zod3.z.string().trim().max(600).optional()
 });
 function parseCalendarYear(raw) {
   const n = Number(raw);
@@ -24940,13 +27359,13 @@ app.post(
     });
   }
 );
-var createDonationSchema = import_zod2.z.object({
-  amountGhs: import_zod2.z.number().positive().max(1e6).optional(),
-  amountMinor: import_zod2.z.number().int().positive().max(1e8).optional(),
-  fundName: import_zod2.z.string().trim().min(1).max(100),
-  fundId: import_zod2.z.string().trim().max(100).optional(),
-  provider: import_zod2.z.enum(["MTN MoMo", "Telecel Cash", "Card", "Cash"]).optional().default("MTN MoMo"),
-  method: import_zod2.z.enum(["momo", "card", "cash", "bank"]).optional()
+var createDonationSchema = import_zod3.z.object({
+  amountGhs: import_zod3.z.number().positive().max(1e6).optional(),
+  amountMinor: import_zod3.z.number().int().positive().max(1e8).optional(),
+  fundName: import_zod3.z.string().trim().min(1).max(100),
+  fundId: import_zod3.z.string().trim().max(100).optional(),
+  provider: import_zod3.z.enum(["MTN MoMo", "Telecel Cash", "Card", "Cash"]).optional().default("MTN MoMo"),
+  method: import_zod3.z.enum(["momo", "card", "cash", "bank"]).optional()
 });
 app.get(
   "/api/donations",
@@ -25029,16 +27448,16 @@ app.post(
     }
   }
 );
-var PaystackInitializeSchema = import_zod2.z.object({
-  amountGhs: import_zod2.z.number().positive("Amount must be greater than zero."),
-  fundName: import_zod2.z.string().trim().min(1).max(120).default("Tithe"),
-  fundId: import_zod2.z.string().trim().max(120).optional(),
-  provider: import_zod2.z.enum(["MTN MoMo", "Telecel Cash", "Card"]).default("MTN MoMo"),
-  email: import_zod2.z.string().trim().email().optional(),
-  callbackUrl: import_zod2.z.string().trim().url().optional()
+var PaystackInitializeSchema = import_zod3.z.object({
+  amountGhs: import_zod3.z.number().positive("Amount must be greater than zero."),
+  fundName: import_zod3.z.string().trim().min(1).max(120).default("Tithe"),
+  fundId: import_zod3.z.string().trim().max(120).optional(),
+  provider: import_zod3.z.enum(["MTN MoMo", "Telecel Cash", "Card"]).default("MTN MoMo"),
+  email: import_zod3.z.string().trim().email().optional(),
+  callbackUrl: import_zod3.z.string().trim().url().optional()
 });
-var PaystackVerifySchema = import_zod2.z.object({
-  reference: import_zod2.z.string().trim().min(3, "Transaction reference is required.").max(140)
+var PaystackVerifySchema = import_zod3.z.object({
+  reference: import_zod3.z.string().trim().min(3, "Transaction reference is required.").max(140)
 });
 app.get(
   "/api/giving/paystack/config",
@@ -25256,40 +27675,40 @@ app.post(
     }
   }
 );
-var createFollowupSchema = import_zod2.z.object({
-  personId: import_zod2.z.string().trim().min(1, "Member ID is required"),
-  personName: import_zod2.z.string().trim().max(150).optional(),
-  personPhone: import_zod2.z.string().trim().max(40).optional(),
-  personEmail: import_zod2.z.string().trim().max(160).optional(),
-  groupName: import_zod2.z.string().trim().max(150).optional(),
-  reason: import_zod2.z.enum(["absent_2", "absent_3", "first_timer", "manual"]).default("manual"),
-  assignedToName: import_zod2.z.string().trim().max(150).optional(),
-  assignedToMemberId: import_zod2.z.string().trim().max(120).optional(),
-  assignedToRole: import_zod2.z.string().trim().max(120).optional(),
-  assignedToPhone: import_zod2.z.string().trim().max(40).optional(),
-  assignedToEmail: import_zod2.z.string().trim().max(160).optional(),
-  autoAssigned: import_zod2.z.boolean().optional(),
-  serviceEventId: import_zod2.z.string().trim().max(120).optional(),
-  serviceName: import_zod2.z.string().trim().max(200).optional(),
-  dueOn: import_zod2.z.string().trim().max(100).optional(),
-  notes: import_zod2.z.string().trim().max(1e3).optional()
+var createFollowupSchema = import_zod3.z.object({
+  personId: import_zod3.z.string().trim().min(1, "Member ID is required"),
+  personName: import_zod3.z.string().trim().max(150).optional(),
+  personPhone: import_zod3.z.string().trim().max(40).optional(),
+  personEmail: import_zod3.z.string().trim().max(160).optional(),
+  groupName: import_zod3.z.string().trim().max(150).optional(),
+  reason: import_zod3.z.enum(["absent_2", "absent_3", "first_timer", "manual"]).default("manual"),
+  assignedToName: import_zod3.z.string().trim().max(150).optional(),
+  assignedToMemberId: import_zod3.z.string().trim().max(120).optional(),
+  assignedToRole: import_zod3.z.string().trim().max(120).optional(),
+  assignedToPhone: import_zod3.z.string().trim().max(40).optional(),
+  assignedToEmail: import_zod3.z.string().trim().max(160).optional(),
+  autoAssigned: import_zod3.z.boolean().optional(),
+  serviceEventId: import_zod3.z.string().trim().max(120).optional(),
+  serviceName: import_zod3.z.string().trim().max(200).optional(),
+  dueOn: import_zod3.z.string().trim().max(100).optional(),
+  notes: import_zod3.z.string().trim().max(1e3).optional()
 });
-var autoAssignAbsenteesSchema = import_zod2.z.object({
-  unarrivedMemberIds: import_zod2.z.array(import_zod2.z.string().trim().min(1)).max(500).optional()
+var autoAssignAbsenteesSchema = import_zod3.z.object({
+  unarrivedMemberIds: import_zod3.z.array(import_zod3.z.string().trim().min(1)).max(500).optional()
 });
-var updateFollowupSchema = import_zod2.z.object({
-  status: import_zod2.z.enum(["open", "contacted", "resolved", "dismissed"]).optional(),
-  outcome: import_zod2.z.string().trim().max(500).optional(),
-  assignedToName: import_zod2.z.string().trim().max(150).optional(),
-  notes: import_zod2.z.string().trim().max(1e3).optional()
+var updateFollowupSchema = import_zod3.z.object({
+  status: import_zod3.z.enum(["open", "contacted", "resolved", "dismissed"]).optional(),
+  outcome: import_zod3.z.string().trim().max(500).optional(),
+  assignedToName: import_zod3.z.string().trim().max(150).optional(),
+  notes: import_zod3.z.string().trim().max(1e3).optional()
 });
-var runAbsenceSweepSchema = import_zod2.z.object({
-  eventId: import_zod2.z.string().trim().max(120).optional(),
-  force: import_zod2.z.boolean().optional()
+var runAbsenceSweepSchema = import_zod3.z.object({
+  eventId: import_zod3.z.string().trim().max(120).optional(),
+  force: import_zod3.z.boolean().optional()
 });
-var sendLeaderRemindersSchema = import_zod2.z.object({
-  taskId: import_zod2.z.string().trim().max(120).optional(),
-  leaderName: import_zod2.z.string().trim().max(160).optional()
+var sendLeaderRemindersSchema = import_zod3.z.object({
+  taskId: import_zod3.z.string().trim().max(120).optional(),
+  leaderName: import_zod3.z.string().trim().max(160).optional()
 });
 app.get(
   "/api/followup-tasks",
@@ -25600,11 +28019,11 @@ app.get(
     }
   }
 );
-var updateConsentsSchema = import_zod2.z.object({
-  autoCheckin: import_zod2.z.boolean(),
-  push: import_zod2.z.boolean(),
-  sms: import_zod2.z.boolean(),
-  email: import_zod2.z.boolean()
+var updateConsentsSchema = import_zod3.z.object({
+  autoCheckin: import_zod3.z.boolean(),
+  push: import_zod3.z.boolean(),
+  sms: import_zod3.z.boolean(),
+  email: import_zod3.z.boolean()
 });
 app.get(
   "/api/consents/me",
@@ -25656,10 +28075,10 @@ app.put(
     }
   }
 );
-var updateRsvpSchema = import_zod2.z.object({
-  eventTitle: import_zod2.z.string().trim().min(1, "Event title is required").max(200),
-  eventId: import_zod2.z.string().trim().max(120).optional(),
-  attending: import_zod2.z.boolean()
+var updateRsvpSchema = import_zod3.z.object({
+  eventTitle: import_zod3.z.string().trim().min(1, "Event title is required").max(200),
+  eventId: import_zod3.z.string().trim().max(120).optional(),
+  attending: import_zod3.z.boolean()
 });
 app.get(
   "/api/rsvps/me",
@@ -25706,9 +28125,9 @@ app.put(
     }
   }
 );
-var memberDataRequestSchema = import_zod2.z.object({
-  requestType: import_zod2.z.enum(["export", "deletion"]),
-  reason: import_zod2.z.string().trim().max(500).optional()
+var memberDataRequestSchema = import_zod3.z.object({
+  requestType: import_zod3.z.enum(["export", "deletion"]),
+  reason: import_zod3.z.string().trim().max(500).optional()
 });
 app.post(
   "/api/data-requests/me",
@@ -25739,13 +28158,13 @@ app.post(
     }
   }
 );
-var createStaffSchema = import_zod2.z.object({
-  fullName: import_zod2.z.string().trim().min(2, "Full name is required").max(150),
-  email: import_zod2.z.string().trim().email("Valid email address is required"),
-  phone: import_zod2.z.string().trim().max(40).optional(),
-  role: import_zod2.z.enum(["admin", "pastor", "usher", "group_leader", "finance", "super_admin"]),
-  designation: import_zod2.z.string().trim().max(120).optional(),
-  password: import_zod2.z.string().min(8, "Password must be at least 8 characters").optional()
+var createStaffSchema = import_zod3.z.object({
+  fullName: import_zod3.z.string().trim().min(2, "Full name is required").max(150),
+  email: import_zod3.z.string().trim().email("Valid email address is required"),
+  phone: import_zod3.z.string().trim().max(40).optional(),
+  role: import_zod3.z.enum(["admin", "pastor", "usher", "group_leader", "finance", "super_admin"]),
+  designation: import_zod3.z.string().trim().max(120).optional(),
+  password: import_zod3.z.string().min(8, "Password must be at least 8 characters").optional()
 });
 app.get(
   "/api/staff",
@@ -25801,17 +28220,17 @@ app.post(
     }
   }
 );
-var optionalTrimmedText = (maxLen) => import_zod2.z.preprocess(
+var optionalTrimmedText = (maxLen) => import_zod3.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod2.z.string().trim().max(maxLen).optional()
+  import_zod3.z.string().trim().max(maxLen).optional()
 );
-var optionalEmailField = import_zod2.z.preprocess(
+var optionalEmailField = import_zod3.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod2.z.string().trim().email("Valid email address is required").optional()
+  import_zod3.z.string().trim().email("Valid email address is required").optional()
 );
-var optionalPasswordField = import_zod2.z.preprocess(
+var optionalPasswordField = import_zod3.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod2.z.string().min(8, "Password must be at least 8 characters").optional()
+  import_zod3.z.string().min(8, "Password must be at least 8 characters").optional()
 );
 var USER_ROLES_ENUM = [
   "member",
@@ -25822,29 +28241,29 @@ var USER_ROLES_ENUM = [
   "admin",
   "super_admin"
 ];
-var optionalClearableEmailField = import_zod2.z.preprocess(
+var optionalClearableEmailField = import_zod3.z.preprocess(
   (val) => typeof val === "string" ? val.trim() : val,
-  import_zod2.z.union([import_zod2.z.literal(""), import_zod2.z.string().email("Valid email address is required")]).optional()
+  import_zod3.z.union([import_zod3.z.literal(""), import_zod3.z.string().email("Valid email address is required")]).optional()
 );
-var manageUserCredentialsSchema = import_zod2.z.object({
+var manageUserCredentialsSchema = import_zod3.z.object({
   credentialId: optionalTrimmedText(120),
   memberId: optionalTrimmedText(120),
   fullName: optionalTrimmedText(150),
   email: optionalEmailField,
   phone: optionalTrimmedText(40),
-  role: import_zod2.z.enum(USER_ROLES_ENUM).default("member"),
+  role: import_zod3.z.enum(USER_ROLES_ENUM).default("member"),
   designation: optionalTrimmedText(120),
   password: optionalPasswordField,
-  requirePasswordChange: import_zod2.z.boolean().optional()
+  requirePasswordChange: import_zod3.z.boolean().optional()
 }).refine((data) => Boolean(data.credentialId || data.memberId || data.email || data.phone), {
   message: "Select an enrolled member/user or provide an email address or phone number."
 });
-var updateUserAccountSchema = import_zod2.z.object({
+var updateUserAccountSchema = import_zod3.z.object({
   fullName: optionalTrimmedText(150),
   email: optionalClearableEmailField,
-  phone: import_zod2.z.string().trim().max(40).optional(),
-  role: import_zod2.z.enum(USER_ROLES_ENUM).optional(),
-  status: import_zod2.z.enum(["active", "suspended"]).optional(),
+  phone: import_zod3.z.string().trim().max(40).optional(),
+  role: import_zod3.z.enum(USER_ROLES_ENUM).optional(),
+  status: import_zod3.z.enum(["active", "suspended"]).optional(),
   designation: optionalTrimmedText(120)
 }).refine(
   (data) => Boolean(
@@ -25917,13 +28336,13 @@ app.post(
   }
 );
 var DEFAULT_PILOT_SMS_TEMPLATE = "Hello {{firstName}}, welcome to the {{churchName}} app pilot! Sign in at {{appUrl}} with Username/Phone: {{username}} and Temp Password: {{password}}. Please change your password after signing in.";
-var PilotCredentialSmsSchema = import_zod2.z.object({
-  audience: import_zod2.z.enum(["all_temp_password", "temp_and_unprovisioned", "selected"]).optional().default("all_temp_password"),
-  userIds: import_zod2.z.array(import_zod2.z.string().trim().min(1).max(120)).max(500).optional(),
-  autoProvisionMissing: import_zod2.z.boolean().optional().default(true),
-  resetActivePasswords: import_zod2.z.boolean().optional().default(false),
-  messageTemplate: import_zod2.z.string().trim().min(10).max(480).optional(),
-  appUrl: import_zod2.z.string().trim().max(300).refine(
+var PilotCredentialSmsSchema = import_zod3.z.object({
+  audience: import_zod3.z.enum(["all_temp_password", "temp_and_unprovisioned", "selected"]).optional().default("all_temp_password"),
+  userIds: import_zod3.z.array(import_zod3.z.string().trim().min(1).max(120)).max(500).optional(),
+  autoProvisionMissing: import_zod3.z.boolean().optional().default(true),
+  resetActivePasswords: import_zod3.z.boolean().optional().default(false),
+  messageTemplate: import_zod3.z.string().trim().min(10).max(480).optional(),
+  appUrl: import_zod3.z.string().trim().max(300).refine(
     (v) => v === "" || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v),
     "App URL must be a valid http:// or https:// web address."
   ).optional()
@@ -26282,7 +28701,7 @@ app.delete(
     }
   }
 );
-var mediaProxyLimiter = (0, import_express_rate_limit2.default)({
+var mediaProxyLimiter = (0, import_express_rate_limit3.default)({
   windowMs: 60 * 1e3,
   max: 120,
   standardHeaders: true,
@@ -26370,7 +28789,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(import_express2.default.static(import_path.default.join(__dirname, "dist")));
+    app.use(import_express3.default.static(import_path.default.join(__dirname, "dist")));
     app.get("*", (_req, res) => {
       res.sendFile(import_path.default.join(__dirname, "dist", "index.html"));
     });
@@ -26389,6 +28808,7 @@ if (process.env.NODE_ENV !== "test" && !process.env.VITEST && !process.env.VERCE
 0 && (module.exports = {
   app,
   getClientIpKey,
+  requireAdminOrSeniorPastor,
   requireAuthRole,
   requireFollowupAccess,
   requirePastoralOversight
