@@ -43,6 +43,7 @@ import {
   getMemberStatusMeta,
   normalizeMemberStatus,
 } from '../../shared/memberStatus';
+import { findExistingMemberDuplicate } from '../../shared/duplicateDetection';
 
 interface AddMemberModalProps {
   isOpen: boolean;
@@ -86,7 +87,7 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
   onMemberAdded,
   initialData,
 }) => {
-  const { addMember, updateMember, showToast, churchGroups, systemSettings, requestOpenSettings } = useEkklesphere();
+  const { members, addMember, updateMember, showToast, churchGroups, systemSettings, requestOpenSettings } = useEkklesphere();
 
   const [activeTab, setActiveTab] = useState<'basic' | 'location' | 'church' | 'family' | 'spiritual'>('basic');
 
@@ -277,6 +278,26 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
     );
   };
 
+  const duplicateMatch = useMemo(
+    () =>
+      findExistingMemberDuplicate(
+        members,
+        {
+          firstName,
+          lastName,
+          phone,
+          email,
+          memberId,
+        },
+        {
+          excludeId: initialData?.id,
+          context: status === 'visitor' ? 'visitor' : 'member',
+        }
+      ),
+    [members, firstName, lastName, phone, email, memberId, initialData?.id, status]
+  );
+  const isExactDuplicate = duplicateMatch.isDuplicate && duplicateMatch.severity === 'exact';
+
   useEffect(() => {
     if (isOpen) {
       resetFormFields(initialData);
@@ -299,6 +320,15 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
     }
     if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       newErrors.email = 'Please enter a valid email address';
+    }
+    if (isExactDuplicate) {
+      if (duplicateMatch.matchedBy === 'phone') {
+        newErrors.phone = duplicateMatch.message;
+      } else if (duplicateMatch.matchedBy === 'email') {
+        newErrors.email = duplicateMatch.message;
+      } else {
+        newErrors.memberId = duplicateMatch.message;
+      }
     }
 
     // Designation validation
@@ -494,6 +524,28 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
           })}
         </div>
 
+        {duplicateMatch.isDuplicate && !submitError && (
+          <div
+            className={`mx-4 sm:mx-5 mt-3 px-3.5 py-2.5 rounded-xl border flex items-start gap-2 text-xs shrink-0 ${
+              isExactDuplicate
+                ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200'
+                : 'bg-[#F3F1FF] dark:bg-[#232046] border-[#6D5CF2]/30 text-[#1D1B3A] dark:text-[#E8E6FF]'
+            }`}
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div>
+              <span className="font-bold block">
+                {isExactDuplicate
+                  ? duplicateMatch.isVisitor
+                    ? 'Duplicate detected — visitor already exists'
+                    : 'Duplicate detected — member already exists'
+                  : 'Possible duplicate name'}
+              </span>
+              <span className="text-[11px] opacity-90">{duplicateMatch.message}</span>
+            </div>
+          </div>
+        )}
+
         {submitError && (
           <div className="mx-4 sm:mx-5 mt-3 px-3.5 py-2.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 flex items-center gap-2 text-xs font-semibold text-rose-600 dark:text-rose-400 shrink-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -592,10 +644,18 @@ export const AddMemberModal: React.FC<AddMemberModalProps> = ({
                   <input
                     type="text"
                     value={memberId}
-                    onChange={(e) => setMemberId(e.target.value)}
+                    onChange={(e) => {
+                      setMemberId(e.target.value);
+                      if (errors.memberId) setErrors((prev) => ({ ...prev, memberId: '' }));
+                    }}
                     placeholder="MEM-2026-001"
-                    className="w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] outline-none font-mono focus:ring-2 focus:ring-[#6D5CF2]"
+                    className={`w-full px-3 py-2 text-xs rounded-xl bg-white dark:bg-[#1D1D3D] border ${
+                      errors.memberId
+                        ? 'border-rose-500 focus:ring-rose-500'
+                        : 'border-[#E9EBF5] dark:border-[#2D2D55] focus:ring-[#6D5CF2]'
+                    } text-[#1D1B3A] dark:text-[#F2F2FA] outline-none font-mono focus:ring-2`}
                   />
+                  {errors.memberId && <span className="text-[10px] text-rose-500">{errors.memberId}</span>}
                 </div>
 
                 <div>

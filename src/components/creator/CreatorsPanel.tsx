@@ -6,6 +6,13 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import { PlatformGatewaysPanel } from './PlatformGatewaysPanel';
+import { ProvisionOrganisationModal } from './ProvisionOrganisationModal';
+import { IssueLicenseModal, LicenseActionModal } from './LicensingModals';
+import {
+  FEATURE_ENTITLEMENT_DEFS,
+  countOverrideChanges,
+  formatLicenseExpirySummary,
+} from '../../shared/licensing';
 import {
   Sliders,
   Building2,
@@ -395,10 +402,12 @@ export const CreatorsPanel: React.FC = () => {
   // Modals & Drawers
   const [isProvisionOrgOpen, setIsProvisionOrgOpen] = useState<boolean>(false);
   const [isIssueLicenseOpen, setIsIssueLicenseOpen] = useState<boolean>(false);
+  const [issueLicenseOrgId, setIssueLicenseOrgId] = useState<string>('');
   const [isPaymentDrawerOpen, setIsPaymentDrawerOpen] = useState<boolean>(false);
   const [isSupportModalOpen, setIsSupportModalOpen] = useState<boolean>(false);
   const [isAnnouncementModalOpen, setIsAnnouncementModalOpen] = useState<boolean>(false);
   const [isLicenseActionOpen, setIsLicenseActionOpen] = useState<boolean>(false);
+  const [licenseActionInitialTab, setLicenseActionInitialTab] = useState<'renew' | 'tier' | 'overrides' | 'status'>('renew');
   const [targetLicenseForAction, setTargetLicenseForAction] = useState<SystemLicense | null>(null);
   const [isEditPlanOpen, setIsEditPlanOpen] = useState<boolean>(false);
   const [editingPlan, setEditingPlan] = useState<ConsolePlan | null>(null);
@@ -460,29 +469,6 @@ export const CreatorsPanel: React.FC = () => {
     requirePasswordChange: false,
   });
 
-  // Forms State
-  const [newOrgForm, setNewOrgForm] = useState({
-    name: '',
-    slug: '',
-    orgType: 'church' as 'church' | 'organisation',
-    city: 'Kumasi',
-    country: 'Ghana',
-    seniorPastor: '',
-    contactName: '',
-    contactEmail: '',
-    contactPhone: '+233 ',
-    initialPlan: 'grace_starter' as LicenseTier,
-    autoIssueTrial: true,
-  });
-
-  const [issueLicenseForm, setIssueLicenseForm] = useState({
-    organizationId: '',
-    tier: 'grace_starter' as LicenseTier,
-    billingCycle: 'annual' as 'monthly' | 'annual' | 'lifetime',
-    status: 'active' as 'active' | 'trial' | 'grace_period',
-    durationDays: 365,
-    notes: '',
-  });
 
   const [paymentForm, setPaymentForm] = useState({
     licenseId: '',
@@ -508,12 +494,6 @@ export const CreatorsPanel: React.FC = () => {
     expiresInDays: 7,
   });
 
-  const [licenseActionForm, setLicenseActionForm] = useState({
-    action: 'renew' as 'renew' | 'upgrade' | 'downgrade' | 'start_trial' | 'suspend' | 'reactivate' | 'revoke',
-    targetTier: 'ministry_pro' as LicenseTier,
-    durationMonths: 12,
-    reason: '',
-  });
 
   const [dataRequestForm, setDataRequestForm] = useState({
     organizationId: '',
@@ -996,46 +976,6 @@ export const CreatorsPanel: React.FC = () => {
     }
   };
 
-  // Module 2 Action: Provision Organisation
-  const handleProvisionOrg = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newOrgForm.name.trim()) {
-      showToast('Organisation name is required.');
-      return;
-    }
-
-    try {
-      const headers = await getConsoleHeaders();
-      const res = await fetch('/api/console/organisations', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(newOrgForm),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        showToast(`Organisation "${data.organisation?.name || newOrgForm.name}" provisioned with 14-day trial!`);
-        setIsProvisionOrgOpen(false);
-        setNewOrgForm({
-          name: '',
-          slug: '',
-          orgType: 'church',
-          city: 'Kumasi',
-          country: 'Ghana',
-          seniorPastor: '',
-          contactName: '',
-          contactEmail: '',
-          contactPhone: '+233 ',
-          initialPlan: 'grace_starter',
-          autoIssueTrial: true,
-        });
-        loadConsoleData(true);
-      } else {
-        showToast(data?.message || 'Failed to provision organisation.');
-      }
-    } catch {
-      showToast('Network error provisioning organisation.');
-    }
-  };
 
   // Module 2 Action: Revoke Organisation (Revokes license + suspends org + blocks logins)
   const openRevokeOrgModal = (org: TenantChurch) => {
@@ -1205,73 +1145,6 @@ export const CreatorsPanel: React.FC = () => {
     }
   };
 
-  // Module 3 Action: Issue New License
-  const handleIssueLicense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!issueLicenseForm.organizationId) {
-      showToast('Please select an organisation.');
-      return;
-    }
-
-    try {
-      const headers = await getConsoleHeaders();
-      const res = await fetch('/api/console/licenses/issue', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(issueLicenseForm),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        showToast(`License issued successfully! Key: ${data.license?.key || 'Generated'}`);
-        setIsIssueLicenseOpen(false);
-        setIssueLicenseForm({
-          organizationId: '',
-          tier: 'grace_starter',
-          billingCycle: 'annual',
-          status: 'active',
-          durationDays: 365,
-          notes: '',
-        });
-        loadConsoleData(true);
-      } else {
-        showToast(data?.message || 'Failed to issue license.');
-      }
-    } catch {
-      showToast('Network error issuing license.');
-    }
-  };
-
-  // Module 3 Action: License Action Handler (Renew, Upgrade, Suspend, Revoke)
-  const handleLicenseAction = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!targetLicenseForAction) return;
-
-    try {
-      const headers = await getConsoleHeaders();
-      const res = await fetch(`/api/console/licenses/${targetLicenseForAction.id}/action`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          action: licenseActionForm.action,
-          targetTier: licenseActionForm.targetTier,
-          durationMonths: licenseActionForm.durationMonths,
-          reason: licenseActionForm.reason || 'Admin console action',
-        }),
-      });
-      const data = await res.json();
-      if (res.ok) {
-        showToast(`License updated: ${licenseActionForm.action.toUpperCase()} complete.`);
-        setIsLicenseActionOpen(false);
-        setTargetLicenseForAction(null);
-        loadConsoleData(true);
-        if (selectedOrgId) loadOrgDetail(selectedOrgId);
-      } else {
-        showToast(data?.message || 'License action failed.');
-      }
-    } catch {
-      showToast('Network error updating license.');
-    }
-  };
 
   // Module 3 Action: Record Manual Payment Handler
   const handleRecordPayment = async (e: React.FormEvent) => {
@@ -2752,15 +2625,18 @@ export const CreatorsPanel: React.FC = () => {
               >
                 <Plus className="w-4 h-4 text-[#6D5CF2]" />
                 <span className="font-bold text-xs block">Provision Org</span>
-                <span className="text-[10px] text-[#666A86] block">New church tenant + 14d trial</span>
+                <span className="text-[10px] text-[#666A86] block">Guided setup, licensing & admin</span>
               </button>
               <button
-                onClick={() => setIsIssueLicenseOpen(true)}
+                onClick={() => {
+                  setIssueLicenseOrgId('');
+                  setIsIssueLicenseOpen(true);
+                }}
                 className="p-3.5 rounded-2xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] text-left hover:border-[#6D5CF2] transition-colors cursor-pointer space-y-1"
               >
                 <Key className="w-4 h-4 text-amber-500" />
                 <span className="font-bold text-xs block">Issue License</span>
-                <span className="text-[10px] text-[#666A86] block">Generate fail-closed key</span>
+                <span className="text-[10px] text-[#666A86] block">Custom term, quotas & features</span>
               </button>
               <button
                 onClick={() => setIsPaymentDrawerOpen(true)}
@@ -3010,56 +2886,185 @@ export const CreatorsPanel: React.FC = () => {
                 )}
 
                 {/* Workspace Tab 2: License & Limits */}
-                {orgWorkspaceTab === 'license' && (
+                {orgWorkspaceTab === 'license' && (() => {
+                  const lic = selectedOrgDetail.license;
+                  const ev = selectedOrgDetail.evaluation;
+                  const orgPlan = activePlans.find((p) => p.id === (lic?.tier || selectedOrgDetail.organisation.licenseTier)) || activePlans[0];
+                  const overrideCount = countOverrideChanges(lic?.overrides);
+                  const seatPct = ev.seatsLimit > 0 ? Math.min(100, Math.round((ev.seatsUsed / ev.seatsLimit) * 100)) : 0;
+                  const sitePct = ev.sitesLimit > 0 ? Math.min(100, Math.round((ev.sitesUsed / ev.sitesLimit) * 100)) : 0;
+                  const checkins30d = selectedOrgDetail.organisation.checkins30d ?? selectedOrgDetail.usageDaily.reduce((acc, u) => acc + u.checkinsCount, 0);
+                  const checkinPct = ev.monthlyCheckinsLimit > 0 ? Math.min(100, Math.round((checkins30d / ev.monthlyCheckinsLimit) * 100)) : 0;
+
+                  return (
                   <div className="space-y-6">
-                    <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] shadow-xs space-y-4">
+                    <div className="p-5 sm:p-6 rounded-3xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] shadow-xs space-y-5">
                       <div className="flex items-center justify-between flex-wrap gap-2">
-                        <h4 className="font-extrabold text-sm">Active License Credentials</h4>
-                        {selectedOrgDetail.license ? (
+                        <div>
+                          <h4 className="font-extrabold text-sm">Active License Credentials & Quotas</h4>
+                          <p className="text-[11px] text-[#666A86]">
+                            {ev.message}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {lic && (
+                            <>
+                              <button
+                                onClick={() => {
+                                  setTargetLicenseForAction(lic);
+                                  setLicenseActionInitialTab('overrides');
+                                  setIsLicenseActionOpen(true);
+                                }}
+                                className="px-3 py-1.5 rounded-xl border border-[#D8DAE8] dark:border-white/15 text-xs font-bold hover:border-[#6D5CF2] hover:text-[#6D5CF2] cursor-pointer whitespace-nowrap"
+                              >
+                                Quotas & Features{overrideCount > 0 ? ` (${overrideCount})` : ''}
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setTargetLicenseForAction(lic);
+                                  setLicenseActionInitialTab('renew');
+                                  setIsLicenseActionOpen(true);
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold hover:bg-[#5b4be0] cursor-pointer whitespace-nowrap"
+                              >
+                                Modify License / Renew
+                              </button>
+                            </>
+                          )}
                           <button
                             onClick={() => {
-                              setTargetLicenseForAction(selectedOrgDetail.license);
-                              setIsLicenseActionOpen(true);
-                            }}
-                            className="px-3 py-1.5 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold hover:bg-[#5b4be0] cursor-pointer"
-                          >
-                            Modify License / Renew
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => {
-                              setIssueLicenseForm((prev) => ({
-                                ...prev,
-                                organizationId: selectedOrgDetail.organisation.id,
-                              }));
+                              setIssueLicenseOrgId(selectedOrgDetail.organisation.id);
                               setIsIssueLicenseOpen(true);
                             }}
-                            className="px-3 py-1.5 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold hover:bg-[#5b4be0] cursor-pointer"
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer whitespace-nowrap ${
+                              lic
+                                ? 'border border-[#D8DAE8] dark:border-white/15 hover:border-[#6D5CF2]'
+                                : 'bg-[#6D5CF2] text-white hover:bg-[#5b4be0]'
+                            }`}
                           >
-                            Issue New License
+                            {lic ? 'Issue Replacement Key' : 'Issue New License'}
                           </button>
-                        )}
+                        </div>
                       </div>
 
-                      {selectedOrgDetail.license ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 text-xs">
-                          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/5 space-y-1">
-                            <span className="text-[#666A86] block">License Key</span>
-                            <span className="font-mono font-bold text-sm block select-all break-all">{selectedOrgDetail.license.key}</span>
+                      {lic ? (
+                        <>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/5 space-y-1">
+                              <span className="text-[#666A86] block text-[11px]">License Key</span>
+                              <span className="font-mono font-bold text-xs block select-all break-all">{lic.key}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(lic.key).catch(() => {});
+                                  showToast('License key copied to clipboard.');
+                                }}
+                                className="text-[11px] text-[#6D5CF2] font-semibold hover:underline cursor-pointer"
+                              >
+                                Copy key
+                              </button>
+                            </div>
+                            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/5 space-y-1">
+                              <span className="text-[#666A86] block text-[11px]">Tier, Cycle & Status</span>
+                              <span className="font-bold text-xs block font-mono uppercase">
+                                {lic.tier.replace(/_/g, ' ')}
+                              </span>
+                              <span className="text-[11px] font-mono text-[#666A86] block">
+                                {lic.status} · {lic.billingCycle} · ARR ${lic.annualCostUSD.toLocaleString()}
+                              </span>
+                            </div>
+                            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/5 space-y-1">
+                              <span className="text-[#666A86] block text-[11px]">Issued / Expires</span>
+                              <span className="font-mono font-bold text-xs block tabular-nums">
+                                {lic.expiresDate || '—'}
+                              </span>
+                              <span className="text-[11px] font-mono text-[#666A86] block tabular-nums">
+                                Issued {lic.issuedDate || '—'} · {formatLicenseExpirySummary(lic.expiresDate, lic.graceEndsDate, lic.status)}
+                              </span>
+                            </div>
+                            <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/5 space-y-1">
+                              <span className="text-[#666A86] block text-[11px]">Grace Window Ends</span>
+                              <span className="font-mono font-bold text-xs block tabular-nums">
+                                {lic.graceEndsDate || '—'}
+                              </span>
+                              <span className="text-[11px] text-[#666A86] block">
+                                {ev.inGracePeriod ? 'Currently in grace period' : 'Fail-closed after grace date'}
+                              </span>
+                            </div>
                           </div>
-                          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/5 space-y-1">
-                            <span className="text-[#666A86] block">Tier & Status</span>
-                            <span className="font-bold text-sm block uppercase font-mono">
-                              {selectedOrgDetail.license.tier} · {selectedOrgDetail.license.status}
-                            </span>
+
+                          {/* Quota Utilization Meters */}
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-white/5">
+                            {[
+                              { label: 'Member Seats', used: ev.seatsUsed, limit: ev.seatsLimit, pct: seatPct, isOverride: typeof lic.overrides?.seatsLimit === 'number' },
+                              { label: 'Campuses / Sites', used: ev.sitesUsed, limit: ev.sitesLimit, pct: sitePct, isOverride: typeof lic.overrides?.sitesLimit === 'number' },
+                              { label: 'Check-ins (30d)', used: checkins30d, limit: ev.monthlyCheckinsLimit, pct: checkinPct, isOverride: typeof lic.overrides?.monthlyCheckinsLimit === 'number' },
+                            ].map((m) => (
+                              <div key={m.label} className="space-y-1.5 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                    {m.label}{m.isOverride ? <span className="text-[10px] font-mono text-[#6D5CF2] ml-1">override</span> : null}
+                                  </span>
+                                  <span className="font-mono tabular-nums text-[11px]">
+                                    {m.used.toLocaleString()} / {m.limit.toLocaleString()}
+                                  </span>
+                                </div>
+                                <div className="h-2 rounded-full bg-slate-100 dark:bg-white/10 overflow-hidden">
+                                  <div
+                                    className={`h-full rounded-full transition-all ${
+                                      m.pct >= 90 ? 'bg-rose-500' : m.pct >= 75 ? 'bg-amber-500' : 'bg-[#6D5CF2]'
+                                    }`}
+                                    style={{ width: `${m.pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                            ))}
                           </div>
-                          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-white/5 space-y-1">
-                            <span className="text-[#666A86] block">Expiration / Renewal</span>
-                            <span className="font-mono font-bold text-sm block">
-                              {selectedOrgDetail.license.expiresDate || '—'}
-                            </span>
+
+                          {/* Effective Feature Entitlements */}
+                          <div className="pt-3 border-t border-slate-100 dark:border-white/5 space-y-2.5">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-semibold text-slate-700 dark:text-slate-300">
+                                Effective Feature Entitlements
+                              </span>
+                              <span className="text-[11px] text-[#666A86]">
+                                {overrideCount > 0 ? `${overrideCount} custom override${overrideCount === 1 ? '' : 's'} active` : 'Inheriting plan defaults'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+                              {FEATURE_ENTITLEMENT_DEFS.map((def) => {
+                                const isOverridden = typeof lic.overrides?.features?.[def.key] === 'boolean';
+                                const enabled = isOverridden
+                                  ? Boolean(lic.overrides?.features?.[def.key])
+                                  : Boolean(orgPlan?.featureFlags?.[def.key]);
+                                return (
+                                  <div
+                                    key={def.key}
+                                    className={`px-3 py-2 rounded-xl border flex items-center justify-between gap-2 ${
+                                      enabled
+                                        ? 'border-emerald-500/30 bg-emerald-500/[0.05]'
+                                        : 'border-slate-200 dark:border-white/10 opacity-70'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <span className="font-semibold block truncate">{def.shortLabel}</span>
+                                      {isOverridden && <span className="font-mono text-[10px] text-[#6D5CF2]">custom</span>}
+                                    </div>
+                                    <span className={`font-mono font-bold ${enabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}`}>
+                                      {enabled ? 'ON' : 'OFF'}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                        </div>
+
+                          {lic.notes && (
+                            <p className="text-[11px] text-[#666A86] pt-2 border-t border-slate-100 dark:border-white/5">
+                              Notes: {lic.notes}
+                            </p>
+                          )}
+                        </>
                       ) : (
                         <div className="p-6 text-center text-xs text-rose-500 font-bold bg-rose-500/10 rounded-2xl">
                           No active license found. Operational writes for this organisation fail closed.
@@ -3106,7 +3111,8 @@ export const CreatorsPanel: React.FC = () => {
                       </div>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Workspace Tab 3: Usage */}
                 {orgWorkspaceTab === 'usage' && (
@@ -3548,7 +3554,10 @@ export const CreatorsPanel: React.FC = () => {
 
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setIsIssueLicenseOpen(true)}
+                  onClick={() => {
+                    setIssueLicenseOrgId('');
+                    setIsIssueLicenseOpen(true);
+                  }}
                   className="px-3.5 py-2 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold hover:bg-[#5b4be0] shadow-md flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Key className="w-4 h-4" />
@@ -3566,52 +3575,85 @@ export const CreatorsPanel: React.FC = () => {
             </div>
 
             <div className="p-3 sm:p-4 rounded-3xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] shadow-xs overflow-x-auto">
-              <table className="w-full text-left text-xs font-mono min-w-[700px]">
+              <table className="w-full text-left text-xs font-mono min-w-[880px]">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-white/10 text-[#666A86]">
                     <th className="py-2.5 px-3">License Key</th>
                     <th className="py-2.5 px-3">Organisation</th>
-                    <th className="py-2.5 px-3">Tier</th>
+                    <th className="py-2.5 px-3">Tier / Cycle</th>
                     <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3">Expires</th>
+                    <th className="py-2.5 px-3">Seats</th>
+                    <th className="py-2.5 px-3">Expires / Grace</th>
                     <th className="py-2.5 px-3">ARR (USD)</th>
                     <th className="py-2.5 px-3 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                  {filteredLicenses.map((lic) => (
-                    <tr key={lic.id} className="hover:bg-slate-50 dark:hover:bg-white/5">
-                      <td className="py-3 px-3 font-bold select-all">{lic.key}</td>
-                      <td className="py-3 px-3 font-sans font-bold">{lic.tenantName}</td>
-                      <td className="py-3 px-3 uppercase">{lic.tier}</td>
-                      <td className="py-3 px-3">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            lic.status === 'active'
-                              ? 'bg-emerald-500/10 text-emerald-600'
-                              : lic.status === 'trial'
-                              ? 'bg-amber-500/10 text-amber-600'
-                              : 'bg-rose-500/10 text-rose-600'
-                          }`}
-                        >
-                          {lic.status.toUpperCase()}
-                        </span>
-                      </td>
-                      <td className="py-3 px-3">{lic.expiresDate || '—'}</td>
-                      <td className="py-3 px-3 font-bold">${lic.annualCostUSD}</td>
-                      <td className="py-3 px-3 text-right font-sans">
-                        <button
-                          onClick={() => {
-                            setTargetLicenseForAction(lic);
-                            setIsLicenseActionOpen(true);
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-[#6D5CF2]/10 text-[#6D5CF2] text-xs font-bold hover:bg-[#6D5CF2]/20 cursor-pointer"
-                        >
-                          Actions
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredLicenses.map((lic) => {
+                    const customCount = countOverrideChanges(lic.overrides);
+                    return (
+                      <tr key={lic.id} className="hover:bg-slate-50 dark:hover:bg-white/5">
+                        <td className="py-3 px-3 font-bold select-all">
+                          {lic.key}
+                          {customCount > 0 && (
+                            <span className="block text-[10px] font-sans font-semibold text-[#6D5CF2]">
+                              {customCount} custom override{customCount === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-3 font-sans font-bold">{lic.tenantName}</td>
+                        <td className="py-3 px-3">
+                          <span className="block uppercase">{lic.tier.replace(/_/g, ' ')}</span>
+                          <span className="text-[10px] text-[#666A86]">{lic.billingCycle}</span>
+                        </td>
+                        <td className="py-3 px-3 font-sans font-semibold">
+                          <span
+                            className={
+                              lic.status === 'active'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : lic.status === 'trial'
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }
+                          >
+                            {lic.status.replace('_', ' ')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 tabular-nums">
+                          {typeof lic.seatsUsed === 'number' ? lic.seatsUsed.toLocaleString() : '—'} / {lic.seatsLimit.toLocaleString()}
+                        </td>
+                        <td className="py-3 px-3 tabular-nums">
+                          <span className="block">{lic.expiresDate || '—'}</span>
+                          <span className="text-[10px] text-[#666A86]">
+                            {formatLicenseExpirySummary(lic.expiresDate, lic.graceEndsDate, lic.status)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-3 font-bold tabular-nums">${lic.annualCostUSD.toLocaleString()}</td>
+                        <td className="py-3 px-3 text-right font-sans whitespace-nowrap">
+                          <button
+                            onClick={() => {
+                              setTargetLicenseForAction(lic);
+                              setLicenseActionInitialTab('overrides');
+                              setIsLicenseActionOpen(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/15 text-[11px] font-semibold hover:border-[#6D5CF2] mr-1.5 cursor-pointer"
+                          >
+                            Quotas
+                          </button>
+                          <button
+                            onClick={() => {
+                              setTargetLicenseForAction(lic);
+                              setLicenseActionInitialTab('renew');
+                              setIsLicenseActionOpen(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#6D5CF2]/10 text-[#6D5CF2] text-[11px] font-bold hover:bg-[#6D5CF2]/20 cursor-pointer"
+                          >
+                            Manage
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -5068,212 +5110,47 @@ export const CreatorsPanel: React.FC = () => {
       {/* MODALS AND DRAWERS (Optimized for all viewports, max-h-[90dvh]) */}
       {/* ============================================================== */}
 
-      {/* MODAL: PROVISION ORGANISATION */}
-      {isProvisionOrgOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="max-w-lg w-full max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#181838] rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-black text-base">Provision New Organisation</h3>
-              <button onClick={() => setIsProvisionOrgOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* MODAL: IN-DEPTH PROVISION ORGANISATION WIZARD */}
+      <ProvisionOrganisationModal
+        isOpen={isProvisionOrgOpen}
+        plans={activePlans}
+        getConsoleHeaders={getConsoleHeaders}
+        onClose={() => setIsProvisionOrgOpen(false)}
+        onProvisioned={(res) => {
+          showToast(
+            `Organisation "${res.organisation.name}" provisioned${
+              res.license ? ` (${res.license.status} · ${res.license.key})` : ' (unlicensed shell)'
+            }!`
+          );
+          loadConsoleData(true);
+        }}
+        onOpenOrgWorkspace={(orgId) => {
+          setActiveTab('organisations');
+          setSelectedOrgId(orgId);
+          setOrgWorkspaceTab('license');
+          loadOrgDetail(orgId);
+        }}
+      />
 
-            <form onSubmit={handleProvisionOrg} className="space-y-3 text-xs">
-              <div>
-                <label className="font-bold block mb-1">Church / Organisation Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={newOrgForm.name}
-                  onChange={(e) => setNewOrgForm({ ...newOrgForm, name: e.target.value })}
-                  placeholder="e.g. Calvary Baptist Cathedral"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10"
-                />
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold block mb-1">Senior Pastor / Head</label>
-                  <input
-                    type="text"
-                    value={newOrgForm.seniorPastor}
-                    onChange={(e) => setNewOrgForm({ ...newOrgForm, seniorPastor: e.target.value })}
-                    placeholder="Pastor in Charge"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold block mb-1">Initial Plan Tier</label>
-                  <select
-                    value={newOrgForm.initialPlan}
-                    onChange={(e) => setNewOrgForm({ ...newOrgForm, initialPlan: e.target.value as LicenseTier })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold"
-                  >
-                    <option value="grace_starter">Grace Starter (150 seats)</option>
-                    <option value="ministry_pro">Ministry Pro (750 seats)</option>
-                    <option value="cathedral_enterprise">Cathedral Enterprise (2,500 seats)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold block mb-1">City</label>
-                  <input
-                    type="text"
-                    value={newOrgForm.city}
-                    onChange={(e) => setNewOrgForm({ ...newOrgForm, city: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold block mb-1">Country</label>
-                  <input
-                    type="text"
-                    value={newOrgForm.country}
-                    onChange={(e) => setNewOrgForm({ ...newOrgForm, country: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10"
-                  />
-                </div>
-              </div>
-
-              <div className="p-3 rounded-xl bg-indigo-500/10 text-[#6D5CF2] text-[11px] font-bold">
-                ✓ Auto-issues 14-day trial license with 7-day grace period. Fail-closed policy applies after expiration.
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsProvisionOrgOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold hover:bg-[#5b4be0] cursor-pointer"
-                >
-                  Confirm Provisioning
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: ISSUE NEW LICENSE */}
-      {isIssueLicenseOpen && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="max-w-md w-full max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#181838] rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-black text-base">Issue New License</h3>
-              <button onClick={() => setIsIssueLicenseOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleIssueLicense} className="space-y-3 text-xs">
-              <div>
-                <label className="font-bold block mb-1">Target Organisation *</label>
-                <select
-                  required
-                  value={issueLicenseForm.organizationId}
-                  onChange={(e) => setIssueLicenseForm({ ...issueLicenseForm, organizationId: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold"
-                >
-                  <option value="">Select organisation...</option>
-                  {activeOrganisations.map((org) => (
-                    <option key={org.id} value={org.id}>
-                      {org.name} ({org.city})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold block mb-1">Tier</label>
-                  <select
-                    value={issueLicenseForm.tier}
-                    onChange={(e) => setIssueLicenseForm({ ...issueLicenseForm, tier: e.target.value as LicenseTier })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold"
-                  >
-                    <option value="grace_starter">Grace Starter</option>
-                    <option value="ministry_pro">Ministry Pro</option>
-                    <option value="cathedral_enterprise">Cathedral Enterprise</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold block mb-1">Billing Cycle</label>
-                  <select
-                    value={issueLicenseForm.billingCycle}
-                    onChange={(e) => setIssueLicenseForm({ ...issueLicenseForm, billingCycle: e.target.value as any })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold"
-                  >
-                    <option value="annual">Annual (365d)</option>
-                    <option value="monthly">Monthly (30d)</option>
-                    <option value="lifetime">Lifetime</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="font-bold block mb-1">Status</label>
-                  <select
-                    value={issueLicenseForm.status}
-                    onChange={(e) => setIssueLicenseForm({ ...issueLicenseForm, status: e.target.value as any })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold uppercase"
-                  >
-                    <option value="active">Active</option>
-                    <option value="trial">Trial</option>
-                    <option value="grace_period">Grace Period</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold block mb-1">Duration (Days)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={36500}
-                    value={issueLicenseForm.durationDays}
-                    onChange={(e) => setIssueLicenseForm({ ...issueLicenseForm, durationDays: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-mono font-bold"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="font-bold block mb-1">Notes / Internal Reference</label>
-                <input
-                  type="text"
-                  value={issueLicenseForm.notes}
-                  onChange={(e) => setIssueLicenseForm({ ...issueLicenseForm, notes: e.target.value })}
-                  placeholder="e.g. Issued per signed ministry annual contract"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsIssueLicenseOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold hover:bg-[#5b4be0] cursor-pointer"
-                >
-                  Issue License
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* MODAL: IN-DEPTH ISSUE NEW LICENSE */}
+      <IssueLicenseModal
+        isOpen={isIssueLicenseOpen}
+        initialOrganizationId={issueLicenseOrgId}
+        organisations={activeOrganisations}
+        plans={activePlans}
+        getConsoleHeaders={getConsoleHeaders}
+        onClose={() => {
+          setIsIssueLicenseOpen(false);
+          setIssueLicenseOrgId('');
+        }}
+        onIssued={(lic) => {
+          showToast(`License issued: ${lic.key}`);
+          loadConsoleData(true);
+          if (selectedOrgId && (lic.organizationId || lic.tenantId).toLowerCase() === selectedOrgId.toLowerCase()) {
+            loadOrgDetail(selectedOrgId);
+          }
+        }}
+      />
 
       {/* MODAL: RECORD MANUAL PAYMENT */}
       {isPaymentDrawerOpen && (
@@ -5429,98 +5306,23 @@ export const CreatorsPanel: React.FC = () => {
         </div>
       )}
 
-      {/* MODAL: LICENSE ACTION */}
-      {isLicenseActionOpen && targetLicenseForAction && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="max-w-md w-full max-h-[90dvh] overflow-y-auto bg-white dark:bg-[#181838] rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-white/10 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="font-black text-base">License Lifecycle Action</h3>
-              <button onClick={() => setIsLicenseActionOpen(false)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <p className="text-xs text-[#666A86] font-mono break-all">
-              Key: {targetLicenseForAction.key} · Tier: {targetLicenseForAction.tier}
-            </p>
-
-            <form onSubmit={handleLicenseAction} className="space-y-3 text-xs">
-              <div>
-                <label className="font-bold block mb-1">Action</label>
-                <select
-                  value={licenseActionForm.action}
-                  onChange={(e) => setLicenseActionForm({ ...licenseActionForm, action: e.target.value as any })}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold uppercase"
-                >
-                  <option value="renew">Renew (Extend Expiration)</option>
-                  <option value="upgrade">Upgrade Tier</option>
-                  <option value="downgrade">Downgrade Tier</option>
-                  <option value="suspend">Suspend Access (Fail-Closed)</option>
-                  <option value="reactivate">Reactivate</option>
-                  <option value="revoke">Revoke License</option>
-                </select>
-              </div>
-
-              {(licenseActionForm.action === 'upgrade' || licenseActionForm.action === 'downgrade') && (
-                <div>
-                  <label className="font-bold block mb-1">Target Tier</label>
-                  <select
-                    value={licenseActionForm.targetTier}
-                    onChange={(e) => setLicenseActionForm({ ...licenseActionForm, targetTier: e.target.value as LicenseTier })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-bold"
-                  >
-                    <option value="grace_starter">Grace Starter</option>
-                    <option value="ministry_pro">Ministry Pro</option>
-                    <option value="cathedral_enterprise">Cathedral Enterprise</option>
-                  </select>
-                </div>
-              )}
-
-              {licenseActionForm.action === 'renew' && (
-                <div>
-                  <label className="font-bold block mb-1">Extension Duration (Months)</label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={120}
-                    value={licenseActionForm.durationMonths}
-                    onChange={(e) => setLicenseActionForm({ ...licenseActionForm, durationMonths: Number(e.target.value) })}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-mono font-bold"
-                  />
-                </div>
-              )}
-
-              <div>
-                <label className="font-bold block mb-1">Audit Reason *</label>
-                <input
-                  type="text"
-                  required
-                  value={licenseActionForm.reason}
-                  onChange={(e) => setLicenseActionForm({ ...licenseActionForm, reason: e.target.value })}
-                  placeholder="e.g. Annual renewal payment confirmed"
-                  className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10"
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsLicenseActionOpen(false)}
-                  className="px-4 py-2 rounded-xl text-xs font-bold hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold hover:bg-[#5b4be0] cursor-pointer"
-                >
-                  Apply Action
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* MODAL: IN-DEPTH LICENSE LIFECYCLE & OVERRIDES WORKBENCH */}
+      <LicenseActionModal
+        isOpen={isLicenseActionOpen}
+        license={targetLicenseForAction}
+        plans={activePlans}
+        initialTab={licenseActionInitialTab}
+        getConsoleHeaders={getConsoleHeaders}
+        onClose={() => {
+          setIsLicenseActionOpen(false);
+          setTargetLicenseForAction(null);
+        }}
+        onUpdated={(_lic, actionLabel) => {
+          showToast(`License updated: ${actionLabel.replace(/_/g, ' ').toUpperCase()} complete.`);
+          loadConsoleData(true);
+          if (selectedOrgId) loadOrgDetail(selectedOrgId);
+        }}
+      />
 
       {/* MODAL: BROADCAST ANNOUNCEMENT */}
       {isAnnouncementModalOpen && (

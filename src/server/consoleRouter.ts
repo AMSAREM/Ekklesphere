@@ -73,8 +73,81 @@ const CreateOrgSchema = z.object({
   contactEmail: z.string().trim().email('Valid contact email required').or(z.literal('')).optional(),
   contactPhone: z.string().trim().max(40).optional(),
   customDomain: z.string().trim().max(180).optional(),
+  geofenceRadiusMeters: z.number().int().min(10).max(5000).optional(),
+  denomination: z.string().trim().max(160).optional(),
+  address: z.string().trim().max(280).optional(),
+  timezone: z.string().trim().max(80).optional(),
   initialPlan: LicenseTierEnum.default('grace_starter'),
   autoIssueTrial: z.boolean().default(true),
+  licensingMode: z.enum(['trial', 'active', 'grace_period', 'unlicensed']).optional(),
+  trialDays: z.number().int().min(1).max(365).optional(),
+  gracePeriodDays: z.number().int().min(0).max(90).optional(),
+  billingCycle: BillingCycleEnum.optional(),
+  durationDays: z.number().int().min(1).max(36500).optional(),
+  expiresDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'expiresDate must be YYYY-MM-DD')
+    .optional(),
+  customAnnualCostUSD: z.number().nonnegative().max(1000000).optional(),
+  licenseOverrides: z
+    .object({
+      seatsLimit: z.number().int().positive().max(250000).optional(),
+      sitesLimit: z.number().int().positive().max(1000).optional(),
+      monthlyCheckinsLimit: z.number().int().positive().max(5000000).optional(),
+      features: z
+        .object({
+          bleRadar: z.boolean().optional(),
+          smsGateway: z.boolean().optional(),
+          biometrics: z.boolean().optional(),
+          gdprPrivacyVault: z.boolean().optional(),
+          multiCampus: z.boolean().optional(),
+          mobileGivingMoMo: z.boolean().optional(),
+          customDomain: z.boolean().optional(),
+          exportAuditLogs: z.boolean().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
+  licenseNotes: z.string().trim().max(500).optional(),
+  primarySite: z
+    .object({
+      name: z.string().trim().min(2).max(160),
+      address: z.string().trim().max(280).optional(),
+      lat: z.number().min(-90).max(90).optional(),
+      lng: z.number().min(-180).max(180).optional(),
+      radiusMeters: z.number().int().min(10).max(5000).optional(),
+      outerRadiusMeters: z.number().int().min(10).max(10000).optional(),
+      dwellMinutes: z.number().int().min(1).max(180).optional(),
+    })
+    .optional(),
+  initialAdmin: z
+    .object({
+      fullName: z.string().trim().min(2, 'Administrator full name is required').max(160),
+      email: z.string().trim().email('Valid email address required').max(160).optional().or(z.literal('')),
+      username: z.string().trim().max(80).optional().or(z.literal('')),
+      phone: z.string().trim().max(32).optional().or(z.literal('')),
+      password: z.string().min(8, 'Password must be at least 8 characters').max(256),
+      role: z.enum(['admin', 'pastor']).default('admin'),
+      requirePasswordChange: z.boolean().default(false),
+    })
+    .refine(
+      (data) => Boolean((data.email && data.email.trim()) || (data.phone && data.phone.trim())),
+      { message: 'Either an administrator email address or phone number is required.', path: ['email'] }
+    )
+    .optional(),
+  initialPayment: z
+    .object({
+      amount: z.number().positive('Payment amount must be positive'),
+      currency: z.enum(['GHS', 'USD']),
+      method: z.enum(['momo', 'bank', 'cash']),
+      reference: z.string().trim().min(2, 'Payment reference is required').max(160),
+      paidAt: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional(),
+      notes: z.string().trim().max(500).optional(),
+    })
+    .optional(),
 });
 
 const UpdateOrgSchema = z.object({
@@ -144,6 +217,12 @@ const IssueLicenseSchema = z.object({
   billingCycle: BillingCycleEnum.default('annual'),
   status: z.enum(['active', 'trial', 'grace_period']).default('active'),
   durationDays: z.number().int().min(1).max(36500).optional(),
+  expiresDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'expiresDate must be YYYY-MM-DD')
+    .optional(),
+  gracePeriodDays: z.number().int().min(0).max(90).optional(),
+  customAnnualCostUSD: z.number().nonnegative().max(1000000).optional(),
   overrides: LicenseOverridesSchema,
   notes: z.string().trim().max(500).optional(),
 });
@@ -162,11 +241,15 @@ const LicenseActionSchema = z
     ]),
     durationMonths: z.number().int().min(1).max(120).optional(),
     targetTier: LicenseTierEnum.optional(),
+    billingCycle: BillingCycleEnum.optional(),
     expiresDate: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/, 'expiresDate must be YYYY-MM-DD')
       .optional(),
+    gracePeriodDays: z.number().int().min(0).max(90).optional(),
+    customAnnualCostUSD: z.number().nonnegative().max(1000000).nullable().optional(),
     overrides: LicenseOverridesSchema,
+    replaceOverrides: z.boolean().optional(),
     reason: z.string().trim().max(500).optional(),
     notes: z.string().trim().max(500).optional(),
   })
@@ -382,11 +465,93 @@ consoleRouter.post('/organisations', async (req: Request, res: Response) => {
     if (!parsed.success) {
       return res.status(400).json({
         error: 'validation_error',
+        message: parsed.error.issues[0]?.message || 'Please check the organisation provisioning fields.',
         details: parsed.error.flatten(),
       });
     }
 
-    const created = await platformStore.createOrganisation(parsed.data);
+    const { initialAdmin, initialPayment, ...orgPayload } = parsed.data;
+    const created = await platformStore.createOrganisation(orgPayload);
+
+    let adminCredential: any = null;
+    let adminWarning: string | null = null;
+    if (initialAdmin) {
+      try {
+        const credRes = await platformStore.provisionOrganisationAdminCredentials({
+          organizationId: created.organisation.id,
+          fullName: initialAdmin.fullName,
+          email: initialAdmin.email || undefined,
+          username: initialAdmin.username || undefined,
+          phone: initialAdmin.phone || undefined,
+          password: initialAdmin.password,
+          role: initialAdmin.role,
+          requirePasswordChange: initialAdmin.requirePasswordChange,
+          ipAddress: clientIp(req),
+        });
+        adminCredential = credRes.credential;
+        await platformStore.appendAuditLog({
+          actorId: req.user!.id,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'organisation.admin_credentials_provisioned',
+          targetType: 'account_credentials',
+          targetId: credRes.credential.id,
+          organizationId: created.organisation.id,
+          metadata: {
+            email: credRes.credential.email || null,
+            username: credRes.credential.username || null,
+            hasPhone: Boolean(credRes.credential.phoneE164),
+            role: credRes.credential.role,
+            requirePasswordChange: credRes.credential.mustChangePassword,
+            provisionedWithOrg: true,
+          },
+          ipAddress: clientIp(req),
+        });
+      } catch (adminErr: any) {
+        adminWarning = adminErr?.message || 'Organisation created, but initial admin account could not be provisioned.';
+      }
+    }
+
+    let recordedPayment: any = null;
+    let paymentWarning: string | null = null;
+    if (initialPayment && created.license) {
+      try {
+        recordedPayment = await platformStore.recordLicensePayment({
+          licenseId: created.license.id,
+          amount: initialPayment.amount,
+          currency: initialPayment.currency,
+          method: initialPayment.method,
+          reference: initialPayment.reference,
+          paidAt: initialPayment.paidAt,
+          notes: initialPayment.notes || 'Initial payment recorded during organisation provisioning',
+          recordedById: req.user!.id,
+          recordedByEmail: req.user!.email,
+        });
+        await platformStore.appendAuditLog({
+          actorId: req.user!.id,
+          actorEmail: req.user!.email,
+          actorRole: req.user!.role,
+          action: 'license.payment_recorded',
+          targetType: 'license_payment',
+          targetId: recordedPayment.id,
+          organizationId: created.organisation.id,
+          metadata: {
+            licenseId: created.license.id,
+            amount: recordedPayment.amount,
+            currency: recordedPayment.currency,
+            method: recordedPayment.method,
+            reference: recordedPayment.reference,
+            recordedWithProvisioning: true,
+          },
+          ipAddress: clientIp(req),
+        });
+      } catch (payErr: any) {
+        paymentWarning = payErr?.message || 'Organisation created, but initial payment could not be recorded.';
+      }
+    }
+
+    const evaluation = await platformStore.evaluateOrganizationLicense(created.organisation.id);
+
     await platformStore.appendAuditLog({
       actorId: req.user!.id,
       actorEmail: req.user!.email,
@@ -397,14 +562,30 @@ consoleRouter.post('/organisations', async (req: Request, res: Response) => {
       organizationId: created.organisation.id,
       metadata: {
         name: created.organisation.name,
+        slug: created.organisation.slug,
         orgType: created.organisation.orgType,
-        initialPlan: parsed.data.initialPlan,
+        initialPlan: orgPayload.initialPlan,
+        licensingMode: orgPayload.licensingMode || (orgPayload.autoIssueTrial === false ? 'unlicensed' : 'trial'),
         autoIssuedTrialKey: created.license?.key || null,
+        licenseStatus: created.license?.status || 'unlicensed',
+        billingCycle: created.license?.billingCycle || null,
+        expiresDate: created.license?.expiresDate || null,
+        graceEndsDate: created.license?.graceEndsDate || null,
+        overridesApplied: Boolean(orgPayload.licenseOverrides && Object.keys(orgPayload.licenseOverrides).length > 0),
+        primarySiteCreated: Boolean(created.primarySite),
+        adminProvisioned: Boolean(adminCredential),
+        paymentRecorded: Boolean(recordedPayment),
       },
       ipAddress: clientIp(req),
     });
 
-    return res.status(201).json(created);
+    return res.status(201).json({
+      ...created,
+      adminCredential,
+      payment: recordedPayment,
+      evaluation,
+      warnings: [adminWarning, paymentWarning].filter(Boolean),
+    });
   } catch (err: any) {
     console.error('[Console] Failed to create organisation:', err);
     return res.status(500).json({
@@ -613,12 +794,14 @@ consoleRouter.post('/licenses/issue', async (req: Request, res: Response) => {
   if (!parsed.success) {
     return res.status(400).json({
       error: 'validation_error',
+      message: parsed.error.issues[0]?.message || 'Invalid license fields.',
       details: parsed.error.flatten(),
     });
   }
 
   try {
     const license = await platformStore.issueLicense(parsed.data);
+    const evaluation = await platformStore.evaluateOrganizationLicense(license.organizationId || license.tenantId);
     await platformStore.appendAuditLog({
       actorId: req.user!.id,
       actorEmail: req.user!.email,
@@ -634,11 +817,14 @@ consoleRouter.post('/licenses/issue', async (req: Request, res: Response) => {
         status: license.status,
         billingCycle: license.billingCycle,
         expiresDate: license.expiresDate,
+        graceEndsDate: license.graceEndsDate,
+        annualCostUSD: license.annualCostUSD,
+        overrides: license.overrides,
       },
       ipAddress: clientIp(req),
     });
 
-    return res.status(201).json({ license });
+    return res.status(201).json({ license, evaluation });
   } catch (err: any) {
     return res.status(400).json({ error: 'issue_failed', message: err?.message || 'Could not issue license' });
   }
@@ -649,12 +835,14 @@ consoleRouter.post('/licenses/:licenseId/action', async (req: Request, res: Resp
   if (!parsed.success) {
     return res.status(400).json({
       error: 'validation_error',
+      message: parsed.error.issues[0]?.message || 'Invalid license action fields.',
       details: parsed.error.flatten(),
     });
   }
 
   try {
     const updated = await platformStore.performLicenseAction(req.params.licenseId, parsed.data);
+    const evaluation = await platformStore.evaluateOrganizationLicense(updated.organizationId || updated.tenantId);
     await platformStore.appendAuditLog({
       actorId: req.user!.id,
       actorEmail: req.user!.email,
@@ -668,13 +856,16 @@ consoleRouter.post('/licenses/:licenseId/action', async (req: Request, res: Resp
         action: parsed.data.action,
         tier: updated.tier,
         status: updated.status,
+        billingCycle: updated.billingCycle,
         expiresDate: updated.expiresDate,
+        graceEndsDate: updated.graceEndsDate,
+        annualCostUSD: updated.annualCostUSD,
         overrides: updated.overrides,
       },
       ipAddress: clientIp(req),
     });
 
-    return res.status(200).json({ license: updated });
+    return res.status(200).json({ license: updated, evaluation });
   } catch (err: any) {
     return res.status(404).json({ error: 'license_action_failed', message: err?.message || 'License not found' });
   }

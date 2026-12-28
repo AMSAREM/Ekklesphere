@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   UserPlus,
@@ -10,9 +10,11 @@ import {
   Loader2,
   CheckCircle2,
   AlertCircle,
+  UserCheck,
 } from 'lucide-react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import type { VisitorCaptureInput } from '../../types/ekklesphere';
+import { findExistingMemberDuplicate } from '../../shared/duplicateDetection';
 
 export interface VisitationCaptureModalProps {
   isOpen: boolean;
@@ -48,11 +50,14 @@ export const VisitationCaptureModal: React.FC<VisitationCaptureModalProps> = ({
   onOpenVisitorQr,
 }) => {
   const {
+    members,
     churchGroups,
     systemSettings,
     currentUser,
     hasScheduledService,
     checkInEligibility,
+    checkInPerson,
+    showToast,
     captureVisitor,
   } = useEkklesphere();
 
@@ -108,6 +113,22 @@ export const VisitationCaptureModal: React.FC<VisitationCaptureModalProps> = ({
     setErrorMsg(null);
   };
 
+  const duplicateMatch = useMemo(
+    () =>
+      findExistingMemberDuplicate(
+        members,
+        {
+          fullName: fullName.trim(),
+          phone: phone.trim(),
+          email: email.trim(),
+        },
+        { context: 'visitor' }
+      ),
+    [members, fullName, phone, email]
+  );
+
+  const isExactDuplicate = duplicateMatch.isDuplicate && duplicateMatch.severity === 'exact';
+
   useEffect(() => {
     if (!isOpen) return;
     resetForm(false);
@@ -118,6 +139,18 @@ export const VisitationCaptureModal: React.FC<VisitationCaptureModalProps> = ({
   }, [isOpen, defaultChannel]);
 
   if (!isOpen) return null;
+
+  const handleCheckInExisting = () => {
+    if (!duplicateMatch.match) return;
+    checkInPerson(
+      duplicateMatch.match.id,
+      'usher',
+      95,
+      `Checked in from visitor desk (already registered as ${duplicateMatch.isVisitor ? 'visitor' : 'member'})`
+    );
+    showToast(`${duplicateMatch.match.fullName} checked in!`);
+    onClose();
+  };
 
   const submitCapture = async (addAnother: boolean) => {
     if (savingMode !== null) return;
@@ -134,6 +167,10 @@ export const VisitationCaptureModal: React.FC<VisitationCaptureModalProps> = ({
     }
     if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setErrorMsg('Please enter a valid email address.');
+      return;
+    }
+    if (isExactDuplicate) {
+      setErrorMsg(duplicateMatch.message);
       return;
     }
 
@@ -291,6 +328,40 @@ export const VisitationCaptureModal: React.FC<VisitationCaptureModalProps> = ({
               />
             </div>
           </div>
+
+          {duplicateMatch.isDuplicate && (
+            <div
+              className={`px-3.5 py-2.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                isExactDuplicate
+                  ? 'bg-amber-50 dark:bg-amber-500/10 border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200'
+                  : 'bg-[#F3F1FF] dark:bg-[#232046] border-[#6D5CF2]/30 text-[#1D1B3A] dark:text-[#E8E6FF]'
+              }`}
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                <div className="min-w-0">
+                  <span className="font-bold block">
+                    {isExactDuplicate
+                      ? duplicateMatch.isVisitor
+                        ? 'Visitor already registered'
+                        : 'Already a church member'
+                      : 'Possible duplicate name'}
+                  </span>
+                  <span className="text-[11px] opacity-90">{duplicateMatch.message}</span>
+                </div>
+              </div>
+              {isExactDuplicate && checkInEligibility.eligible && duplicateMatch.match && (
+                <button
+                  type="button"
+                  onClick={handleCheckInExisting}
+                  className="shrink-0 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  <span>Check In Instead</span>
+                </button>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -518,18 +589,18 @@ export const VisitationCaptureModal: React.FC<VisitationCaptureModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={savingMode !== null}
+            disabled={savingMode !== null || isExactDuplicate}
             onClick={() => void submitCapture(true)}
-            className="min-h-[42px] px-4 py-2 rounded-2xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-xs font-bold hover:opacity-90 cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+            className="min-h-[42px] px-4 py-2 rounded-2xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-xs font-bold hover:opacity-90 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
           >
             {savingMode === 'another' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
             <span>Save &amp; Add Another</span>
           </button>
           <button
             type="button"
-            disabled={savingMode !== null}
+            disabled={savingMode !== null || isExactDuplicate}
             onClick={() => void submitCapture(false)}
-            className="min-h-[42px] px-5 py-2 rounded-2xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold shadow-md transition-colors cursor-pointer disabled:opacity-60 inline-flex items-center gap-1.5"
+            className="min-h-[42px] px-5 py-2 rounded-2xl bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white text-xs font-bold shadow-md transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
           >
             {savingMode === 'close' ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

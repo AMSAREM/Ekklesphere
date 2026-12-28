@@ -50,6 +50,7 @@ import {
   type MemberImportValidationSummary,
   type ValidatedImportRow,
 } from '../shared/memberImportValidation';
+import { findExistingMemberDuplicate } from '../shared/duplicateDetection';
 import {
   computeServiceBinaryStatus,
   evaluateServiceCheckInEligibility,
@@ -3423,13 +3424,29 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         };
       }
 
-      if (res.status === 400 || res.status === 401 || res.status === 403) {
+      if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 409) {
         const msg = data?.message || 'Could not save visitor record.';
         showToast(msg);
         return { ok: false, error: msg };
       }
     } catch {
       // Offline / unreachable fallback below
+    }
+
+    const localDup = findExistingMemberDuplicate(
+      members,
+      {
+        firstName,
+        lastName,
+        fullName: displayName,
+        phoneE164: formattedPhone || rawPhone,
+        email: payload.email,
+      },
+      { context: 'visitor' }
+    );
+    if (localDup.isDuplicate && localDup.severity === 'exact') {
+      showToast(localDup.message);
+      return { ok: false, error: localDup.message };
     }
 
     const assignedCellGroup =
@@ -3597,7 +3614,12 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         if (body && typeof body === 'object' && 'id' in body) {
           savedPerson = normalizePersonRecord(body);
         }
-      } else if (res.status === 401 || res.status === 403 || res.status === 400) {
+      } else if (
+        res.status === 401 ||
+        res.status === 403 ||
+        res.status === 400 ||
+        res.status === 409
+      ) {
         serverValidationError = new Error(body?.message || 'Could not register member.');
       }
     } catch {
@@ -3609,6 +3631,20 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
 
     if (!savedPerson || !savedPerson.id) {
+      const localDup = findExistingMemberDuplicate(
+        members,
+        {
+          firstName: memberData.firstName,
+          lastName: memberData.lastName,
+          phoneE164: memberData.phoneE164 || memberData.phoneNumber,
+          email: memberData.email,
+          memberId: memberData.memberId,
+        },
+        { context: memberData.status === 'visitor' ? 'visitor' : 'member' }
+      );
+      if (localDup.isDuplicate && localDup.severity === 'exact') {
+        throw new Error(localDup.message);
+      }
       const fallbackId = `mem-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`;
       const initials = `${(memberData.firstName || '')[0] || ''}${(memberData.lastName || '')[0] || ''}`.toUpperCase() || 'M';
       savedPerson = {

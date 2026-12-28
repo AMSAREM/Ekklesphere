@@ -46,6 +46,10 @@ import {
 } from '../utils/settingsConnections.ts';
 import { getMemberPortfolio } from '../constants/portfolios.ts';
 import {
+  cleanEmptyOverrides,
+  estimateAnnualContractUSD,
+} from '../shared/licensing.ts';
+import {
   normalizeIncomingGroupCategory,
   sanitizeCustomGroupCategories,
 } from '../shared/groupCategories.ts';
@@ -125,6 +129,10 @@ import {
   type MemberImportValidationSummary,
   type ValidatedImportRow,
 } from '../shared/memberImportValidation.ts';
+import {
+  findExistingMemberDuplicate,
+  type DuplicateCandidateRecord,
+} from '../shared/duplicateDetection.ts';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const GRACE_PERIOD_DAYS = 7;
@@ -8020,7 +8028,7 @@ class PlatformStore {
   public async createMember(
     organizationId: string,
     payload: Record<string, any>,
-    options?: { skipAutoCredentials?: boolean }
+    options?: { skipAutoCredentials?: boolean; skipDuplicateCheck?: boolean }
   ): Promise<Record<string, any>> {
     const orgId = organizationId.toLowerCase();
     const evalRes = await this.evaluateOrganizationLicense(orgId);
@@ -8064,6 +8072,28 @@ class PlatformStore {
       departments: Array.isArray(payload.departments) ? payload.departments : undefined,
     });
     const normalizedStatus = normalizeMemberStatus(payload.status);
+    if (!options?.skipDuplicateCheck && (phone || email || payload.memberId)) {
+      const existingList = (await this.getMembers(orgId).catch(() => [])) as DuplicateCandidateRecord[];
+      const dup = findExistingMemberDuplicate(
+        existingList,
+        {
+          firstName,
+          lastName,
+          phoneE164: phone,
+          email,
+          memberId: payload.memberId,
+        },
+        { context: normalizedStatus === 'visitor' ? 'visitor' : 'member' }
+      );
+      if (dup.isDuplicate && dup.severity === 'exact') {
+        const err: any = new Error(dup.message);
+        err.status = 409;
+        err.code = dup.isVisitor ? 'DUPLICATE_VISITOR' : 'DUPLICATE_MEMBER';
+        err.matchedBy = dup.matchedBy;
+        err.duplicate = dup.match;
+        throw err;
+      }
+    }
     const normalizedCreatePayload = {
       ...payload,
       status: normalizedStatus,
@@ -8190,7 +8220,19 @@ class PlatformStore {
       }
 
       if (error || !data) {
-        throw new Error(`Failed to create member in Supabase: ${error?.message || 'Unknown error'}`);
+        const msg = error?.message || 'Unknown error';
+        if ((error as any)?.code === '23505' || /duplicate key|members_org_phone_idx|unique constraint/i.test(msg)) {
+          const dupErr: any = new Error(
+            phone
+              ? `A member or visitor with phone number ${phone} already exists in the church directory.`
+              : 'A member or visitor with these details already exists in the church directory.'
+          );
+          dupErr.status = 409;
+          dupErr.code = normalizedStatus === 'visitor' ? 'DUPLICATE_VISITOR' : 'DUPLICATE_MEMBER';
+          dupErr.matchedBy = phone ? 'phone' : 'email';
+          throw dupErr;
+        }
+        throw new Error(`Failed to create member in Supabase: ${msg}`);
       }
 
       const mappedCreated = this.mapSupabaseMemberRow(orgId, data);
@@ -8429,7 +8471,7 @@ class PlatformStore {
 
     for (const row of rows) {
       if (row.action === 'insert') {
-        const created = await this.createMember(orgId, row.data);
+        const created = await this.createMember(orgId, row.data, { skipDuplicateCheck: true });
         importedCount += 1;
         const credInfo = created.onboardingCredentials as OnboardingCredentialResult | undefined;
         if (credInfo?.status === 'created') {
@@ -8480,6 +8522,45 @@ class PlatformStore {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
     let updatedMember: Record<string, any> | null = null;
+
+    if (
+      updates.phoneE164 !== undefined ||
+      updates.phoneNumber !== undefined ||
+      updates.email !== undefined ||
+      updates.memberId !== undefined
+    ) {
+      const checkList = (await this.getMembers(orgId).catch(() => [])) as DuplicateCandidateRecord[];
+      const currentRecord = checkList.find((m) => String(m.id) === String(memberId));
+      const candidatePhone =
+        updates.phoneE164 !== undefined || updates.phoneNumber !== undefined
+          ? updates.phoneE164 ?? updates.phoneNumber
+          : undefined;
+      const candidateEmail = updates.email !== undefined ? updates.email : undefined;
+      const candidateMemberId = updates.memberId !== undefined ? updates.memberId : undefined;
+      const dup = findExistingMemberDuplicate(
+        checkList,
+        {
+          phoneE164: candidatePhone ? String(candidatePhone) : undefined,
+          email: candidateEmail ? String(candidateEmail) : undefined,
+          memberId: candidateMemberId ? String(candidateMemberId) : undefined,
+        },
+        {
+          excludeId: memberId,
+          context:
+            normalizeMemberStatus(updates.status ?? currentRecord?.status) === 'visitor'
+              ? 'visitor'
+              : 'member',
+        }
+      );
+      if (dup.isDuplicate && dup.severity === 'exact') {
+        const err: any = new Error(dup.message);
+        err.status = 409;
+        err.code = dup.isVisitor ? 'DUPLICATE_VISITOR' : 'DUPLICATE_MEMBER';
+        err.matchedBy = dup.matchedBy;
+        err.duplicate = dup.match;
+        throw err;
+      }
+    }
 
     const sb = this.operationalSupabase;
     if (sb) {
@@ -8676,6 +8757,14 @@ class PlatformStore {
       }
 
       if (error) {
+        if ((error as any)?.code === '23505' || /duplicate key|members_org_phone_idx|unique constraint/i.test(error.message || '')) {
+          const dupErr: any = new Error(
+            'Another member or visitor already uses that phone number or email address.'
+          );
+          dupErr.status = 409;
+          dupErr.code = 'DUPLICATE_MEMBER';
+          throw dupErr;
+        }
         throw new Error(`Failed to update member in Supabase: ${error.message}`);
       }
       if (!data) {
@@ -10190,9 +10279,35 @@ class PlatformStore {
     contactEmail?: string;
     contactPhone?: string;
     customDomain?: string;
+    geofenceRadiusMeters?: number;
+    denomination?: string;
+    address?: string;
+    timezone?: string;
     initialPlan?: LicenseTier;
     autoIssueTrial?: boolean;
-  }): Promise<{ organisation: TenantChurch; license: SystemLicense | null }> {
+    licensingMode?: 'trial' | 'active' | 'grace_period' | 'unlicensed';
+    trialDays?: number;
+    gracePeriodDays?: number;
+    billingCycle?: BillingCycle;
+    durationDays?: number;
+    expiresDate?: string;
+    customAnnualCostUSD?: number;
+    licenseOverrides?: LicenseOverrides;
+    licenseNotes?: string;
+    primarySite?: {
+      name: string;
+      address?: string;
+      lat?: number;
+      lng?: number;
+      radiusMeters?: number;
+      outerRadiusMeters?: number;
+      dwellMinutes?: number;
+    };
+  }): Promise<{
+    organisation: TenantChurch;
+    license: SystemLicense | null;
+    primarySite: RegisteredSiteRecord | null;
+  }> {
     this.assertDatabaseAvailable();
     const id = (params.id && UUID_REGEX.test(params.id) ? params.id : randomUUID()).toLowerCase();
     let baseSlug =
@@ -10203,12 +10318,62 @@ class PlatformStore {
 
     const planTier: LicenseTier = params.initialPlan || 'grace_starter';
     const plan = (await this.getPlan(planTier)) || DEFAULT_PLANS.grace_starter;
-    const shouldAutoTrial = params.autoIssueTrial !== false;
+    const licensingMode: 'trial' | 'active' | 'grace_period' | 'unlicensed' =
+      params.licensingMode || (params.autoIssueTrial === false ? 'unlicensed' : 'trial');
+    const trialDays = Math.max(1, Math.min(365, Math.round(params.trialDays ?? TRIAL_DURATION_DAYS)));
+    const gracePeriodDays = Math.max(0, Math.min(90, Math.round(params.gracePeriodDays ?? GRACE_PERIOD_DAYS)));
+    const billingCycle: BillingCycle = params.billingCycle || 'annual';
+    const geofenceRadiusMeters = Math.max(10, Math.min(5000, Math.round(params.geofenceRadiusMeters ?? 300)));
+    const cleanedOverrides = cleanEmptyOverrides(params.licenseOverrides);
+    const effectiveSeats = cleanedOverrides.seatsLimit ?? plan.seatsLimit;
+    const effectiveSites = cleanedOverrides.sitesLimit ?? plan.sitesLimit;
+    const effectiveFeatures: TenantFeatures = {
+      ...plan.featureFlags,
+      ...(cleanedOverrides.features || {}),
+    };
+    const orgInitialStatus: TenantStatus =
+      licensingMode === 'active'
+        ? 'active'
+        : licensingMode === 'trial' || licensingMode === 'grace_period'
+        ? 'trial'
+        : 'active';
 
     const now = new Date();
-    const trialEnds = new Date(now.getTime() + TRIAL_DURATION_DAYS * DAY_MS)
+    const defaultDurationDays =
+      licensingMode === 'trial'
+        ? trialDays
+        : licensingMode === 'grace_period'
+        ? Math.max(1, gracePeriodDays || GRACE_PERIOD_DAYS)
+        : params.durationDays ??
+          (billingCycle === 'monthly' ? 30 : billingCycle === 'lifetime' ? 36500 : 365);
+    const trialEnds = new Date(now.getTime() + defaultDurationDays * DAY_MS)
       .toISOString()
       .slice(0, 10);
+    const campusCode = (params.campusCode || baseSlug.slice(0, 7)).toUpperCase();
+
+    let createdPrimarySite: RegisteredSiteRecord | null = null;
+    const buildPrimarySiteRecord = (): RegisteredSiteRecord | null => {
+      if (!params.primarySite?.name?.trim()) return null;
+      const radiusM = Math.max(10, Math.min(5000, Math.round(params.primarySite.radiusMeters ?? geofenceRadiusMeters)));
+      const outerRadiusM = Math.max(
+        radiusM,
+        Math.min(10000, Math.round(params.primarySite.outerRadiusMeters ?? Math.max(radiusM, radiusM * 2)))
+      );
+      return {
+        id: randomUUID().toLowerCase(),
+        organization_id: id,
+        name: params.primarySite.name.trim(),
+        address: params.primarySite.address?.trim() || params.address?.trim() || `${params.city || 'Accra'}, ${params.country || 'Ghana'}`,
+        lat: typeof params.primarySite.lat === 'number' && Number.isFinite(params.primarySite.lat) ? params.primarySite.lat : 0,
+        lng: typeof params.primarySite.lng === 'number' && Number.isFinite(params.primarySite.lng) ? params.primarySite.lng : 0,
+        radius_m: radiusM,
+        outer_radius_m: outerRadiusM,
+        dwell_min: Math.max(1, Math.min(180, Math.round(params.primarySite.dwellMinutes ?? 5))),
+        active: true,
+        updated_at: now.toISOString(),
+        updated_by: 'creator_console_provisioning',
+      };
+    };
 
     if (this.supabase) {
       const { data: existing } = await this.supabase
@@ -10220,18 +10385,22 @@ class PlatformStore {
         baseSlug = `${baseSlug}-${Math.random().toString(36).substring(2, 6)}`;
       }
 
-      const orgSettings = {
+      const orgSettings: Record<string, unknown> = {
         org_type: params.orgType || 'church',
         country: params.country || 'Ghana',
         city: params.city || 'Accra',
-        campus_code: params.campusCode || baseSlug.slice(0, 7).toUpperCase(),
+        campus_code: campusCode,
         senior_pastor: params.seniorPastor || params.contactName || 'Administrator',
         contact_name: params.contactName || params.seniorPastor || '',
         contact_email: params.contactEmail || '',
         contact_phone: params.contactPhone || '',
-        status: shouldAutoTrial ? 'trial' : 'active',
+        status: orgInitialStatus,
         custom_domain: params.customDomain || null,
         initial_plan: planTier,
+        outer_geofence_m: geofenceRadiusMeters,
+        denomination: params.denomination || null,
+        address: params.address || null,
+        timezone: params.timezone || 'Africa/Accra',
       };
 
       // Dual-write to tenants for relational foreign-key compatibility with licenses
@@ -10252,12 +10421,12 @@ class PlatformStore {
         org_type: params.orgType || 'church',
         country: params.country || 'Ghana',
         city: params.city || 'Accra',
-        campus_code: params.campusCode || baseSlug.slice(0, 7).toUpperCase(),
+        campus_code: campusCode,
         senior_pastor: params.seniorPastor || params.contactName || 'Administrator',
         contact_name: params.contactName || params.seniorPastor || '',
         contact_email: params.contactEmail || null,
         contact_phone: params.contactPhone || null,
-        status: shouldAutoTrial ? 'trial' : 'active',
+        status: orgInitialStatus,
         custom_domain: params.customDomain || null,
         settings: orgSettings,
       });
@@ -10266,19 +10435,53 @@ class PlatformStore {
         throw new Error(`Failed to create organisation: ${error.message}`);
       }
 
+      const candidateSite = buildPrimarySiteRecord();
+      if (candidateSite) {
+        const sitePayload: Record<string, unknown> = {
+          id: candidateSite.id,
+          organization_id: id,
+          name: candidateSite.name,
+          address: candidateSite.address,
+          lat: candidateSite.lat,
+          lng: candidateSite.lng,
+          radius_m: candidateSite.radius_m,
+          outer_radius_m: candidateSite.outer_radius_m,
+          dwell_min: candidateSite.dwell_min,
+          location: `SRID=4326;POINT(${candidateSite.lng} ${candidateSite.lat})`,
+          active: true,
+          updated_by: candidateSite.updated_by,
+          updated_at: candidateSite.updated_at,
+        };
+        const { error: siteErr } = await this.supabase.from('sites').upsert(sitePayload);
+        if (!siteErr) {
+          createdPrimarySite = candidateSite;
+        }
+      }
+
       let createdLic: SystemLicense | null = null;
-      if (shouldAutoTrial) {
+      if (licensingMode !== 'unlicensed') {
         createdLic = await this.issueLicense({
           organizationId: id,
           tier: planTier,
-          billingCycle: 'annual',
-          status: 'trial',
-          notes: 'Auto-issued 14-day trial on creation',
+          billingCycle,
+          status: licensingMode,
+          durationDays: params.expiresDate ? undefined : defaultDurationDays,
+          expiresDate: params.expiresDate,
+          gracePeriodDays,
+          customAnnualCostUSD: params.customAnnualCostUSD,
+          overrides: cleanedOverrides,
+          notes:
+            params.licenseNotes?.trim() ||
+            (licensingMode === 'trial'
+              ? `Auto-issued ${trialDays}-day trial (+${gracePeriodDays}d grace) on provisioning`
+              : licensingMode === 'grace_period'
+              ? `Provisioned in ${gracePeriodDays}-day onboarding grace period`
+              : `Provisioned with active ${billingCycle} license`),
         });
       }
 
       const createdOrg = (await this.getOrganisationById(id))!;
-      return { organisation: createdOrg, license: createdLic };
+      return { organisation: createdOrg, license: createdLic, primarySite: createdPrimarySite };
     }
 
     const hasDuplicateSlug = Array.from(this.orgs.values()).some(
@@ -10293,46 +10496,64 @@ class PlatformStore {
       name: params.name.trim(),
       slug: baseSlug,
       orgType: params.orgType || 'church',
-      campusCode: params.campusCode || baseSlug.slice(0, 7).toUpperCase(),
+      campusCode,
       city: params.city || 'Accra',
       country: params.country || 'Ghana',
       seniorPastor: params.seniorPastor || params.contactName || 'Administrator',
       contactName: params.contactName || params.seniorPastor || '',
       contactEmail: params.contactEmail || '',
       contactPhone: params.contactPhone || '',
-      status: shouldAutoTrial ? 'trial' : 'active',
+      status: orgInitialStatus,
       memberCount: 0,
-      maxCapacity: plan.seatsLimit,
+      maxCapacity: effectiveSeats,
       sitesCount: 0,
-      sitesLimit: plan.sitesLimit,
+      sitesLimit: effectiveSites,
       licenseKey: 'UNLICENSED',
       licenseTier: planTier,
-      renewalDate: shouldAutoTrial ? trialEnds : '',
-      billingCycle: 'annual',
+      renewalDate: licensingMode !== 'unlicensed' ? params.expiresDate || trialEnds : '',
+      billingCycle,
       customDomain: params.customDomain,
-      geofenceRadiusMeters: 300,
+      geofenceRadiusMeters,
       geofenceConfigured: false,
       smsConfigured: false,
       pushConfigured: false,
-      features: { ...plan.featureFlags },
+      features: effectiveFeatures,
       createdAt: now.toISOString(),
     };
     this.orgs.set(id, newOrg);
 
+    const candidateSite = buildPrimarySiteRecord();
+    if (candidateSite) {
+      this.sitesByOrg.set(id, [candidateSite]);
+      newOrg.sitesCount = 1;
+      newOrg.geofenceConfigured = true;
+      createdPrimarySite = candidateSite;
+    }
+
     let issuedLicense: SystemLicense | null = null;
-    if (shouldAutoTrial) {
+    if (licensingMode !== 'unlicensed') {
       issuedLicense = await this.issueLicense({
         organizationId: id,
         tier: planTier,
-        billingCycle: 'annual',
-        status: 'trial',
-        durationDays: TRIAL_DURATION_DAYS,
-        notes: 'Auto-provisioned 14-day onboarding trial (+7d expiry grace)',
+        billingCycle,
+        status: licensingMode,
+        durationDays: params.expiresDate ? undefined : defaultDurationDays,
+        expiresDate: params.expiresDate,
+        gracePeriodDays,
+        customAnnualCostUSD: params.customAnnualCostUSD,
+        overrides: cleanedOverrides,
+        notes:
+          params.licenseNotes?.trim() ||
+          (licensingMode === 'trial'
+            ? `Auto-provisioned ${trialDays}-day onboarding trial (+${gracePeriodDays}d expiry grace)`
+            : licensingMode === 'grace_period'
+            ? `Provisioned in ${gracePeriodDays}-day onboarding grace period`
+            : `Provisioned with active ${billingCycle} license`),
       });
     }
 
     const hydrated = (await this.getOrganisationById(id))!;
-    return { organisation: hydrated, license: issuedLicense };
+    return { organisation: hydrated, license: issuedLicense, primarySite: createdPrimarySite };
   }
 
   public readonly createOrganization = this.createOrganisation.bind(this);
@@ -10361,36 +10582,100 @@ class PlatformStore {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
     if (this.supabase) {
+      const { data: curRow } = await this.supabase
+        .from('organizations')
+        .select('settings')
+        .eq('id', orgId)
+        .maybeSingle();
+      const curSettings =
+        curRow?.settings && typeof curRow.settings === 'object'
+          ? (curRow.settings as Record<string, unknown>)
+          : {};
+      const nextSettings: Record<string, unknown> = { ...curSettings };
+
       const dbPatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if (updates.name !== undefined) dbPatch.name = updates.name;
-      if (updates.orgType !== undefined) dbPatch.org_type = updates.orgType;
-      if (updates.country !== undefined) dbPatch.country = updates.country;
-      if (updates.city !== undefined) dbPatch.city = updates.city;
-      if (updates.campusCode !== undefined) dbPatch.campus_code = updates.campusCode;
-      if (updates.seniorPastor !== undefined) dbPatch.senior_pastor = updates.seniorPastor;
-      if (updates.contactName !== undefined) dbPatch.contact_name = updates.contactName;
-      if (updates.contactEmail !== undefined) dbPatch.contact_email = updates.contactEmail;
-      if (updates.contactPhone !== undefined) dbPatch.contact_phone = updates.contactPhone;
+      if (updates.orgType !== undefined) {
+        dbPatch.org_type = updates.orgType;
+        nextSettings.org_type = updates.orgType;
+      }
+      if (updates.country !== undefined) {
+        dbPatch.country = updates.country;
+        nextSettings.country = updates.country;
+      }
+      if (updates.city !== undefined) {
+        dbPatch.city = updates.city;
+        nextSettings.city = updates.city;
+      }
+      if (updates.campusCode !== undefined) {
+        dbPatch.campus_code = updates.campusCode;
+        nextSettings.campus_code = updates.campusCode;
+      }
+      if (updates.seniorPastor !== undefined) {
+        dbPatch.senior_pastor = updates.seniorPastor;
+        nextSettings.senior_pastor = updates.seniorPastor;
+      }
+      if (updates.contactName !== undefined) {
+        dbPatch.contact_name = updates.contactName;
+        nextSettings.contact_name = updates.contactName;
+      }
+      if (updates.contactEmail !== undefined) {
+        dbPatch.email = updates.contactEmail || null;
+        dbPatch.contact_email = updates.contactEmail;
+        nextSettings.contact_email = updates.contactEmail;
+      }
+      if (updates.contactPhone !== undefined) {
+        dbPatch.phone = updates.contactPhone || null;
+        dbPatch.contact_phone = updates.contactPhone;
+        nextSettings.contact_phone = updates.contactPhone;
+      }
       if (updates.geofenceRadiusMeters !== undefined) {
-        dbPatch.geofence_radius_meters = updates.geofenceRadiusMeters;
+        dbPatch.outer_geofence_m = updates.geofenceRadiusMeters;
+        nextSettings.outer_geofence_m = updates.geofenceRadiusMeters;
       }
       if (updates.status !== undefined) {
         dbPatch.status = updates.status;
-        const { data: curRow } = await this.supabase
-          .from('organizations')
-          .select('settings')
-          .eq('id', orgId)
-          .maybeSingle();
-        const curSettings =
-          curRow?.settings && typeof curRow.settings === 'object' ? curRow.settings : {};
-        dbPatch.settings = { ...curSettings, status: updates.status };
+        nextSettings.status = updates.status;
       }
-      if (updates.customDomain !== undefined) dbPatch.custom_domain = updates.customDomain;
-      if (updates.smsConfigured !== undefined) dbPatch.sms_configured = updates.smsConfigured;
-      if (updates.pushConfigured !== undefined) dbPatch.push_configured = updates.pushConfigured;
+      if (updates.customDomain !== undefined) {
+        dbPatch.website = updates.customDomain || null;
+        dbPatch.custom_domain = updates.customDomain;
+        nextSettings.custom_domain = updates.customDomain;
+      }
+      if (updates.smsConfigured !== undefined) {
+        dbPatch.sms_configured = updates.smsConfigured;
+        nextSettings.sms_configured = updates.smsConfigured;
+      }
+      if (updates.pushConfigured !== undefined) {
+        dbPatch.push_configured = updates.pushConfigured;
+        nextSettings.push_configured = updates.pushConfigured;
+      }
 
-      const { error } = await this.supabase.from('organizations').update(dbPatch).eq('id', orgId);
-      if (error) throw new Error(`Failed to update organisation: ${error.message}`);
+      dbPatch.settings = nextSettings;
+
+      let updateResult = await this.supabase.from('organizations').update(dbPatch).eq('id', orgId);
+      for (let attempt = 0; attempt < 10 && updateResult.error; attempt++) {
+        const msg = updateResult.error.message || '';
+        const colMatch =
+          msg.match(/Could not find the '([^']+)' column/i) ||
+          msg.match(/column "([^"]+)"(?: of relation "[^"]+")? does not exist/i);
+        const missingCol = colMatch?.[1];
+        if (
+          missingCol &&
+          missingCol !== 'settings' &&
+          missingCol !== 'name' &&
+          Object.prototype.hasOwnProperty.call(dbPatch, missingCol)
+        ) {
+          delete dbPatch[missingCol];
+          updateResult = await this.supabase.from('organizations').update(dbPatch).eq('id', orgId);
+          continue;
+        }
+        break;
+      }
+
+      if (updateResult.error) {
+        throw new Error(`Failed to update organisation: ${updateResult.error.message}`);
+      }
       const refreshed = await this.getOrganisationById(orgId);
       if (!refreshed) throw new Error('Organisation not found');
       return refreshed;
@@ -10752,13 +11037,18 @@ class PlatformStore {
   public async listLicenses(): Promise<SystemLicense[]> {
     this.assertDatabaseAvailable();
     if (this.supabase) {
-      const { data, error } = await this.supabase
-        .from('licenses')
-        .select('*')
-        .order('created_at', { ascending: false });
+      const [{ data, error }, { data: orgRows }] = await Promise.all([
+        this.supabase.from('licenses').select('*').order('created_at', { ascending: false }),
+        this.supabase.from('organizations').select('id, name'),
+      ]);
 
       if (error) {
         throw new Error(`Failed to fetch licenses from Supabase: ${error.message}`);
+      }
+
+      const orgNameById = new Map<string, string>();
+      for (const o of orgRows || []) {
+        orgNameById.set(String(o.id).toLowerCase(), String(o.name));
       }
 
       return (data || []).map((row) => {
@@ -10766,20 +11056,21 @@ class PlatformStore {
         const plan = DEFAULT_PLANS[tier] || DEFAULT_PLANS.grace_starter;
         const orgId = String(row.tenant_id || row.organization_id || '').toLowerCase();
         const overrides = (row.overrides || {}) as LicenseOverrides;
+        const rawGrace = row.grace_ends_at || row.grace_ends_date || null;
         return {
           id: String(row.id),
           key: String(row.key || row.license_key),
           tier,
           tenantId: orgId,
           organizationId: orgId,
-          tenantName: 'Organisation',
-          seatsLimit: Number(row.seats_limit ?? overrides.seatsLimit ?? plan.seatsLimit),
-          sitesLimit: overrides.sitesLimit ?? plan.sitesLimit,
-          monthlyCheckinsLimit: overrides.monthlyCheckinsLimit ?? plan.monthlyCheckinsLimit,
+          tenantName: orgNameById.get(orgId) || 'Organisation',
+          seatsLimit: Number(overrides.seatsLimit ?? row.seats_limit ?? plan.seatsLimit),
+          sitesLimit: Number(overrides.sitesLimit ?? plan.sitesLimit),
+          monthlyCheckinsLimit: Number(overrides.monthlyCheckinsLimit ?? plan.monthlyCheckinsLimit),
           status: (row.status as LicenseStatus) || 'trial',
           issuedDate: String(row.issued_date || row.issued_at || new Date().toISOString()).slice(0, 10),
           expiresDate: String(row.expires_date || row.expires_at || new Date().toISOString()).slice(0, 10),
-          graceEndsDate: null,
+          graceEndsDate: rawGrace ? String(rawGrace).slice(0, 10) : null,
           billingCycle: (row.billing_cycle as BillingCycle) || 'annual',
           annualCostUSD: Number(row.annual_cost_usd ?? plan.annualCostUSD),
           overrides,
@@ -10822,6 +11113,9 @@ class PlatformStore {
     billingCycle: BillingCycle;
     status?: LicenseStatus;
     durationDays?: number;
+    expiresDate?: string;
+    gracePeriodDays?: number;
+    customAnnualCostUSD?: number;
     overrides?: LicenseOverrides;
     notes?: string;
   }): Promise<SystemLicense> {
@@ -10836,6 +11130,7 @@ class PlatformStore {
 
     const plan = (await this.getPlan(params.tier)) || DEFAULT_PLANS.grace_starter;
     const status: LicenseStatus = params.status || 'active';
+    const gracePeriodDays = Math.max(0, Math.min(90, Math.round(params.gracePeriodDays ?? GRACE_PERIOD_DAYS)));
     const durationDays =
       params.durationDays ??
       (status === 'trial'
@@ -10847,16 +11142,23 @@ class PlatformStore {
         : 365);
 
     const now = new Date();
-    const expires = new Date(now.getTime() + durationDays * DAY_MS);
-    const graceEnds = new Date(expires.getTime() + GRACE_PERIOD_DAYS * DAY_MS);
+    const expires = params.expiresDate && /^\d{4}-\d{2}-\d{2}$/.test(params.expiresDate)
+      ? new Date(`${params.expiresDate}T23:59:59.000Z`)
+      : new Date(now.getTime() + durationDays * DAY_MS);
+    const graceEnds = new Date(expires.getTime() + gracePeriodDays * DAY_MS);
     const key = generateLicenseKey(org.name, status === 'trial' ? 'TRIAL' : 'LIC');
-    const annualCostUSD =
-      status === 'trial'
-        ? 0
-        : params.billingCycle === 'monthly'
-        ? plan.monthlyCostUSD * 12
-        : plan.annualCostUSD;
-    const overrides = params.overrides || {};
+    const annualCostUSD = estimateAnnualContractUSD(
+      plan,
+      params.billingCycle,
+      status,
+      params.customAnnualCostUSD
+    );
+    const overrides = cleanEmptyOverrides(params.overrides);
+    const effectiveFlags = {
+      ...plan.featureFlags,
+      ...(overrides.features || {}),
+    };
+    const effectiveFeaturesLabels = enabledFeatureLabelsFromFlags(effectiveFlags);
 
     if (this.supabase) {
       const canonicalPayload = {
@@ -10881,7 +11183,7 @@ class PlatformStore {
         seats_limit: overrides.seatsLimit ?? plan.seatsLimit,
         issued_date: now.toISOString(),
         expires_date: expires.toISOString(),
-        enabled_features: Object.keys(plan.featureFlags).filter((k) => (plan.featureFlags as any)[k]),
+        enabled_features: effectiveFeaturesLabels,
       };
 
       let insertResult = await this.supabase
@@ -10918,7 +11220,6 @@ class PlatformStore {
         }
 
         if (/column .* does not exist|schema cache/i.test(msg)) {
-          // Final fallback keeping canonicalPayload plus key if not already removed
           const fallbackPayload: Record<string, unknown> = { ...canonicalPayload };
           if (Object.prototype.hasOwnProperty.call(attemptPayload, 'key')) {
             fallbackPayload.key = key;
@@ -10964,10 +11265,7 @@ class PlatformStore {
       annualCostUSD,
       overrides,
       notes: params.notes,
-      enabledFeatures: enabledFeatureLabelsFromFlags({
-        ...plan.featureFlags,
-        ...(overrides.features || {}),
-      }),
+      enabledFeatures: effectiveFeaturesLabels,
     };
 
     const reordered = new Map<string, SystemLicense>();
@@ -10980,6 +11278,10 @@ class PlatformStore {
       memOrg.licenseKey = newLic.key;
       memOrg.licenseTier = newLic.tier;
       memOrg.renewalDate = newLic.expiresDate;
+      memOrg.billingCycle = newLic.billingCycle;
+      memOrg.maxCapacity = newLic.seatsLimit;
+      memOrg.sitesLimit = newLic.sitesLimit;
+      memOrg.features = effectiveFlags;
       memOrg.status = status === 'trial' ? 'trial' : 'active';
     }
 
@@ -11000,8 +11302,12 @@ class PlatformStore {
         | 'set_overrides';
       durationMonths?: number;
       targetTier?: LicenseTier;
+      billingCycle?: BillingCycle;
       expiresDate?: string;
+      gracePeriodDays?: number;
+      customAnnualCostUSD?: number | null;
       overrides?: LicenseOverrides;
+      replaceOverrides?: boolean;
       reason?: string;
       notes?: string;
     }
@@ -11016,10 +11322,20 @@ class PlatformStore {
     const orgId = (target.organizationId || target.tenantId).toLowerCase();
     let nextStatus: LicenseStatus = target.status;
     let nextTier: LicenseTier = target.tier;
+    let nextBillingCycle: BillingCycle = actionPayload.billingCycle || target.billingCycle || 'annual';
     let nextExpires = new Date(
       target.expiresDate.includes('T') ? target.expiresDate : `${target.expiresDate}T00:00:00.000Z`
     );
-    let nextOverrides: LicenseOverrides = { ...(target.overrides || {}) };
+    let nextOverrides: LicenseOverrides = actionPayload.replaceOverrides
+      ? cleanEmptyOverrides(actionPayload.overrides)
+      : cleanEmptyOverrides({
+          ...(target.overrides || {}),
+          ...(actionPayload.overrides || {}),
+          features:
+            actionPayload.overrides?.features
+              ? { ...(target.overrides?.features || {}), ...actionPayload.overrides.features }
+              : target.overrides?.features,
+        });
     let nextNotes = actionPayload.notes ?? target.notes;
 
     switch (actionPayload.action) {
@@ -11060,7 +11376,9 @@ class PlatformStore {
         break;
       }
       case 'set_overrides': {
-        nextOverrides = { ...nextOverrides, ...(actionPayload.overrides || {}) };
+        if (actionPayload.targetTier) {
+          nextTier = actionPayload.targetTier;
+        }
         break;
       }
     }
@@ -11069,25 +11387,55 @@ class PlatformStore {
       nextExpires = new Date(`${actionPayload.expiresDate}T23:59:59.000Z`);
     }
 
-    const nextGrace = new Date(nextExpires.getTime() + GRACE_PERIOD_DAYS * DAY_MS);
+    const existingGraceDays = target.graceEndsDate
+      ? Math.max(
+          0,
+          Math.round(
+            (new Date(target.graceEndsDate.includes('T') ? target.graceEndsDate : `${target.graceEndsDate}T00:00:00.000Z`).getTime() -
+              new Date(target.expiresDate.includes('T') ? target.expiresDate : `${target.expiresDate}T00:00:00.000Z`).getTime()) /
+              DAY_MS
+          )
+        )
+      : GRACE_PERIOD_DAYS;
+    const gracePeriodDays =
+      typeof actionPayload.gracePeriodDays === 'number'
+        ? Math.max(0, Math.min(90, Math.round(actionPayload.gracePeriodDays)))
+        : existingGraceDays;
+
+    const nextGrace = new Date(nextExpires.getTime() + gracePeriodDays * DAY_MS);
     const plan = (await this.getPlan(nextTier)) || DEFAULT_PLANS.grace_starter;
-    const annualCostUSD = nextStatus === 'trial' ? 0 : plan.annualCostUSD;
+    const annualCostUSD =
+      actionPayload.customAnnualCostUSD !== undefined
+        ? estimateAnnualContractUSD(plan, nextBillingCycle, nextStatus, actionPayload.customAnnualCostUSD)
+        : nextStatus === 'trial'
+        ? 0
+        : actionPayload.action === 'set_overrides'
+        ? target.annualCostUSD
+        : estimateAnnualContractUSD(plan, nextBillingCycle, nextStatus);
+
+    const effectiveFlags = {
+      ...plan.featureFlags,
+      ...(nextOverrides.features || {}),
+    };
+    const effectiveFeaturesLabels = enabledFeatureLabelsFromFlags(effectiveFlags);
 
     if (this.supabase) {
+      const updatePayload: Record<string, unknown> = {
+        plan_id: nextTier,
+        status: nextStatus,
+        billing_cycle: nextBillingCycle,
+        expires_at: nextExpires.toISOString(),
+        grace_ends_at: nextGrace.toISOString(),
+        annual_cost_usd: annualCostUSD,
+        overrides: nextOverrides,
+        notes: nextNotes || null,
+        suspended_reason: actionPayload.action === 'suspend' ? actionPayload.reason || null : undefined,
+        revoked_reason: actionPayload.action === 'revoke' ? actionPayload.reason || null : undefined,
+        updated_at: new Date().toISOString(),
+      };
       const { error } = await this.supabase
         .from('licenses')
-        .update({
-          plan_id: nextTier,
-          status: nextStatus,
-          expires_at: nextExpires.toISOString(),
-          grace_ends_at: nextGrace.toISOString(),
-          annual_cost_usd: annualCostUSD,
-          overrides: nextOverrides,
-          notes: nextNotes || null,
-          suspended_reason: actionPayload.action === 'suspend' ? actionPayload.reason || null : undefined,
-          revoked_reason: actionPayload.action === 'revoke' ? actionPayload.reason || null : undefined,
-          updated_at: new Date().toISOString(),
-        })
+        .update(updatePayload)
         .eq('id', licenseId);
 
       if (error) throw new Error(`Failed to update license: ${error.message}`);
@@ -11105,6 +11453,7 @@ class PlatformStore {
       ...target,
       tier: nextTier,
       status: nextStatus,
+      billingCycle: nextBillingCycle,
       seatsLimit: nextOverrides.seatsLimit ?? plan.seatsLimit,
       sitesLimit: nextOverrides.sitesLimit ?? plan.sitesLimit,
       monthlyCheckinsLimit: nextOverrides.monthlyCheckinsLimit ?? plan.monthlyCheckinsLimit,
@@ -11113,10 +11462,7 @@ class PlatformStore {
       annualCostUSD,
       overrides: nextOverrides,
       notes: nextNotes,
-      enabledFeatures: enabledFeatureLabelsFromFlags({
-        ...plan.featureFlags,
-        ...(nextOverrides.features || {}),
-      }),
+      enabledFeatures: effectiveFeaturesLabels,
     };
     this.licenses.set(licenseId, updated);
 
@@ -11124,6 +11470,10 @@ class PlatformStore {
     if (memOrg) {
       memOrg.licenseTier = nextTier;
       memOrg.renewalDate = updated.expiresDate;
+      memOrg.billingCycle = nextBillingCycle;
+      memOrg.maxCapacity = updated.seatsLimit;
+      memOrg.sitesLimit = updated.sitesLimit;
+      memOrg.features = effectiveFlags;
       if (actionPayload.action === 'suspend' || actionPayload.action === 'revoke') {
         memOrg.status = 'suspended';
       }
@@ -13437,6 +13787,26 @@ class PlatformStore {
       this.listFollowupTasks(orgId).catch(() => [] as FollowupTask[]),
       this.getEvents(orgId).catch(() => [] as Record<string, any>[]),
     ]);
+
+    const visitorDup = findExistingMemberDuplicate(
+      orgMembers as DuplicateCandidateRecord[],
+      {
+        firstName,
+        lastName,
+        fullName: displayName,
+        phoneE164: formattedPhone,
+        email: cleanEmail,
+      },
+      { context: 'visitor' }
+    );
+    if (visitorDup.isDuplicate && visitorDup.severity === 'exact') {
+      const dupErr: any = new Error(visitorDup.message);
+      dupErr.status = 409;
+      dupErr.code = visitorDup.isVisitor ? 'DUPLICATE_VISITOR' : 'DUPLICATE_MEMBER';
+      dupErr.matchedBy = visitorDup.matchedBy;
+      dupErr.duplicate = visitorDup.match;
+      throw dupErr;
+    }
 
     const settings = settingsRes.settings;
     const matchedPreferredGroup = cleanPreferredGroup

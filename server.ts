@@ -4981,6 +4981,15 @@ app.post(
           details: err.details,
         });
       }
+      if (err?.status === 409 || err?.code === 'DUPLICATE_MEMBER' || err?.code === 'DUPLICATE_VISITOR') {
+        return res.status(409).json({
+          error: err.code || 'duplicate_member',
+          code: err.code || 'DUPLICATE_MEMBER',
+          matchedBy: err.matchedBy,
+          duplicate: err.duplicate,
+          message: err.message || 'A matching member or visitor already exists.',
+        });
+      }
       return res.status(err?.status || 500).json({
         error: err?.code || 'member_create_failed',
         message: err?.message || 'Could not register member.',
@@ -5105,6 +5114,17 @@ app.post(
         ...result,
       });
     } catch (err: any) {
+      if (err?.status === 409 || err?.code === 'DUPLICATE_MEMBER' || err?.code === 'DUPLICATE_VISITOR') {
+        return res.status(409).json({
+          error: err.code || 'duplicate_record',
+          code: err.code || 'DUPLICATE_VISITOR',
+          matchedBy: err.matchedBy,
+          message:
+            err.code === 'DUPLICATE_MEMBER'
+              ? 'This phone number or email is already registered as a church member. Please speak with our Welcome Team to check in or update your profile.'
+              : 'This phone number or email is already registered as a visitor. Please speak with our Welcome Team if you need to update your details.',
+        });
+      }
       return res.status(err?.status || 500).json({
         error: err?.code || 'connect_card_submit_failed',
         message: err?.message || 'Could not submit visitor connect card.',
@@ -5202,6 +5222,15 @@ app.post(
         ...result,
       });
     } catch (err: any) {
+      if (err?.status === 409 || err?.code === 'DUPLICATE_MEMBER' || err?.code === 'DUPLICATE_VISITOR') {
+        return res.status(409).json({
+          error: err.code || 'duplicate_visitor',
+          code: err.code || 'DUPLICATE_VISITOR',
+          matchedBy: err.matchedBy,
+          duplicate: err.duplicate,
+          message: err.message || 'A matching member or visitor already exists.',
+        });
+      }
       return res.status(err?.status || 500).json({
         error: err?.code || 'visitor_capture_failed',
         message: err?.message || 'Could not capture visitor.',
@@ -5591,6 +5620,15 @@ app.put(
 
       return res.status(200).json(updated);
     } catch (err: any) {
+      if (err?.status === 409 || err?.code === 'DUPLICATE_MEMBER' || err?.code === 'DUPLICATE_VISITOR') {
+        return res.status(409).json({
+          error: err.code || 'duplicate_member',
+          code: err.code || 'DUPLICATE_MEMBER',
+          matchedBy: err.matchedBy,
+          duplicate: err.duplicate,
+          message: err.message || 'Another member or visitor already uses these details.',
+        });
+      }
       return res.status(err?.status || 404).json({
         error: 'member_update_failed',
         message: err?.message || 'Member not found.',
