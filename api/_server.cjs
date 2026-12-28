@@ -19500,23 +19500,32 @@ var SmsCreditsStore = class {
 var smsCreditsStore = new SmsCreditsStore();
 
 // src/server/smsCreditsRouter.ts
+var UUID_REGEX3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var overrideArkeselFetch;
 var overridePaystackFetch;
-function requireAuthRoleLocal(...allowedRoles) {
-  const roleGuard = requireRoles(...allowedRoles);
-  return async (req, res, next) => {
-    await requireUser(req, res, async () => {
-      roleGuard(req, res, async () => {
-        await enforceOrganizationScope(req, res, next);
-      });
-    });
-  };
+function requireCreatorAuth(req, res, next) {
+  requireUser(req, res, () => {
+    requireCreator(req, res, next);
+  });
 }
 function getOrgId(req) {
   return String(req.organizationId || req.user?.organization_id || req.user?.tenant_id || "").trim().toLowerCase();
 }
 function getUserId(req) {
   return String(req.user?.id || "").trim();
+}
+function resolveCreatorTargetOrgId(req, bodyOrgId) {
+  const queryOrg = typeof req.query?.organizationId === "string" ? req.query.organizationId.trim().toLowerCase() : "";
+  const candidate = (bodyOrgId || queryOrg || getOrgId(req)).trim().toLowerCase();
+  if (!candidate) return null;
+  if (!UUID_REGEX3.test(candidate)) {
+    throw new SmsCreditsError(
+      "INVALID_ORGANIZATION_ID",
+      "Target organizationId must be a valid UUID.",
+      400
+    );
+  }
+  return candidate;
 }
 async function resolveTenantPaystackKeys(orgId) {
   try {
@@ -19586,17 +19595,20 @@ var sendSmsSchema = import_zod2.z.object({
   senderId: import_zod2.z.string().trim().min(1).max(11).optional()
 }).strict();
 var topupPoolSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional(),
   credits: import_zod2.z.number().int().positive("Credits must be a positive whole number").max(1e7),
   reason: import_zod2.z.string().trim().min(3, "Reason is required").max(280),
   reference: import_zod2.z.string().trim().max(140).optional(),
   requestKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140)
 });
 var updateSettingsSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional(),
   lowPoolThreshold: import_zod2.z.number().int().min(0).max(1e7).optional(),
   dailyUserCap: import_zod2.z.number().int().positive().max(1e6).nullable().optional(),
   defaultSenderId: import_zod2.z.string().trim().min(1).max(11).nullable().optional()
 });
 var upsertBundleSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional(),
   code: import_zod2.z.string().trim().min(2).max(60).regex(/^[a-zA-Z0-9_-]+$/, "Bundle code may only contain letters, numbers, - and _."),
   name: import_zod2.z.string().trim().min(2).max(100),
   description: import_zod2.z.string().trim().max(260).nullable().optional(),
@@ -19607,17 +19619,23 @@ var upsertBundleSchema = import_zod2.z.object({
   sortOrder: import_zod2.z.number().int().min(0).max(1e3).optional()
 });
 var manualAllocationSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional(),
   userId: import_zod2.z.string().trim().min(1, "Target user ID is required").max(140),
   credits: import_zod2.z.number().int().positive("Credits must be a positive whole number").max(1e6),
   reason: import_zod2.z.string().trim().min(3, "Allocation reason is required").max(280),
   requestKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140)
 });
 var reverseAllocationSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional(),
   credits: import_zod2.z.number().int().positive("Reversal credits must be a positive whole number").max(1e6),
   reason: import_zod2.z.string().trim().min(3, "Reversal reason is required").max(280),
   requestKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140)
 });
+var recheckOrderSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional()
+});
 var resolveUnknownSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional(),
   outcome: import_zod2.z.enum(["delivered", "failed_refund"]),
   note: import_zod2.z.string().trim().min(3, "Resolution note is required").max(400)
 });
@@ -19709,7 +19727,6 @@ async function verifyAndSettleOrder(params) {
 }
 function createSmsCreditsRouter(options) {
   const router = (0, import_express2.Router)();
-  const isAdmin = requireAuthRoleLocal("admin", "super_admin", "creator");
   const maxPerMin = Math.max(
     1,
     Number.parseInt(process.env.SMS_SEND_RATE_LIMIT_PER_MIN || "20", 10) || 20
@@ -19921,9 +19938,7 @@ function createSmsCreditsRouter(options) {
         if (!existing) {
           return res.status(404).json({ error: "order_not_found", message: "Order not found." });
         }
-        const role = String(req.user?.role || "").toLowerCase();
-        const isAdminRole = role === "admin" || role === "super_admin" || role === "creator";
-        if (existing.userId !== userId && !isAdminRole) {
+        if (existing.userId !== userId && !isCreatorClaim(req.user)) {
           return res.status(403).json({
             error: "forbidden",
             message: "You can only verify your own SMS bundle orders."
@@ -20023,16 +20038,48 @@ function createSmsCreditsRouter(options) {
       }
     }
   );
-  router.get("/admin/overview", isAdmin, async (req, res) => {
+  router.get("/admin/users", requireCreatorAuth, async (req, res) => {
     try {
-      const orgId = getOrgId(req);
+      const orgId = resolveCreatorTargetOrgId(req);
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
+      try {
+        const creds = await platformStore.listOrganisationAdminCredentials(orgId);
+        const users = creds.map((c) => ({
+          id: c.id,
+          name: c.fullName,
+          email: c.email || void 0,
+          role: c.role,
+          status: c.status
+        }));
+        return res.status(200).json({ organizationId: orgId, users });
+      } catch {
+        return res.status(200).json({ organizationId: orgId, users: [] });
+      }
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.get("/admin/overview", requireCreatorAuth, async (req, res) => {
+    try {
+      const orgId = resolveCreatorTargetOrgId(req);
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
       const overview = await smsCreditsStore.getAdminOverview(orgId);
       return res.status(200).json(overview);
     } catch (err) {
       return handleError(res, err);
     }
   });
-  router.post("/admin/pool/topup", isAdmin, async (req, res) => {
+  router.post("/admin/pool/topup", requireCreatorAuth, async (req, res) => {
     try {
       const parsed = topupPoolSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -20041,7 +20088,13 @@ function createSmsCreditsRouter(options) {
           message: parsed.error.issues[0]?.message || "Invalid pool top-up payload."
         });
       }
-      const orgId = getOrgId(req);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
       const adminId = getUserId(req);
       const result = await smsCreditsStore.topupPool({
         orgId,
@@ -20056,7 +20109,7 @@ function createSmsCreditsRouter(options) {
       return handleError(res, err);
     }
   });
-  router.patch("/admin/settings", isAdmin, async (req, res) => {
+  router.patch("/admin/settings", requireCreatorAuth, async (req, res) => {
     try {
       const parsed = updateSettingsSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -20065,14 +20118,24 @@ function createSmsCreditsRouter(options) {
           message: parsed.error.issues[0]?.message || "Invalid SMS credit settings."
         });
       }
-      const orgId = getOrgId(req);
-      const pool = await smsCreditsStore.updatePoolSettings(orgId, parsed.data);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
+      const pool = await smsCreditsStore.updatePoolSettings(orgId, {
+        lowPoolThreshold: parsed.data.lowPoolThreshold,
+        dailyUserCap: parsed.data.dailyUserCap,
+        defaultSenderId: parsed.data.defaultSenderId
+      });
       return res.status(200).json({ pool });
     } catch (err) {
       return handleError(res, err);
     }
   });
-  router.post("/admin/bundles", isAdmin, async (req, res) => {
+  router.post("/admin/bundles", requireCreatorAuth, async (req, res) => {
     try {
       const parsed = upsertBundleSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -20081,14 +20144,29 @@ function createSmsCreditsRouter(options) {
           message: parsed.error.issues[0]?.message || "Invalid bundle configuration."
         });
       }
-      const orgId = getOrgId(req);
-      const bundle = await smsCreditsStore.upsertBundle(orgId, parsed.data);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
+      const bundle = await smsCreditsStore.upsertBundle(orgId, {
+        code: parsed.data.code,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        credits: parsed.data.credits,
+        priceMinor: parsed.data.priceMinor,
+        currency: parsed.data.currency,
+        isActive: parsed.data.isActive,
+        sortOrder: parsed.data.sortOrder
+      });
       return res.status(200).json({ bundle });
     } catch (err) {
       return handleError(res, err);
     }
   });
-  router.post("/admin/allocations", isAdmin, async (req, res) => {
+  router.post("/admin/allocations", requireCreatorAuth, async (req, res) => {
     try {
       const parsed = manualAllocationSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -20097,7 +20175,13 @@ function createSmsCreditsRouter(options) {
           message: parsed.error.issues[0]?.message || "Invalid manual allocation payload."
         });
       }
-      const orgId = getOrgId(req);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
       const adminId = getUserId(req);
       const result = await smsCreditsStore.allocateManualCredits({
         orgId,
@@ -20113,69 +20197,106 @@ function createSmsCreditsRouter(options) {
       return handleError(res, err);
     }
   });
-  router.post("/admin/allocations/:id/reverse", isAdmin, async (req, res) => {
-    try {
-      const parsed = reverseAllocationSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return res.status(400).json({
-          error: "validation_error",
-          message: parsed.error.issues[0]?.message || "Invalid reversal payload."
+  router.post(
+    "/admin/allocations/:id/reverse",
+    requireCreatorAuth,
+    async (req, res) => {
+      try {
+        const parsed = reverseAllocationSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid reversal payload."
+          });
+        }
+        const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+        if (!orgId) {
+          return res.status(400).json({
+            error: "organization_required",
+            message: "Select a target church organisation."
+          });
+        }
+        const adminId = getUserId(req);
+        const allocationId = String(req.params.id || "").trim();
+        const result = await smsCreditsStore.reverseManualAllocation({
+          orgId,
+          adminId,
+          allocationId,
+          credits: parsed.data.credits,
+          reason: parsed.data.reason,
+          idempotencyKey: parsed.data.requestKey
         });
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
       }
-      const orgId = getOrgId(req);
-      const adminId = getUserId(req);
-      const allocationId = String(req.params.id || "").trim();
-      const result = await smsCreditsStore.reverseManualAllocation({
-        orgId,
-        adminId,
-        allocationId,
-        credits: parsed.data.credits,
-        reason: parsed.data.reason,
-        idempotencyKey: parsed.data.requestKey
-      });
-      return res.status(result.duplicate ? 200 : 200).json(result);
-    } catch (err) {
-      return handleError(res, err);
     }
-  });
-  router.post("/admin/orders/:reference/recheck", isAdmin, async (req, res) => {
-    try {
-      const orgId = getOrgId(req);
-      const reference = String(req.params.reference || "").trim();
-      const result = await verifyAndSettleOrder({
-        orgId,
-        reference,
-        paystackFetch: options?.paystackFetch
-      });
-      return res.status(result.status === "mismatch" ? 400 : 200).json(result);
-    } catch (err) {
-      return handleError(res, err);
-    }
-  });
-  router.post("/admin/messages/:id/resolve", isAdmin, async (req, res) => {
-    try {
-      const parsed = resolveUnknownSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return res.status(400).json({
-          error: "validation_error",
-          message: parsed.error.issues[0]?.message || "Invalid resolution payload."
+  );
+  router.post(
+    "/admin/orders/:reference/recheck",
+    requireCreatorAuth,
+    async (req, res) => {
+      try {
+        const parsed = recheckOrderSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid recheck payload."
+          });
+        }
+        const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+        if (!orgId) {
+          return res.status(400).json({
+            error: "organization_required",
+            message: "Select a target church organisation."
+          });
+        }
+        const reference = String(req.params.reference || "").trim();
+        const result = await verifyAndSettleOrder({
+          orgId,
+          reference,
+          paystackFetch: options?.paystackFetch
         });
+        return res.status(result.status === "mismatch" ? 400 : 200).json(result);
+      } catch (err) {
+        return handleError(res, err);
       }
-      const orgId = getOrgId(req);
-      const adminId = getUserId(req);
-      const messageId = String(req.params.id || "").trim();
-      const result = await smsCreditsStore.resolveUnknownMessage({
-        orgId,
-        adminId,
-        messageId,
-        outcome: parsed.data.outcome,
-        note: parsed.data.note
-      });
-      return res.status(200).json(result);
-    } catch (err) {
-      return handleError(res, err);
     }
-  });
+  );
+  router.post(
+    "/admin/messages/:id/resolve",
+    requireCreatorAuth,
+    async (req, res) => {
+      try {
+        const parsed = resolveUnknownSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid resolution payload."
+          });
+        }
+        const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+        if (!orgId) {
+          return res.status(400).json({
+            error: "organization_required",
+            message: "Select a target church organisation."
+          });
+        }
+        const adminId = getUserId(req);
+        const messageId = String(req.params.id || "").trim();
+        const result = await smsCreditsStore.resolveUnknownMessage({
+          orgId,
+          adminId,
+          messageId,
+          outcome: parsed.data.outcome,
+          note: parsed.data.note
+        });
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
   return router;
 }
 
@@ -20212,7 +20333,7 @@ var VALID_FORMATS = /* @__PURE__ */ new Set([
   "social_square",
   "story_vertical"
 ]);
-var UUID_REGEX3 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var UUID_REGEX4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function buildServiceClient2() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
@@ -20339,7 +20460,7 @@ var ProgramOutlinesStore = class {
   }
   async createOutline(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX3.test(input.id) ? input.id : (0, import_crypto8.randomUUID)();
+    const id = input.id && UUID_REGEX4.test(input.id) ? input.id : (0, import_crypto8.randomUUID)();
     const tpl = input.templateId && VALID_TEMPLATES.has(input.templateId) ? input.templateId : "royal_navy";
     const fmt = input.format && VALID_FORMATS.has(input.format) ? input.format : "a4_portrait";
     const fontStyle = input.fontStyle === "modern_sans" ? "modern_sans" : "editorial_serif";
@@ -20666,7 +20787,7 @@ var VALID_FREQUENCIES = /* @__PURE__ */ new Set([
   "nth_weekday",
   "yearly"
 ]);
-var UUID_REGEX4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var UUID_REGEX5 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function buildServiceClient3() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
@@ -20759,7 +20880,7 @@ var AnnualCalendarStore = class {
   }
   buildActivityRecord(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX4.test(input.id) ? input.id : (0, import_crypto9.randomUUID)();
+    const id = input.id && UUID_REGEX5.test(input.id) ? input.id : (0, import_crypto9.randomUUID)();
     const category = input.category && VALID_CATEGORIES2.has(input.category) ? input.category : "ministry_program";
     const visibility = input.visibility && VALID_VISIBILITIES.has(input.visibility) ? input.visibility : "members";
     const status = input.status && VALID_STATUSES.has(input.status) ? input.status : "planned";

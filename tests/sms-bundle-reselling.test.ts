@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import { createHmac } from 'crypto';
 import { app } from '../server.ts';
-import { signToken } from '../lib/auth.ts';
+import { signSessionToken, signToken } from '../lib/auth.ts';
 import { calculateSmsSegments, normalizeGhanaMobileNumber } from '../src/shared/smsCredits.ts';
 import { smsCreditsStore } from '../src/server/smsCreditsStore.ts';
 import {
@@ -26,6 +26,14 @@ function signWebhook(secret: string, payload: unknown): { raw: string; sig: stri
 
 describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledger)', () => {
   const orgId = '11111111-1111-4111-8111-111111111111';
+  const creatorToken = signSessionToken({
+    id: 'usr-sms-creator',
+    email: 'creator@ekklesphere.church',
+    role: 'creator',
+    is_creator: true,
+    organization_id: orgId,
+    tenant_id: orgId,
+  }).token;
   const adminToken = signToken({
     id: 'usr-sms-admin',
     email: 'admin@ekklesphere.test',
@@ -77,8 +85,8 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
   async function topUpPool(credits: number, key = `topup_${Date.now()}_${credits}`) {
     const res = await request(app)
       .post('/api/sms-credits/admin/pool/topup')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ credits, reason: 'Bulk Arkesel purchase', requestKey: key });
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, credits, reason: 'Bulk Arkesel purchase', requestKey: key });
     expect(res.status).toBeLessThan(300);
     return res.body;
   }
@@ -86,8 +94,8 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
   async function allocateTo(userId: string, credits: number, key = `alloc_${userId}_${credits}_${Math.random()}`) {
     const res = await request(app)
       .post('/api/sms-credits/admin/allocations')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ userId, credits, reason: 'Cash payment', requestKey: key });
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, userId, credits, reason: 'Cash payment', requestKey: key });
     return res;
   }
 
@@ -290,8 +298,8 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
     expect(pendRes.status).toBe(200);
     expect(pendRes.body.status).toBe('pending');
     let adminOv = await request(app)
-      .get('/api/sms-credits/admin/overview')
-      .set('Authorization', `Bearer ${adminToken}`);
+      .get(`/api/sms-credits/admin/overview?organizationId=${orgId}`)
+      .set('Authorization', `Bearer ${creatorToken}`);
     expect(adminOv.body.pool.availableCredits).toBe(0);
     expect(adminOv.body.pool.reservedCredits).toBe(100);
 
@@ -366,21 +374,44 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
     expect(fail2.body.alreadyFailed).toBe(true);
 
     adminOv = await request(app)
-      .get('/api/sms-credits/admin/overview')
-      .set('Authorization', `Bearer ${adminToken}`);
+      .get(`/api/sms-credits/admin/overview?organizationId=${orgId}`)
+      .set('Authorization', `Bearer ${creatorToken}`);
     expect(adminOv.body.pool.availableCredits).toBe(100);
     expect(adminOv.body.pool.reservedCredits).toBe(0);
   });
 
-  it('enforces admin-only allocation, prevents over-allocation, deduplicates double clicks, and reverses unused manual credits only', async () => {
+  it('enforces creator-only reseller controls (church admin gets 403), prevents over-allocation, deduplicates double clicks, and reverses unused manual credits only', async () => {
     await topUpPool(20);
 
-    // Non-admin rejected with 403
-    const nonAdmin = await request(app)
+    // Non-creator member AND church admin are both rejected with 403 on reseller endpoints
+    const nonCreatorMember = await request(app)
       .post('/api/sms-credits/admin/allocations')
       .set('Authorization', `Bearer ${aliceToken}`)
-      .send({ userId: 'usr-sms-alice', credits: 10, reason: 'Sneaky', requestKey: 'non_admin_001' });
-    expect(nonAdmin.status).toBe(403);
+      .send({ organizationId: orgId, userId: 'usr-sms-alice', credits: 10, reason: 'Sneaky', requestKey: 'non_admin_001' });
+    expect(nonCreatorMember.status).toBe(403);
+
+    const churchAdminAlloc = await request(app)
+      .post('/api/sms-credits/admin/allocations')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ organizationId: orgId, userId: 'usr-sms-admin', credits: 10, reason: 'Self grant', requestKey: 'church_admin_alloc_001' });
+    expect(churchAdminAlloc.status).toBe(403);
+
+    const churchAdminTopup = await request(app)
+      .post('/api/sms-credits/admin/pool/topup')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ organizationId: orgId, credits: 500, reason: 'Fake topup', requestKey: 'church_admin_topup_001' });
+    expect(churchAdminTopup.status).toBe(403);
+
+    const churchAdminBundle = await request(app)
+      .post('/api/sms-credits/admin/bundles')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ organizationId: orgId, code: 'free_1000', name: 'Free 1000', credits: 1000, priceMinor: 100 });
+    expect(churchAdminBundle.status).toBe(403);
+
+    const churchAdminOverview = await request(app)
+      .get(`/api/sms-credits/admin/overview?organizationId=${orgId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(churchAdminOverview.status).toBe(403);
 
     // Over-allocation above pool refused
     const over = await allocateTo('usr-sms-alice', 25, 'over_alloc_001');
@@ -394,7 +425,7 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
     expect(a2.body.duplicate).toBe(true);
     const allocId = a1.body.allocation.id;
 
-    // Send 4 segments with manual credits (immediately usable!)
+    // Send 1 segment with manual credits (immediately usable!)
     setSmsCreditsTestFetchers({
       arkeselFetch: async () =>
         jsonResponse({ status: 'success', data: [{ recipient: '233241234567', id: 'ark_man_1' }] }),
@@ -408,22 +439,22 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
     // Reversing all 10 fails because 1 was spent (only 9 unused remain)
     const revTooMuch = await request(app)
       .post(`/api/sms-credits/admin/allocations/${allocId}/reverse`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ credits: 10, reason: 'Full refund try', requestKey: 'rev_too_much_001' });
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, credits: 10, reason: 'Full refund try', requestKey: 'rev_too_much_001' });
     expect(revTooMuch.status).toBe(409);
 
     // Reversing the remaining 9 succeeds and returns them to pool
     const revOk = await request(app)
       .post(`/api/sms-credits/admin/allocations/${allocId}/reverse`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ credits: 9, reason: 'Return unused', requestKey: 'rev_ok_001' });
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, credits: 9, reason: 'Return unused', requestKey: 'rev_ok_001' });
     expect(revOk.status).toBe(200);
     expect(revOk.body.wallet.manualCredits).toBe(0);
 
     // Pool started at 20, gave 10, got 9 back -> 19
     const ov = await request(app)
-      .get('/api/sms-credits/admin/overview')
-      .set('Authorization', `Bearer ${adminToken}`);
+      .get(`/api/sms-credits/admin/overview?organizationId=${orgId}`)
+      .set('Authorization', `Bearer ${creatorToken}`);
     expect(ov.body.pool.availableCredits).toBe(19);
   });
 
@@ -491,25 +522,32 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
       .set('Authorization', `Bearer ${aliceToken}`);
     expect(me.body.wallet.balance).toBe(18);
 
-    // Admin resolves first unknown as failed_refund (balance -> 19) and second as delivered (balance stays 19)
-    const rFail = await request(app)
+    // Church admin CANNOT resolve unknown delivery
+    const adminResolve = await request(app)
       .post(`/api/sms-credits/admin/messages/${tOut.body.message.id}/resolve`)
       .set('Authorization', `Bearer ${adminToken}`)
-      .send({ outcome: 'failed_refund', note: 'Confirmed absent in Arkesel logs' });
+      .send({ organizationId: orgId, outcome: 'failed_refund', note: 'Unauthorized refund' });
+    expect(adminResolve.status).toBe(403);
+
+    // Creator resolves first unknown as failed_refund (balance -> 19) and second as delivered (balance stays 19)
+    const rFail = await request(app)
+      .post(`/api/sms-credits/admin/messages/${tOut.body.message.id}/resolve`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, outcome: 'failed_refund', note: 'Confirmed absent in Arkesel logs' });
     expect(rFail.status).toBe(200);
     expect(rFail.body.wallet.balance).toBe(19);
 
     // Double resolve blocked
     const rFailAgain = await request(app)
       .post(`/api/sms-credits/admin/messages/${tOut.body.message.id}/resolve`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ outcome: 'failed_refund', note: 'Duplicate attempt' });
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, outcome: 'failed_refund', note: 'Duplicate attempt' });
     expect(rFailAgain.status).toBe(409);
 
     const rDeliv = await request(app)
       .post(`/api/sms-credits/admin/messages/${s500.body.message.id}/resolve`)
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ outcome: 'delivered', note: 'Confirmed delivered in Arkesel logs' });
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, outcome: 'delivered', note: 'Confirmed delivered in Arkesel logs' });
     expect(rDeliv.status).toBe(200);
     expect(rDeliv.body.message.status).toBe('sent');
 
@@ -517,5 +555,48 @@ describe('SMS bundle reselling (Arkesel v2 + Paystack + atomic pool/wallet/ledge
       .get('/api/sms-credits/me')
       .set('Authorization', `Bearer ${aliceToken}`);
     expect(me.body.wallet.balance).toBe(19);
+  });
+
+  it('exposes live Creator Arkesel reseller balance vs committed church pools and wallets (403 for church admin)', async () => {
+    await topUpPool(1000, 'reseller_topup_001');
+    const allocRes = await allocateTo('usr-sms-alice', 250, 'reseller_alloc_001');
+    expect(allocRes.status).toBe(201);
+
+    setSmsCreditsTestFetchers({
+      arkeselFetch: async (url) => {
+        expect(String(url)).toContain('/api/v2/clients/balance-details');
+        return jsonResponse({
+          status: 'success',
+          data: {
+            sms_balance: '1500',
+            main_balance: '42.50 GHS',
+          },
+        });
+      },
+    });
+
+    // Church admin is strictly rejected
+    const adminRes = await request(app)
+      .get('/api/sms-credits/admin/reseller-balance')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminRes.status).toBe(403);
+
+    // Creator sees live Arkesel balance (1500), committed (750 pool + 250 wallet = 1000), headroom (500)
+    const creatorRes = await request(app)
+      .get('/api/sms-credits/admin/reseller-balance')
+      .set('Authorization', `Bearer ${creatorToken}`);
+    expect(creatorRes.status).toBe(200);
+    expect(creatorRes.body.arkesel.ok).toBe(true);
+    expect(creatorRes.body.arkesel.smsCredits).toBe(1500);
+    expect(creatorRes.body.arkesel.mainBalance).toBe(42.5);
+    expect(creatorRes.body.pools).toMatchObject({
+      totalPoolAvailable: 750,
+      totalPoolReserved: 0,
+      totalWalletManual: 250,
+      totalWalletPurchased: 0,
+      totalCommittedCredits: 1000,
+      churchPoolsCount: 1,
+    });
+    expect(creatorRes.body.unallocatedCredits).toBe(500);
   });
 });

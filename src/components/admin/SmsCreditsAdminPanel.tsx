@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
   Coins,
   HelpCircle,
@@ -11,6 +12,7 @@ import {
   Settings2,
   ShieldAlert,
   UserPlus,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
@@ -42,6 +44,37 @@ interface OrgUserOption {
   role?: string;
 }
 
+interface ResellerBalanceResponse {
+  arkesel: {
+    configured: boolean;
+    source: 'platform_saved' | 'platform_env' | 'none';
+    ok: boolean;
+    smsCredits: number | null;
+    mainBalance: number | null;
+    currency: string;
+    fetchedAt: string | null;
+    error: string | null;
+  };
+  pools: {
+    totalPoolAvailable: number;
+    totalPoolReserved: number;
+    totalWalletPurchased: number;
+    totalWalletManual: number;
+    totalCommittedCredits: number;
+    churchPoolsCount: number;
+  };
+  unallocatedCredits: number | null;
+}
+
+export interface SmsCreditsAdminPanelProps {
+  organisations?: Array<{ id: string; name: string }>;
+  defaultOrganizationId?: string;
+  getAuthHeaders?: () =>
+    | Record<string, string | undefined>
+    | Promise<Record<string, string | undefined>>;
+  onOpenGateways?: () => void;
+}
+
 function makeRequestKey(prefix: string): string {
   try {
     return `${prefix}_${crypto.randomUUID()}`;
@@ -50,8 +83,20 @@ function makeRequestKey(prefix: string): string {
   }
 }
 
-export const SmsCreditsAdminPanel: React.FC = () => {
+export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
+  organisations = [],
+  defaultOrganizationId = '',
+  getAuthHeaders,
+  onOpenGateways,
+}) => {
   const { currentUser, showToast } = useEkklesphere();
+  const [selectedOrgId, setSelectedOrgId] = useState<string>(
+    defaultOrganizationId ||
+      organisations[0]?.id ||
+      currentUser?.organization_id ||
+      currentUser?.tenant_id ||
+      ''
+  );
   const [viewMode, setViewMode] = useState<'admin' | 'my_wallet'>('admin');
   const [tab, setTab] = useState<
     'pool' | 'allocations' | 'orders' | 'unknown' | 'bundles' | 'ledger'
@@ -60,6 +105,9 @@ export const SmsCreditsAdminPanel: React.FC = () => {
   const [orgUsers, setOrgUsers] = useState<OrgUserOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [resellerBalance, setResellerBalance] = useState<ResellerBalanceResponse | null>(null);
+  const [resellerLoading, setResellerLoading] = useState(true);
+  const [resellerError, setResellerError] = useState<string | null>(null);
 
   // Pool top-up form
   const [topupCredits, setTopupCredits] = useState('1000');
@@ -92,31 +140,73 @@ export const SmsCreditsAdminPanel: React.FC = () => {
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [resolveNotes, setResolveNotes] = useState<Record<string, string>>({});
 
-  const token = currentUser?.token || '';
-  const headers = useMemo(
-    () => ({
-      'Content-Type': 'application/json',
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    }),
-    [token]
-  );
+  useEffect(() => {
+    if (!selectedOrgId && (defaultOrganizationId || organisations[0]?.id)) {
+      setSelectedOrgId(defaultOrganizationId || organisations[0]?.id || '');
+    }
+  }, [defaultOrganizationId, organisations, selectedOrgId]);
 
-  const isAdmin =
-    currentUser?.role === 'admin' ||
+  const token = currentUser?.token || '';
+  const buildHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const resolved = getAuthHeaders ? await getAuthHeaders() : undefined;
+    const cleaned: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (resolved) {
+      for (const [k, v] of Object.entries(resolved)) {
+        if (typeof v === 'string' && v.length > 0) cleaned[k] = v;
+      }
+      return cleaned;
+    }
+    if (token) cleaned.Authorization = `Bearer ${token}`;
+    return cleaned;
+  }, [getAuthHeaders, token]);
+
+  const isCreator =
+    currentUser?.role === 'creator' ||
     currentUser?.role === 'super_admin' ||
-    currentUser?.role === 'creator';
+    Boolean(currentUser?.is_creator);
+
+  const loadResellerBalance = useCallback(async () => {
+    if (!isCreator) {
+      setResellerLoading(false);
+      return;
+    }
+    setResellerLoading(true);
+    setResellerError(null);
+    try {
+      const headers = await buildHeaders();
+      const resp = await fetch('/api/sms-credits/admin/reseller-balance', { headers });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(json?.message || 'Could not load Creator Arkesel reseller balance.');
+      }
+      setResellerBalance(json as ResellerBalanceResponse);
+    } catch (err: any) {
+      setResellerError(err?.message || 'Unable to reach reseller balance endpoint.');
+    } finally {
+      setResellerLoading(false);
+    }
+  }, [buildHeaders, isCreator]);
 
   const loadAll = useCallback(async () => {
-    if (!token || !isAdmin) {
+    if (!isCreator) {
       setLoading(false);
+      setResellerLoading(false);
+      return;
+    }
+    const balancePromise = loadResellerBalance();
+    if (!selectedOrgId) {
+      setLoading(false);
+      await balancePromise;
       return;
     }
     setLoading(true);
     setError(null);
     try {
+      const headers = await buildHeaders();
+      const qs = `?organizationId=${encodeURIComponent(selectedOrgId)}`;
       const [overviewResp, usersResp] = await Promise.all([
-        fetch('/api/sms-credits/admin/overview', { headers }),
-        fetch('/api/users', { headers }).catch(() => null),
+        fetch(`/api/sms-credits/admin/overview${qs}`, { headers }),
+        fetch(`/api/sms-credits/admin/users${qs}`, { headers }).catch(() => null),
       ]);
       const overviewJson = await overviewResp.json().catch(() => ({}));
       if (!overviewResp.ok) {
@@ -130,19 +220,19 @@ export const SmsCreditsAdminPanel: React.FC = () => {
 
       if (usersResp && usersResp.ok) {
         const usersJson = await usersResp.json().catch(() => ({}));
-        const list: OrgUserOption[] = Array.isArray(usersJson?.users)
-          ? usersJson.users
-          : Array.isArray(usersJson)
-          ? usersJson
-          : [];
+        const list: OrgUserOption[] = Array.isArray(usersJson?.users) ? usersJson.users : [];
         setOrgUsers(list);
+        setAllocUserId((prev) =>
+          prev && list.some((u) => u.id === prev) ? prev : list[0]?.id || ''
+        );
       }
     } catch (err: any) {
-      setError(err?.message || 'Unable to load SMS credits admin console.');
+      setError(err?.message || 'Unable to load SMS credits reseller console.');
     } finally {
       setLoading(false);
+      await balancePromise;
     }
-  }, [headers, isAdmin, token]);
+  }, [buildHeaders, isCreator, loadResellerBalance, selectedOrgId]);
 
   useEffect(() => {
     loadAll();
@@ -150,6 +240,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
 
   const handleTopup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedOrgId) return;
     const creditsNum = Number.parseInt(topupCredits, 10);
     if (!Number.isInteger(creditsNum) || creditsNum <= 0) {
       showToast('Enter a positive whole number of credits.');
@@ -157,10 +248,12 @@ export const SmsCreditsAdminPanel: React.FC = () => {
     }
     setTopupBusy(true);
     try {
+      const headers = await buildHeaders();
       const resp = await fetch('/api/sms-credits/admin/pool/topup', {
         method: 'POST',
         headers,
         body: JSON.stringify({
+          organizationId: selectedOrgId,
           credits: creditsNum,
           reason: topupReason.trim(),
           ...(topupRef.trim() ? { reference: topupRef.trim() } : {}),
@@ -169,7 +262,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
       });
       const json = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(json?.message || 'Pool top-up failed.');
-      showToast(`Added ${creditsNum.toLocaleString()} credits to the central pool.`);
+      showToast(`Added ${creditsNum.toLocaleString()} credits to this church's SMS pool.`);
       setTopupRef('');
       await loadAll();
     } catch (err: any) {
@@ -181,14 +274,17 @@ export const SmsCreditsAdminPanel: React.FC = () => {
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedOrgId) return;
     setSettingsBusy(true);
     try {
       const thresh = Number.parseInt(lowThreshold, 10);
       const parsedCap = dailyCap.trim() === '' ? null : Number.parseInt(dailyCap, 10);
+      const headers = await buildHeaders();
       const resp = await fetch('/api/sms-credits/admin/settings', {
         method: 'PATCH',
         headers,
         body: JSON.stringify({
+          organizationId: selectedOrgId,
           lowPoolThreshold: Number.isInteger(thresh) && thresh >= 0 ? thresh : 500,
           dailyUserCap: parsedCap,
           defaultSenderId: defaultSender.trim() ? defaultSender.trim().slice(0, 11) : null,
@@ -207,9 +303,10 @@ export const SmsCreditsAdminPanel: React.FC = () => {
 
   const handleAllocate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedOrgId) return;
     const creditsNum = Number.parseInt(allocCredits, 10);
     if (!allocUserId.trim()) {
-      showToast('Select or enter a target user ID.');
+      showToast('Select or enter a target church user ID.');
       return;
     }
     if (!Number.isInteger(creditsNum) || creditsNum <= 0) {
@@ -218,10 +315,12 @@ export const SmsCreditsAdminPanel: React.FC = () => {
     }
     setAllocBusy(true);
     try {
+      const headers = await buildHeaders();
       const resp = await fetch('/api/sms-credits/admin/allocations', {
         method: 'POST',
         headers,
         body: JSON.stringify({
+          organizationId: selectedOrgId,
           userId: allocUserId.trim(),
           credits: creditsNum,
           reason: allocReason.trim(),
@@ -240,17 +339,19 @@ export const SmsCreditsAdminPanel: React.FC = () => {
   };
 
   const handleReverseAllocation = async (alloc: SmsManualAllocation) => {
-    if (alloc.remainingCredits <= 0 || reversingId) return;
+    if (!selectedOrgId || alloc.remainingCredits <= 0 || reversingId) return;
     setReversingId(alloc.id);
     try {
+      const headers = await buildHeaders();
       const resp = await fetch(
         `/api/sms-credits/admin/allocations/${encodeURIComponent(alloc.id)}/reverse`,
         {
           method: 'POST',
           headers,
           body: JSON.stringify({
+            organizationId: selectedOrgId,
             credits: alloc.remainingCredits,
-            reason: `Admin reversal of unused allocation (${alloc.id.slice(0, 8)})`,
+            reason: `Creator reversal of unused allocation (${alloc.id.slice(0, 8)})`,
             requestKey: makeRequestKey('rev'),
           }),
         }
@@ -267,12 +368,17 @@ export const SmsCreditsAdminPanel: React.FC = () => {
   };
 
   const handleRecheckOrder = async (reference: string) => {
-    if (recheckRef) return;
+    if (!selectedOrgId || recheckRef) return;
     setRecheckRef(reference);
     try {
+      const headers = await buildHeaders();
       const resp = await fetch(
         `/api/sms-credits/admin/orders/${encodeURIComponent(reference)}/recheck`,
-        { method: 'POST', headers }
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ organizationId: selectedOrgId }),
+        }
       );
       const json = await resp.json().catch(() => ({}));
       showToast(json?.message || `Recheck completed: ${json?.status || resp.status}`);
@@ -288,6 +394,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
     msg: SmsResoldMessage,
     outcome: 'delivered' | 'failed_refund'
   ) => {
+    if (!selectedOrgId) return;
     const note = (resolveNotes[msg.id] || '').trim();
     if (note.length < 3) {
       showToast('Enter a brief resolution note before confirming.');
@@ -295,12 +402,13 @@ export const SmsCreditsAdminPanel: React.FC = () => {
     }
     setResolvingId(msg.id);
     try {
+      const headers = await buildHeaders();
       const resp = await fetch(
         `/api/sms-credits/admin/messages/${encodeURIComponent(msg.id)}/resolve`,
         {
           method: 'POST',
           headers,
-          body: JSON.stringify({ outcome, note }),
+          body: JSON.stringify({ organizationId: selectedOrgId, outcome, note }),
         }
       );
       const json = await resp.json().catch(() => ({}));
@@ -320,18 +428,28 @@ export const SmsCreditsAdminPanel: React.FC = () => {
 
   const handleSaveBundle = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedOrgId) return;
     const creditsNum = Number.parseInt(bundleCredits, 10);
     const priceMinor = Math.round(Number.parseFloat(bundlePriceGhs) * 100);
-    if (!bundleCode.trim() || !bundleName.trim() || !Number.isInteger(creditsNum) || creditsNum <= 0 || !Number.isInteger(priceMinor) || priceMinor <= 0) {
+    if (
+      !bundleCode.trim() ||
+      !bundleName.trim() ||
+      !Number.isInteger(creditsNum) ||
+      creditsNum <= 0 ||
+      !Number.isInteger(priceMinor) ||
+      priceMinor <= 0
+    ) {
       showToast('Provide a valid bundle code, name, positive credits, and GHS price.');
       return;
     }
     setBundleBusy(true);
     try {
+      const headers = await buildHeaders();
       const resp = await fetch('/api/sms-credits/admin/bundles', {
         method: 'POST',
         headers,
         body: JSON.stringify({
+          organizationId: selectedOrgId,
           code: bundleCode.trim(),
           name: bundleName.trim(),
           credits: creditsNum,
@@ -353,12 +471,14 @@ export const SmsCreditsAdminPanel: React.FC = () => {
     }
   };
 
-  if (!isAdmin) {
+  if (!isCreator) {
     return (
       <div className="space-y-4">
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 shrink-0" />
-          <span>Admin controls require Administrator permissions. Showing your personal SMS Credits Wallet below.</span>
+          <span>
+            SMS pool and bundle pricing are managed exclusively by the Platform Creator. Showing your SMS Credits Wallet below.
+          </span>
         </div>
         <SmsCreditsWalletPanel />
       </div>
@@ -373,10 +493,26 @@ export const SmsCreditsAdminPanel: React.FC = () => {
             SMS Bundle Reselling &amp; Pool Console
           </h2>
           <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
-            Manage central Arkesel pool inventory, verified Paystack orders, manual allocations, and unknown delivery checks.
+            Creator-only reseller controls: supply Arkesel credits to churches, set bundle prices, allocate manually, and resolve unknown deliveries.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {organisations.length > 0 && (
+            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-semibold">
+              <Building2 className="w-3.5 h-3.5 text-[#6D5CF2]" />
+              <select
+                value={selectedOrgId}
+                onChange={(e) => setSelectedOrgId(e.target.value)}
+                className="bg-transparent focus:outline-none text-[#1D1B3A] dark:text-[#F2F2FA]"
+              >
+                {organisations.map((org) => (
+                  <option key={org.id} value={org.id}>
+                    {org.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <button
             type="button"
             onClick={() => setViewMode('admin')}
@@ -386,7 +522,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                 : 'bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border-[#E9EBF5] dark:border-[#2D2D55]'
             }`}
           >
-            Admin Pool
+            Reseller Pool
           </button>
           <button
             type="button"
@@ -417,56 +553,210 @@ export const SmsCreditsAdminPanel: React.FC = () => {
         <SmsCreditsWalletPanel />
       ) : (
         <>
-          {error && (
-            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300">
-              {error}
+          {/* Creator Live Arkesel Reseller Balance Overview */}
+          <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] flex items-center justify-center text-[#6D5CF2] dark:text-[#9D90FF]">
+                  <Wallet className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Creator Arkesel Reseller Balance
+                  </h3>
+                  <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                    Live SMS credits from your platform Arkesel account compared against credits already committed to churches.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {resellerBalance?.arkesel.source === 'platform_saved' && (
+                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                    Platform Gateway Key
+                  </span>
+                )}
+                {resellerBalance?.arkesel.source === 'platform_env' && (
+                  <span className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    Environment Key
+                  </span>
+                )}
+                {onOpenGateways && !resellerBalance?.arkesel.configured && !resellerLoading && (
+                  <button
+                    type="button"
+                    onClick={onOpenGateways}
+                    className="px-3 py-1.5 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold cursor-pointer"
+                  >
+                    Configure Arkesel Key
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={loadResellerBalance}
+                  disabled={resellerLoading}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${resellerLoading ? 'animate-spin' : ''}`} />
+                  Sync Live Balance
+                </button>
+              </div>
             </div>
-          )}
 
-          {data?.pool.isLowPool && (
-            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
-              <AlertTriangle className="w-4.5 h-4.5 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span>
-                <strong>Low Pool Alert:</strong> Available Arkesel pool balance ({data.pool.availableCredits.toLocaleString()}) is at or below the threshold ({data.pool.lowPoolThreshold.toLocaleString()}). Top up the pool after purchasing credits from Arkesel.
-              </span>
-            </div>
-          )}
+            {resellerError && (
+              <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300">
+                {resellerError}
+              </div>
+            )}
 
-          {/* KPI Summary */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-                Available Pool
+            {!resellerLoading && resellerBalance && !resellerBalance.arkesel.configured && (
+              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  No platform Arkesel API key is configured yet. Save your reseller Arkesel API key under <strong>SMS &amp; Email Gateways</strong> to display your live SMS credit balance here.
+                </span>
               </div>
-              <div className="text-2xl font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums mt-0.5">
-                {loading && !data ? '—' : (data?.pool.availableCredits ?? 0).toLocaleString()}
+            )}
+
+            {!resellerLoading && resellerBalance?.arkesel.configured && !resellerBalance.arkesel.ok && (
+              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  Live Arkesel balance check failed: {resellerBalance.arkesel.error || 'Unable to reach Arkesel API.'}
+                </span>
               </div>
-            </div>
-            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-                Reserved (Pending Orders)
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                  Live Arkesel SMS Balance
+                </div>
+                <div className="text-2xl font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums mt-0.5">
+                  {resellerLoading && !resellerBalance
+                    ? '—'
+                    : resellerBalance?.arkesel.ok && resellerBalance.arkesel.smsCredits !== null
+                    ? resellerBalance.arkesel.smsCredits.toLocaleString()
+                    : 'Not synced'}
+                </div>
+                <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 tabular-nums">
+                  {resellerBalance?.arkesel.mainBalance !== null && resellerBalance?.arkesel.mainBalance !== undefined
+                    ? `Wallet: ${resellerBalance.arkesel.currency} ${resellerBalance.arkesel.mainBalance.toFixed(2)}`
+                    : resellerBalance?.arkesel.fetchedAt
+                    ? `Checked ${new Date(resellerBalance.arkesel.fetchedAt).toLocaleTimeString()}`
+                    : 'Waiting for platform Arkesel key'}
+                </div>
               </div>
-              <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
-                {loading && !data ? '—' : (data?.pool.reservedCredits ?? 0).toLocaleString()}
+
+              <div className="rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                  Committed to Churches
+                </div>
+                <div className="text-2xl font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums mt-0.5">
+                  {resellerLoading && !resellerBalance
+                    ? '—'
+                    : (resellerBalance?.pools.totalCommittedCredits ?? 0).toLocaleString()}
+                </div>
+                <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 tabular-nums">
+                  {(resellerBalance?.pools.totalPoolAvailable ?? 0).toLocaleString()} in pools •{' '}
+                  {(resellerBalance?.pools.totalPoolReserved ?? 0).toLocaleString()} reserved •{' '}
+                  {(
+                    (resellerBalance?.pools.totalWalletPurchased ?? 0) +
+                    (resellerBalance?.pools.totalWalletManual ?? 0)
+                  ).toLocaleString()}{' '}
+                  in wallets
+                </div>
               </div>
-            </div>
-            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-                Unknown Deliveries
-              </div>
-              <div className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5">
-                {loading && !data ? '—' : (data?.unknownMessages.length ?? 0).toLocaleString()}
-              </div>
-            </div>
-            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-                Total Orders
-              </div>
-              <div className="text-2xl font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums mt-0.5">
-                {loading && !data ? '—' : (data?.orders.length ?? 0).toLocaleString()}
+
+              <div className="rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                  Available to Resell
+                </div>
+                <div
+                  className={`text-2xl font-extrabold tabular-nums mt-0.5 ${
+                    resellerBalance?.unallocatedCredits === null || resellerBalance?.unallocatedCredits === undefined
+                      ? 'text-[#1D1B3A] dark:text-[#F2F2FA]'
+                      : resellerBalance.unallocatedCredits < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-emerald-600 dark:text-emerald-400'
+                  }`}
+                >
+                  {resellerLoading && !resellerBalance
+                    ? '—'
+                    : resellerBalance?.unallocatedCredits !== null && resellerBalance?.unallocatedCredits !== undefined
+                    ? resellerBalance.unallocatedCredits.toLocaleString()
+                    : '—'}
+                </div>
+                <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
+                  {resellerBalance?.unallocatedCredits !== null &&
+                  resellerBalance?.unallocatedCredits !== undefined &&
+                  resellerBalance.unallocatedCredits < 0
+                    ? 'Over-committed — buy more credits from Arkesel.'
+                    : `Across ${resellerBalance?.pools.churchPoolsCount ?? 0} church pool(s)`}
+                </div>
               </div>
             </div>
           </div>
+
+          {!selectedOrgId ? (
+            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-8 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
+              Select a church organisation to manage its SMS credit pool, bundles, allocations, and ledger.
+            </div>
+          ) : (
+            <>
+              {error && (
+                <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300">
+                  {error}
+                </div>
+              )}
+
+              {data?.pool.isLowPool && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
+                  <AlertTriangle className="w-4.5 h-4.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    <strong>Low Pool Alert:</strong> Selected church&apos;s available pool balance ({data.pool.availableCredits.toLocaleString()}) is at or below the threshold ({data.pool.lowPoolThreshold.toLocaleString()}). Top up this church&apos;s pool from your Arkesel reseller balance.
+                  </span>
+                </div>
+              )}
+
+              {/* Selected Church KPI Summary */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                  Selected Church Pool
+                </div>
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Available Pool
+                    </div>
+                    <div className="text-2xl font-extrabold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums mt-0.5">
+                      {loading && !data ? '—' : (data?.pool.availableCredits ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Reserved (Pending Orders)
+                    </div>
+                    <div className="text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums mt-0.5">
+                      {loading && !data ? '—' : (data?.pool.reservedCredits ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Unknown Deliveries
+                    </div>
+                    <div className="text-2xl font-extrabold text-rose-600 dark:text-rose-400 tabular-nums mt-0.5">
+                      {loading && !data ? '—' : (data?.unknownMessages.length ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                  <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                      Total Orders
+                    </div>
+                    <div className="text-2xl font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums mt-0.5">
+                      {loading && !data ? '—' : (data?.orders.length ?? 0).toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              </div>
 
           {/* Sub-tabs */}
           <div className="flex flex-wrap gap-2">
@@ -475,7 +765,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
               { id: 'allocations' as const, label: 'Manual Allocations', icon: UserPlus },
               { id: 'orders' as const, label: `Orders (${data?.orders.length ?? 0})`, icon: CheckCircle2 },
               { id: 'unknown' as const, label: `Unknown Queue (${data?.unknownMessages.length ?? 0})`, icon: HelpCircle },
-              { id: 'bundles' as const, label: 'Bundles', icon: Settings2 },
+              { id: 'bundles' as const, label: 'Bundles & Pricing', icon: Settings2 },
               { id: 'ledger' as const, label: 'Ledger', icon: ShieldAlert },
             ].map((item) => {
               const Icon = item.icon;
@@ -551,7 +841,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
                 >
                   {topupBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                  Top Up Central Pool
+                  Top Up Church Pool
                 </button>
               </form>
 
@@ -623,7 +913,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
               >
                 <div>
                   <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
-                    Target User
+                    Church Admin / User
                   </label>
                   {orgUsers.length > 0 ? (
                     <select
@@ -632,10 +922,10 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                       className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
                       required
                     >
-                      <option value="">Choose user...</option>
+                      <option value="">Choose account...</option>
                       {orgUsers.map((u) => (
                         <option key={u.id} value={u.id}>
-                          {u.name || u.email || u.id} ({u.role || 'member'})
+                          {u.name || u.email || u.id} ({u.role || 'admin'})
                         </option>
                       ))}
                     </select>
@@ -644,7 +934,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                       type="text"
                       value={allocUserId}
                       onChange={(e) => setAllocUserId(e.target.value)}
-                      placeholder="User ID"
+                      placeholder="User / Admin ID"
                       className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
                       required
                     />
@@ -697,7 +987,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                         <th className="px-4 py-2.5 font-semibold">Unused</th>
                         <th className="px-4 py-2.5 font-semibold">Reversed</th>
                         <th className="px-4 py-2.5 font-semibold">Reason</th>
-                        <th className="px-4 py-2.5 font-semibold">Admin</th>
+                        <th className="px-4 py-2.5 font-semibold">Creator</th>
                         <th className="px-4 py-2.5 font-semibold text-right">Action</th>
                       </tr>
                     </thead>
@@ -705,7 +995,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                       {(data?.allocations || []).length === 0 ? (
                         <tr>
                           <td colSpan={7} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
-                            No manual allocations recorded yet.
+                            No manual allocations recorded yet for this church.
                           </td>
                         </tr>
                       ) : (
@@ -765,7 +1055,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                     {(data?.orders || []).length === 0 ? (
                       <tr>
                         <td colSpan={6} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
-                          No bundle orders yet.
+                          No bundle orders yet for this church.
                         </td>
                       </tr>
                     ) : (
@@ -959,7 +1249,7 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                     {(data?.ledger || []).length === 0 ? (
                       <tr>
                         <td colSpan={7} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
-                          Ledger is empty.
+                          Ledger is empty for this church.
                         </td>
                       </tr>
                     ) : (
@@ -992,6 +1282,8 @@ export const SmsCreditsAdminPanel: React.FC = () => {
                 </table>
               </div>
             </div>
+          )}
+            </>
           )}
         </>
       )}

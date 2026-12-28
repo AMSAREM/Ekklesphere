@@ -1638,6 +1638,74 @@ class SmsCreditsStore {
       return { pool, bundles, orders, allocations, unknownMessages, recentMessages, ledger };
     });
   }
+
+  /**
+   * Aggregates SMS credits currently committed across all churches (available pools,
+   * pending order reservations, and unspent user wallet balances) so the Platform Creator
+   * can compare total reseller commitments against their live Arkesel SMS balance.
+   */
+  public async getGlobalResellerSummary(): Promise<{
+    totalPoolAvailable: number;
+    totalPoolReserved: number;
+    totalWalletPurchased: number;
+    totalWalletManual: number;
+    totalCommittedCredits: number;
+    churchPoolsCount: number;
+  }> {
+    if (this.supabase) {
+      const [{ data: poolsData, error: poolsError }, { data: walletsData, error: walletsError }] =
+        await Promise.all([
+          this.supabase.from('sms_credit_pool').select('organization_id, available_credits, reserved_credits'),
+          this.supabase.from('sms_wallets').select('purchased_credits, manual_credits'),
+        ]);
+      if (poolsError) throw translateRpcError(poolsError);
+      if (walletsError) throw translateRpcError(walletsError);
+
+      let totalPoolAvailable = 0;
+      let totalPoolReserved = 0;
+      for (const row of poolsData || []) {
+        totalPoolAvailable += Number(row.available_credits ?? 0);
+        totalPoolReserved += Number(row.reserved_credits ?? 0);
+      }
+      let totalWalletPurchased = 0;
+      let totalWalletManual = 0;
+      for (const row of walletsData || []) {
+        totalWalletPurchased += Number(row.purchased_credits ?? 0);
+        totalWalletManual += Number(row.manual_credits ?? 0);
+      }
+      return {
+        totalPoolAvailable,
+        totalPoolReserved,
+        totalWalletPurchased,
+        totalWalletManual,
+        totalCommittedCredits:
+          totalPoolAvailable + totalPoolReserved + totalWalletPurchased + totalWalletManual,
+        churchPoolsCount: (poolsData || []).length,
+      };
+    }
+
+    let totalPoolAvailable = 0;
+    let totalPoolReserved = 0;
+    for (const p of this.pools.values()) {
+      totalPoolAvailable += p.availableCredits;
+      totalPoolReserved += p.reservedCredits;
+    }
+    let totalWalletPurchased = 0;
+    let totalWalletManual = 0;
+    for (const w of this.wallets.values()) {
+      totalWalletPurchased += w.purchasedCredits;
+      totalWalletManual += w.manualCredits;
+    }
+    return {
+      totalPoolAvailable,
+      totalPoolReserved,
+      totalWalletPurchased,
+      totalWalletManual,
+      totalCommittedCredits:
+        totalPoolAvailable + totalPoolReserved + totalWalletPurchased + totalWalletManual,
+      churchPoolsCount: this.pools.size,
+    };
+  }
 }
 
 export const smsCreditsStore = new SmsCreditsStore();

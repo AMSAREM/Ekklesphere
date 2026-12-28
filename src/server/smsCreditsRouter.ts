@@ -9,7 +9,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
-import { requireRoles, requireUser, type ChurchRole } from '../../lib/auth.ts';
+import { isCreatorClaim, requireCreator, requireUser } from '../../lib/auth.ts';
 import { enforceOrganizationScope } from '../middleware/organizationMiddleware.ts';
 import {
   calculateSmsSegments,
@@ -27,8 +27,11 @@ import {
 } from './smsCreditsService.ts';
 import { SmsCreditsError, smsCreditsStore } from './smsCreditsStore.ts';
 import { platformStore } from './platformStore.ts';
+import { fetchArkeselBalanceDetails } from './communicationsService.ts';
 
 type FetchHook = typeof fetch | undefined;
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 let overrideArkeselFetch: FetchHook;
 let overridePaystackFetch: FetchHook;
@@ -47,15 +50,11 @@ export function resetSmsCreditsTestFetchers(): void {
   overridePaystackFetch = undefined;
 }
 
-function requireAuthRoleLocal(...allowedRoles: ChurchRole[]) {
-  const roleGuard = requireRoles(...allowedRoles);
-  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    await requireUser(req, res, async () => {
-      roleGuard(req, res, async () => {
-        await enforceOrganizationScope(req, res, next);
-      });
-    });
-  };
+/** Strict Creator-only guard — church admins and members are rejected with 403. */
+function requireCreatorAuth(req: Request, res: Response, next: NextFunction): void {
+  requireUser(req, res, () => {
+    requireCreator(req, res, next);
+  });
 }
 
 function getOrgId(req: Request): string {
@@ -66,6 +65,27 @@ function getOrgId(req: Request): string {
 
 function getUserId(req: Request): string {
   return String(req.user?.id || '').trim();
+}
+
+/**
+ * Resolves the target church organisation for a Creator-only endpoint.
+ * Accepts query/body `organizationId` (validated UUID), falling back to the creator's org if present.
+ */
+function resolveCreatorTargetOrgId(req: Request, bodyOrgId?: string): string | null {
+  const queryOrg =
+    typeof req.query?.organizationId === 'string'
+      ? req.query.organizationId.trim().toLowerCase()
+      : '';
+  const candidate = (bodyOrgId || queryOrg || getOrgId(req)).trim().toLowerCase();
+  if (!candidate) return null;
+  if (!UUID_REGEX.test(candidate)) {
+    throw new SmsCreditsError(
+      'INVALID_ORGANIZATION_ID',
+      'Target organizationId must be a valid UUID.',
+      400
+    );
+  }
+  return candidate;
 }
 
 async function resolveTenantPaystackKeys(orgId: string): Promise<{
@@ -88,20 +108,44 @@ async function resolveTenantPaystackKeys(orgId: string): Promise<{
   };
 }
 
-async function resolveTenantArkeselKey(orgId: string): Promise<{
+async function resolvePlatformResellerArkeselKey(): Promise<{
   apiKey: string;
-  source: string;
+  source: 'platform_saved' | 'platform_env' | 'none';
 }> {
   try {
-    const resolved = await platformStore.getResolvedArkeselApiKey(orgId);
-    if (resolved?.apiKey) return resolved;
+    // Deliberately omit fallbackOrgId so a church's private Arkesel key is never mistaken for the Creator's reseller account.
+    const resolved = await platformStore.getResolvedPlatformArkeselConfig();
+    if (resolved?.apiKey && (resolved.source === 'platform_saved' || resolved.source === 'platform_env')) {
+      return { apiKey: resolved.apiKey, source: resolved.source };
+    }
   } catch {
-    // Fallback to environment key when tenant store/database is unavailable (preview/tests).
+    // Fallback to environment key when platform store/database is unavailable (preview/tests).
   }
   const envKey = (process.env.ARKESEL_API_KEY || '').trim();
   return {
     apiKey: envKey,
     source: envKey ? 'platform_env' : 'none',
+  };
+}
+
+async function resolveTenantArkeselKey(orgId: string): Promise<{
+  apiKey: string;
+  source: string;
+}> {
+  // Prefer the Creator's reseller Arkesel account (platform_saved -> platform_env) for resold SMS credits.
+  const reseller = await resolvePlatformResellerArkeselKey();
+  if (reseller.apiKey) {
+    return reseller;
+  }
+  try {
+    const resolved = await platformStore.getResolvedArkeselApiKey(orgId);
+    if (resolved?.apiKey) return resolved;
+  } catch {
+    // Fallback to none when tenant store/database is unavailable (preview/tests).
+  }
+  return {
+    apiKey: '',
+    source: 'none',
   };
 }
 
@@ -156,6 +200,7 @@ const sendSmsSchema = z
   .strict();
 
 const topupPoolSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
   credits: z.number().int().positive('Credits must be a positive whole number').max(10_000_000),
   reason: z.string().trim().min(3, 'Reason is required').max(280),
   reference: z.string().trim().max(140).optional(),
@@ -163,12 +208,14 @@ const topupPoolSchema = z.object({
 });
 
 const updateSettingsSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
   lowPoolThreshold: z.number().int().min(0).max(10_000_000).optional(),
   dailyUserCap: z.number().int().positive().max(1_000_000).nullable().optional(),
   defaultSenderId: z.string().trim().min(1).max(11).nullable().optional(),
 });
 
 const upsertBundleSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
   code: z
     .string()
     .trim()
@@ -185,6 +232,7 @@ const upsertBundleSchema = z.object({
 });
 
 const manualAllocationSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
   userId: z.string().trim().min(1, 'Target user ID is required').max(140),
   credits: z.number().int().positive('Credits must be a positive whole number').max(1_000_000),
   reason: z.string().trim().min(3, 'Allocation reason is required').max(280),
@@ -192,12 +240,18 @@ const manualAllocationSchema = z.object({
 });
 
 const reverseAllocationSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
   credits: z.number().int().positive('Reversal credits must be a positive whole number').max(1_000_000),
   reason: z.string().trim().min(3, 'Reversal reason is required').max(280),
   requestKey: z.string().trim().min(8, 'Unique request key is required').max(140),
 });
 
+const recheckOrderSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
+});
+
 const resolveUnknownSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
   outcome: z.enum(['delivered', 'failed_refund']),
   note: z.string().trim().min(3, 'Resolution note is required').max(400),
 });
@@ -310,7 +364,7 @@ async function verifyAndSettleOrder(params: {
     };
   }
 
-  // Pending / abandoned-unclear / awaiting bank response -> keep reserved
+  // Pending / unclear -> keep reserved
   return {
     status: 'pending',
     message: verify.message || 'Payment is still pending confirmation; credits remain reserved.',
@@ -323,7 +377,6 @@ export function createSmsCreditsRouter(options?: {
   paystackFetch?: typeof fetch;
 }): Router {
   const router = Router();
-  const isAdmin = requireAuthRoleLocal('admin', 'super_admin', 'creator');
 
   const maxPerMin = Math.max(
     1,
@@ -417,7 +470,7 @@ export function createSmsCreditsRouter(options?: {
   });
 
   // =========================================================================
-  // AUTHENTICATED USER ROUTES (userId ALWAYS taken from req.user.id)
+  // AUTHENTICATED CHURCH / USER BUYER ROUTES (userId ALWAYS from req.user.id)
   // =========================================================================
   router.get('/me', requireUser, enforceOrganizationScope, async (req: Request, res: Response) => {
     try {
@@ -524,7 +577,6 @@ export function createSmsCreditsRouter(options?: {
         });
 
         if (!init.ok || !init.authorizationUrl) {
-          // If Paystack is definitively not configured, release reservation right away so pool isn't locked
           if (!init.configured) {
             await smsCreditsStore.failOrderAndRelease({
               orgId,
@@ -537,7 +589,6 @@ export function createSmsCreditsRouter(options?: {
             });
           }
 
-          // Unclear/network failure during init -> keep reservation so it can be rechecked or retried safely
           return res.status(502).json({
             error: init.error || 'paystack_init_failed',
             message: init.message,
@@ -581,9 +632,7 @@ export function createSmsCreditsRouter(options?: {
           return res.status(404).json({ error: 'order_not_found', message: 'Order not found.' });
         }
 
-        const role = String(req.user?.role || '').toLowerCase();
-        const isAdminRole = role === 'admin' || role === 'super_admin' || role === 'creator';
-        if (existing.userId !== userId && !isAdminRole) {
+        if (existing.userId !== userId && !isCreatorClaim(req.user)) {
           return res.status(403).json({
             error: 'forbidden',
             message: 'You can only verify your own SMS bundle orders.',
@@ -642,8 +691,6 @@ export function createSmsCreditsRouter(options?: {
         const senderId = normalizeArkeselSenderId(parsed.data.senderId || pool.defaultSenderId);
         const sandbox = resolveServerArkeselSandbox();
 
-        // Step 1: Atomically record pending message, enforce daily cap & balance >= segments,
-        // debit manual FIFO first then purchased, and write ledger entry.
         const prepared = await smsCreditsStore.prepareSendAndDebit({
           orgId,
           userId,
@@ -656,7 +703,6 @@ export function createSmsCreditsRouter(options?: {
           idempotencyKey: parsed.data.requestKey,
         });
 
-        // Duplicate request key -> return original message without charging or calling Arkesel again
         if (prepared.duplicate) {
           return res.status(200).json({
             duplicate: true,
@@ -665,7 +711,6 @@ export function createSmsCreditsRouter(options?: {
           });
         }
 
-        // Step 2: Call Arkesel API v2 strictly from backend
         const resolvedKey = await resolveTenantArkeselKey(orgId);
         const arkeselResult = await sendResoldArkeselSms({
           recipient: normalizedRecipient,
@@ -676,7 +721,6 @@ export function createSmsCreditsRouter(options?: {
           fetchImpl: options?.arkeselFetch || overrideArkeselFetch,
         });
 
-        // Step 3: Persist outcome — refund once ONLY on definite rejection; never on unknown
         const finalized = await smsCreditsStore.finalizeSendResult({
           orgId,
           messageId: prepared.message.id,
@@ -709,11 +753,84 @@ export function createSmsCreditsRouter(options?: {
   );
 
   // =========================================================================
-  // ADMIN-ONLY ROUTES (pool, bundles, manual allocations, unknown resolution)
+  // CREATOR-ONLY RESELLER ROUTES (Creator sells SMS credits to churches)
+  // Church admins, pastors, and members receive 403 Forbidden.
   // =========================================================================
-  router.get('/admin/overview', isAdmin, async (req: Request, res: Response) => {
+  router.get('/admin/reseller-balance', requireCreatorAuth, async (_req: Request, res: Response) => {
     try {
-      const orgId = getOrgId(req);
+      const [keyInfo, pools] = await Promise.all([
+        resolvePlatformResellerArkeselKey(),
+        smsCreditsStore.getGlobalResellerSummary(),
+      ]);
+      const arkeselResult = keyInfo.apiKey
+        ? await fetchArkeselBalanceDetails({
+            apiKey: keyInfo.apiKey,
+            fetchImpl: options?.arkeselFetch || overrideArkeselFetch,
+          })
+        : {
+            ok: false,
+            configured: false,
+            smsCredits: null,
+            mainBalance: null,
+            currency: 'GHS',
+            fetchedAt: null,
+            error: null,
+          };
+
+      const unallocatedCredits =
+        arkeselResult.ok && typeof arkeselResult.smsCredits === 'number'
+          ? arkeselResult.smsCredits - pools.totalCommittedCredits
+          : null;
+
+      return res.status(200).json({
+        arkesel: {
+          ...arkeselResult,
+          source: keyInfo.source,
+        },
+        pools,
+        unallocatedCredits,
+      });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  router.get('/admin/users', requireCreatorAuth, async (req: Request, res: Response) => {
+    try {
+      const orgId = resolveCreatorTargetOrgId(req);
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
+      try {
+        const creds = await platformStore.listOrganisationAdminCredentials(orgId);
+        const users = creds.map((c) => ({
+          id: c.id,
+          name: c.fullName,
+          email: c.email || undefined,
+          role: c.role,
+          status: c.status,
+        }));
+        return res.status(200).json({ organizationId: orgId, users });
+      } catch {
+        return res.status(200).json({ organizationId: orgId, users: [] });
+      }
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  router.get('/admin/overview', requireCreatorAuth, async (req: Request, res: Response) => {
+    try {
+      const orgId = resolveCreatorTargetOrgId(req);
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
       const overview = await smsCreditsStore.getAdminOverview(orgId);
       return res.status(200).json(overview);
     } catch (err) {
@@ -721,7 +838,7 @@ export function createSmsCreditsRouter(options?: {
     }
   });
 
-  router.post('/admin/pool/topup', isAdmin, async (req: Request, res: Response) => {
+  router.post('/admin/pool/topup', requireCreatorAuth, async (req: Request, res: Response) => {
     try {
       const parsed = topupPoolSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -730,7 +847,13 @@ export function createSmsCreditsRouter(options?: {
           message: parsed.error.issues[0]?.message || 'Invalid pool top-up payload.',
         });
       }
-      const orgId = getOrgId(req);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
       const adminId = getUserId(req);
       const result = await smsCreditsStore.topupPool({
         orgId,
@@ -746,7 +869,7 @@ export function createSmsCreditsRouter(options?: {
     }
   });
 
-  router.patch('/admin/settings', isAdmin, async (req: Request, res: Response) => {
+  router.patch('/admin/settings', requireCreatorAuth, async (req: Request, res: Response) => {
     try {
       const parsed = updateSettingsSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -755,15 +878,25 @@ export function createSmsCreditsRouter(options?: {
           message: parsed.error.issues[0]?.message || 'Invalid SMS credit settings.',
         });
       }
-      const orgId = getOrgId(req);
-      const pool = await smsCreditsStore.updatePoolSettings(orgId, parsed.data);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
+      const pool = await smsCreditsStore.updatePoolSettings(orgId, {
+        lowPoolThreshold: parsed.data.lowPoolThreshold,
+        dailyUserCap: parsed.data.dailyUserCap,
+        defaultSenderId: parsed.data.defaultSenderId,
+      });
       return res.status(200).json({ pool });
     } catch (err) {
       return handleError(res, err);
     }
   });
 
-  router.post('/admin/bundles', isAdmin, async (req: Request, res: Response) => {
+  router.post('/admin/bundles', requireCreatorAuth, async (req: Request, res: Response) => {
     try {
       const parsed = upsertBundleSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -772,15 +905,30 @@ export function createSmsCreditsRouter(options?: {
           message: parsed.error.issues[0]?.message || 'Invalid bundle configuration.',
         });
       }
-      const orgId = getOrgId(req);
-      const bundle = await smsCreditsStore.upsertBundle(orgId, parsed.data);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
+      const bundle = await smsCreditsStore.upsertBundle(orgId, {
+        code: parsed.data.code,
+        name: parsed.data.name,
+        description: parsed.data.description,
+        credits: parsed.data.credits,
+        priceMinor: parsed.data.priceMinor,
+        currency: parsed.data.currency,
+        isActive: parsed.data.isActive,
+        sortOrder: parsed.data.sortOrder,
+      });
       return res.status(200).json({ bundle });
     } catch (err) {
       return handleError(res, err);
     }
   });
 
-  router.post('/admin/allocations', isAdmin, async (req: Request, res: Response) => {
+  router.post('/admin/allocations', requireCreatorAuth, async (req: Request, res: Response) => {
     try {
       const parsed = manualAllocationSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -789,7 +937,13 @@ export function createSmsCreditsRouter(options?: {
           message: parsed.error.issues[0]?.message || 'Invalid manual allocation payload.',
         });
       }
-      const orgId = getOrgId(req);
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
       const adminId = getUserId(req);
       const result = await smsCreditsStore.allocateManualCredits({
         orgId,
@@ -806,71 +960,108 @@ export function createSmsCreditsRouter(options?: {
     }
   });
 
-  router.post('/admin/allocations/:id/reverse', isAdmin, async (req: Request, res: Response) => {
-    try {
-      const parsed = reverseAllocationSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return res.status(400).json({
-          error: 'validation_error',
-          message: parsed.error.issues[0]?.message || 'Invalid reversal payload.',
+  router.post(
+    '/admin/allocations/:id/reverse',
+    requireCreatorAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = reverseAllocationSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Invalid reversal payload.',
+          });
+        }
+        const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+        if (!orgId) {
+          return res.status(400).json({
+            error: 'organization_required',
+            message: 'Select a target church organisation.',
+          });
+        }
+        const adminId = getUserId(req);
+        const allocationId = String(req.params.id || '').trim();
+        const result = await smsCreditsStore.reverseManualAllocation({
+          orgId,
+          adminId,
+          allocationId,
+          credits: parsed.data.credits,
+          reason: parsed.data.reason,
+          idempotencyKey: parsed.data.requestKey,
         });
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
       }
-      const orgId = getOrgId(req);
-      const adminId = getUserId(req);
-      const allocationId = String(req.params.id || '').trim();
-      const result = await smsCreditsStore.reverseManualAllocation({
-        orgId,
-        adminId,
-        allocationId,
-        credits: parsed.data.credits,
-        reason: parsed.data.reason,
-        idempotencyKey: parsed.data.requestKey,
-      });
-      return res.status(result.duplicate ? 200 : 200).json(result);
-    } catch (err) {
-      return handleError(res, err);
     }
-  });
+  );
 
-  router.post('/admin/orders/:reference/recheck', isAdmin, async (req: Request, res: Response) => {
-    try {
-      const orgId = getOrgId(req);
-      const reference = String(req.params.reference || '').trim();
-      const result = await verifyAndSettleOrder({
-        orgId,
-        reference,
-        paystackFetch: options?.paystackFetch,
-      });
-      return res.status(result.status === 'mismatch' ? 400 : 200).json(result);
-    } catch (err) {
-      return handleError(res, err);
-    }
-  });
-
-  router.post('/admin/messages/:id/resolve', isAdmin, async (req: Request, res: Response) => {
-    try {
-      const parsed = resolveUnknownSchema.safeParse(req.body);
-      if (!parsed.success) {
-        return res.status(400).json({
-          error: 'validation_error',
-          message: parsed.error.issues[0]?.message || 'Invalid resolution payload.',
+  router.post(
+    '/admin/orders/:reference/recheck',
+    requireCreatorAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = recheckOrderSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Invalid recheck payload.',
+          });
+        }
+        const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+        if (!orgId) {
+          return res.status(400).json({
+            error: 'organization_required',
+            message: 'Select a target church organisation.',
+          });
+        }
+        const reference = String(req.params.reference || '').trim();
+        const result = await verifyAndSettleOrder({
+          orgId,
+          reference,
+          paystackFetch: options?.paystackFetch,
         });
+        return res.status(result.status === 'mismatch' ? 400 : 200).json(result);
+      } catch (err) {
+        return handleError(res, err);
       }
-      const orgId = getOrgId(req);
-      const adminId = getUserId(req);
-      const messageId = String(req.params.id || '').trim();
-      const result = await smsCreditsStore.resolveUnknownMessage({
-        orgId,
-        adminId,
-        messageId,
-        outcome: parsed.data.outcome,
-        note: parsed.data.note,
-      });
-      return res.status(200).json(result);
-    } catch (err) {
-      return handleError(res, err);
     }
-  });
+  );
+
+  router.post(
+    '/admin/messages/:id/resolve',
+    requireCreatorAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = resolveUnknownSchema.safeParse(req.body);
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Invalid resolution payload.',
+          });
+        }
+        const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+        if (!orgId) {
+          return res.status(400).json({
+            error: 'organization_required',
+            message: 'Select a target church organisation.',
+          });
+        }
+        const adminId = getUserId(req);
+        const messageId = String(req.params.id || '').trim();
+        const result = await smsCreditsStore.resolveUnknownMessage({
+          orgId,
+          adminId,
+          messageId,
+          outcome: parsed.data.outcome,
+          note: parsed.data.note,
+        });
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
 
   return router;
 }

@@ -66,7 +66,7 @@ import { ServiceQrModal, ServiceQrTarget } from './ServiceQrModal';
 import { PastoralCareMonitorPanel } from './PastoralCareMonitorPanel';
 import { ProgramOutlinesPanel } from './ProgramOutlinesPanel';
 import { AnnualCalendarPanel } from './AnnualCalendarPanel';
-import { SmsCreditsAdminPanel } from './SmsCreditsAdminPanel';
+import { SmsCreditsWalletPanel } from '../sms/SmsCreditsWalletPanel';
 import { buildEventReminderMessage } from '../../shared/annualCalendar';
 import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
 import { ChurchGroupCategory, Person } from '../../types/ekklesphere';
@@ -3129,7 +3129,7 @@ export const AdminDashboard: React.FC = () => {
 
         {activeTab === 'sms_credits' && (
           <div className="mt-4">
-            <SmsCreditsAdminPanel />
+            <SmsCreditsWalletPanel />
           </div>
         )}
 

@@ -6,6 +6,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import { PlatformGatewaysPanel } from './PlatformGatewaysPanel';
+import { SmsCreditsAdminPanel } from '../admin/SmsCreditsAdminPanel';
 import { ProvisionOrganisationModal } from './ProvisionOrganisationModal';
 import { IssueLicenseModal, LicenseActionModal } from './LicensingModals';
 import {
@@ -70,6 +71,7 @@ import {
   Send,
   Phone,
   MessageSquare,
+  Wallet,
 } from 'lucide-react';
 import type {
   ConsoleAlert,
@@ -314,6 +316,7 @@ export const CreatorsPanel: React.FC = () => {
     | 'landing_leads'
     | 'landing_cms'
     | 'gateways'
+    | 'sms_credits'
     | 'profile';
 
   const [activeTab, setActiveTab] = useState<ConsoleTab>('dashboard');
@@ -1749,6 +1752,7 @@ export const CreatorsPanel: React.FC = () => {
     },
     { id: 'landing_cms', label: 'Landing Page CMS', icon: Globe2 },
     { id: 'gateways', label: 'SMS & Email Gateways', icon: Send },
+    { id: 'sms_credits', label: 'SMS Credits & Bundles', icon: Wallet },
     { id: 'profile', label: 'Profile & Sign Out', icon: User },
   ];
 
@@ -4672,6 +4676,18 @@ export const CreatorsPanel: React.FC = () => {
             getConsoleHeaders={getConsoleHeaders}
             showToast={showToast}
             defaultTestEmail={currentUser?.email || ''}
+          />
+        )}
+
+        {/* ============================================================== */}
+        {/* MODULE 11c: SMS BUNDLE RESELLING & CREDIT POOLS (CREATOR-ONLY) */}
+        {/* ============================================================== */}
+        {activeTab === 'sms_credits' && (
+          <SmsCreditsAdminPanel
+            organisations={activeOrganisations.map((org) => ({ id: org.id, name: org.name }))}
+            defaultOrganizationId={activeOrganisations[0]?.id}
+            getAuthHeaders={getConsoleHeaders}
+            onOpenGateways={() => setActiveTab('gateways')}
           />
         )}
 
