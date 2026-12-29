@@ -795,8 +795,8 @@ export const AddServiceModal = React.memo<AddServiceModalProps>(
                                 }`}
                               >
                                 {communicationStatus?.resendConfigured
-                                  ? 'Resend ready'
-                                  : 'Gateway key needed'}
+                                  ? 'Email ready'
+                                  : 'Unavailable'}
                               </p>
                             </button>
                           </div>
@@ -1532,7 +1532,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
         channel === 'sms'
           ? ` via ${smsGatewayProvider || 'Arkesel SMS'} (${effectiveSenderId})`
           : channel === 'email'
-          ? ` via Resend Email (${effectiveFromName})`
+          ? ` via Email (${effectiveFromName})`
           : '';
       onNotify(
         `Broadcast queued via ${channel.toUpperCase()}${routeHint} to ${recipientCount} recipient${recipientCount === 1 ? '' : 's'} (${audience}).`
@@ -1715,7 +1715,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                         ) : (
                           <AlertCircle className="w-3 h-3" />
                         )}
-                        {communicationStatus?.resendConfigured ? 'Resend API Ready' : 'Key Needed'}
+                        {communicationStatus?.resendConfigured ? 'Email Ready' : 'Unavailable'}
                       </span>
                       <span className="truncate">
                         {effectiveFromName} ({effectiveFromEmail})
@@ -1815,7 +1815,7 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                 <div className="mt-2 p-2.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-1.5 tabular-nums">
                   <div className="flex items-center justify-between gap-2 text-[10px]">
                     <span className="font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-                      Resend Email Snapshot
+                      Email Delivery Snapshot
                     </span>
                     {onRefreshResendOverview && (
                       <button
@@ -1839,10 +1839,10 @@ export const BroadcastModal = React.memo<BroadcastModalProps>(
                       <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">Domains</div>
                       <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
                         {resendOverview?.permissionScope === 'sending_only'
-                          ? 'Sending Key'
+                          ? 'Active'
                           : resendOverview?.verifiedDomains && resendOverview.verifiedDomains.length > 0
                           ? `${resendOverview.verifiedDomains.length} verified`
-                          : 'onboarding'}
+                          : 'Default'}
                       </div>
                     </div>
                     <div>

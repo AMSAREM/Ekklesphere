@@ -470,23 +470,71 @@ export function createSmsCreditsRouter(options?: {
   });
 
   // =========================================================================
-  // AUTHENTICATED CHURCH / USER BUYER ROUTES (userId ALWAYS from req.user.id)
+  // AUTHENTICATED CHURCH ADMINISTRATIVE ROUTES (Shared Church SMS Pool)
+  // Credits belong to the church's shared pool for administrative roles —
+  // not assigned to individual users. Regular members receive 403 Forbidden.
   // =========================================================================
-  router.get('/me', requireUser, enforceOrganizationScope, async (req: Request, res: Response) => {
-    try {
-      const orgId = getOrgId(req);
-      const userId = getUserId(req);
-      const overview = await smsCreditsStore.getUserOverview(orgId, userId);
-      return res.status(200).json(overview);
-    } catch (err) {
-      return handleError(res, err);
+  const canUseChurchSmsPool = (req: Request): boolean => {
+    if (isCreatorClaim(req.user)) return true;
+    const role = String(req.user?.role || '').toLowerCase();
+    return (
+      role === 'admin' ||
+      role === 'pastor' ||
+      role === 'finance' ||
+      role === 'super_admin' ||
+      role === 'creator'
+    );
+  };
+
+  const requireChurchSmsAdmin = (req: Request, res: Response, next: NextFunction) => {
+    if (!canUseChurchSmsPool(req)) {
+      return res.status(403).json({
+        error: 'forbidden',
+        message:
+          'SMS credits are managed as a shared church pool for administrative roles (Admin, Pastor, Finance).',
+      });
     }
-  });
+    return next();
+  };
+
+  router.get(
+    '/me',
+    requireUser,
+    enforceOrganizationScope,
+    requireChurchSmsAdmin,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = getOrgId(req);
+        const userId = getUserId(req);
+        const overview = await smsCreditsStore.getUserOverview(orgId, userId, { orgWide: true });
+        return res.status(200).json(overview);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  router.get(
+    '/pool',
+    requireUser,
+    enforceOrganizationScope,
+    requireChurchSmsAdmin,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = getOrgId(req);
+        const pool = await smsCreditsStore.getPoolSummary(orgId);
+        return res.status(200).json({ pool });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
 
   router.get(
     '/bundles',
     requireUser,
     enforceOrganizationScope,
+    requireChurchSmsAdmin,
     async (req: Request, res: Response) => {
       try {
         const orgId = getOrgId(req);
@@ -518,6 +566,7 @@ export function createSmsCreditsRouter(options?: {
     '/orders',
     requireUser,
     enforceOrganizationScope,
+    requireChurchSmsAdmin,
     async (req: Request, res: Response) => {
       try {
         const parsed = createOrderSchema.safeParse(req.body);
@@ -618,10 +667,10 @@ export function createSmsCreditsRouter(options?: {
     '/orders/:reference/verify',
     requireUser,
     enforceOrganizationScope,
+    requireChurchSmsAdmin,
     async (req: Request, res: Response) => {
       try {
         const orgId = getOrgId(req);
-        const userId = getUserId(req);
         const reference = String(req.params.reference || '').trim();
         if (!reference) {
           return res.status(400).json({ error: 'invalid_reference', message: 'Reference required.' });
@@ -630,13 +679,6 @@ export function createSmsCreditsRouter(options?: {
         const existing = await smsCreditsStore.getOrderByReference(orgId, reference);
         if (!existing) {
           return res.status(404).json({ error: 'order_not_found', message: 'Order not found.' });
-        }
-
-        if (existing.userId !== userId && !isCreatorClaim(req.user)) {
-          return res.status(403).json({
-            error: 'forbidden',
-            message: 'You can only verify your own SMS bundle orders.',
-          });
         }
 
         const result = await verifyAndSettleOrder({
@@ -657,6 +699,7 @@ export function createSmsCreditsRouter(options?: {
     '/send',
     requireUser,
     enforceOrganizationScope,
+    requireChurchSmsAdmin,
     perUserSendLimiter,
     async (req: Request, res: Response) => {
       try {
@@ -701,6 +744,7 @@ export function createSmsCreditsRouter(options?: {
           segments: estimate.segments,
           sandbox,
           idempotencyKey: parsed.data.requestKey,
+          debitFromPool: true,
         });
 
         if (prepared.duplicate) {
@@ -708,6 +752,7 @@ export function createSmsCreditsRouter(options?: {
             duplicate: true,
             message: prepared.message,
             wallet: prepared.wallet,
+            pool: prepared.pool || (await smsCreditsStore.getPoolSummary(orgId)),
           });
         }
 
@@ -745,6 +790,7 @@ export function createSmsCreditsRouter(options?: {
           outcome: arkeselResult.outcome,
           message: finalized.message,
           wallet: finalized.wallet || (await smsCreditsStore.getUserWallet(orgId, userId)),
+          pool: finalized.pool || (await smsCreditsStore.getPoolSummary(orgId)),
         });
       } catch (err) {
         return handleError(res, err);

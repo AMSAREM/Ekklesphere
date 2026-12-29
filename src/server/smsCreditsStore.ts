@@ -131,6 +131,7 @@ function mapMessageRow(r: any): SmsResoldMessage {
     creditsCharged: Number(r.credits_charged),
     manualCreditsUsed: Number(r.manual_credits_used ?? 0),
     purchasedCreditsUsed: Number(r.purchased_credits_used ?? 0),
+    debitSource: r.debit_source === 'pool' ? 'pool' : 'wallet',
     status: r.status,
     arkeselMessageId: r.arkesel_message_id ?? null,
     sandbox: Boolean(r.sandbox),
@@ -585,19 +586,27 @@ class SmsCreditsStore {
     return this.withOrgLock(orgId, () => ({ ...this.ensureWalletMem(orgId, userId) }));
   }
 
-  public async getUserDailyUsage(orgId: string, userId: string): Promise<number> {
+  public async getUserDailyUsage(
+    orgId: string,
+    userId: string,
+    options?: { orgWide?: boolean }
+  ): Promise<number> {
+    const orgWide = Boolean(options?.orgWide);
     const startOfUtcDay = new Date();
     startOfUtcDay.setUTCHours(0, 0, 0, 0);
     const iso = startOfUtcDay.toISOString();
 
     if (this.supabase) {
-      const { data } = await this.supabase
+      let q = this.supabase
         .from('sms_messages')
         .select('segments, status')
         .eq('organization_id', orgId)
-        .eq('user_id', userId)
         .in('status', ['pending', 'sent', 'unknown'])
         .gte('created_at', iso);
+      if (!orgWide) {
+        q = q.eq('user_id', userId);
+      }
+      const { data } = await q;
       return (data || []).reduce((acc, row: any) => acc + Number(row.segments || 0), 0);
     }
 
@@ -606,7 +615,7 @@ class SmsCreditsStore {
       return list
         .filter(
           (m) =>
-            m.userId === userId &&
+            (orgWide || m.userId === userId) &&
             (m.status === 'pending' || m.status === 'sent' || m.status === 'unknown') &&
             m.createdAt >= iso
         )
@@ -1160,9 +1169,18 @@ class SmsCreditsStore {
     segments: number;
     sandbox: boolean;
     idempotencyKey: string;
-  }): Promise<{ duplicate: boolean; message: SmsResoldMessage; wallet?: SmsWallet }> {
+    debitFromPool?: boolean;
+  }): Promise<{
+    duplicate: boolean;
+    message: SmsResoldMessage;
+    wallet?: SmsWallet;
+    pool?: SmsPoolSummary;
+  }> {
     if (this.supabase) {
-      const { data, error } = await this.supabase.rpc('sms_prepare_send_and_debit', {
+      const rpcName = params.debitFromPool
+        ? 'sms_prepare_pool_send_and_debit'
+        : 'sms_prepare_send_and_debit';
+      const { data, error } = await this.supabase.rpc(rpcName, {
         p_org_id: params.orgId,
         p_user_id: params.userId,
         p_recipient: params.recipient,
@@ -1178,6 +1196,21 @@ class SmsCreditsStore {
         duplicate: Boolean(data?.duplicate),
         message: mapMessageRow(data.message),
         wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+        pool: data.pool
+          ? {
+              organizationId: params.orgId,
+              availableCredits: Number(data.pool.available_credits ?? 0),
+              reservedCredits: Number(data.pool.reserved_credits ?? 0),
+              lowPoolThreshold: Number(data.pool.low_pool_threshold ?? 500),
+              isLowPool:
+                Number(data.pool.available_credits ?? 0) <=
+                Number(data.pool.low_pool_threshold ?? 500),
+              dailyUserCap:
+                data.pool.daily_user_cap === null ? null : Number(data.pool.daily_user_cap),
+              defaultSenderId: data.pool.default_sender_id ?? null,
+              updatedAt: String(data.pool.updated_at || new Date().toISOString()),
+            }
+          : undefined,
       };
     }
 
@@ -1185,8 +1218,15 @@ class SmsCreditsStore {
       const msgs = this.messagesByOrg.get(params.orgId) || [];
       const existing = msgs.find((m) => m.idempotencyKey === params.idempotencyKey);
       if (existing) {
+        const p = this.ensurePoolMem(params.orgId);
         const w = this.ensureWalletMem(params.orgId, existing.userId);
-        return { duplicate: true, message: { ...existing }, wallet: { ...w } };
+        const { manualAllocationsUsed: _omit, ...pubExisting } = existing;
+        return {
+          duplicate: true,
+          message: pubExisting,
+          wallet: { ...w },
+          pool: this.toPoolSummary(p),
+        };
       }
 
       const p = this.ensurePoolMem(params.orgId);
@@ -1199,7 +1239,7 @@ class SmsCreditsStore {
         const usedToday = msgs
           .filter(
             (m) =>
-              m.userId === params.userId &&
+              (params.debitFromPool || m.userId === params.userId) &&
               (m.status === 'pending' || m.status === 'sent' || m.status === 'unknown') &&
               m.createdAt >= startIso
           )
@@ -1211,6 +1251,75 @@ class SmsCreditsStore {
             429
           );
         }
+      }
+
+      if (params.debitFromPool) {
+        if (p.availableCredits < params.segments) {
+          throw new SmsCreditsError(
+            'INSUFFICIENT_BALANCE',
+            'Insufficient church SMS pool balance for this message. Ask the Platform Creator to top up your church pool.',
+            402
+          );
+        }
+
+        const now = new Date().toISOString();
+        p.availableCredits -= params.segments;
+        p.updatedAt = now;
+
+        const msg: InternalMessage = {
+          id: randomUUID(),
+          organizationId: params.orgId,
+          userId: params.userId,
+          recipient: params.recipient,
+          senderId: params.senderId,
+          message: params.message,
+          encoding: params.encoding,
+          segments: params.segments,
+          creditsCharged: params.segments,
+          manualCreditsUsed: 0,
+          purchasedCreditsUsed: 0,
+          debitSource: 'pool',
+          manualAllocationsUsed: [],
+          status: 'pending',
+          arkeselMessageId: null,
+          sandbox: params.sandbox,
+          idempotencyKey: params.idempotencyKey,
+          errorCode: null,
+          errorMessage: null,
+          resolvedBy: null,
+          resolvedNote: null,
+          resolvedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        msgs.unshift(msg);
+        this.messagesByOrg.set(params.orgId, msgs);
+
+        this.appendLedgerMem({
+          organizationId: params.orgId,
+          entryType: 'send_debit',
+          actorId: params.userId,
+          targetUserId: null,
+          poolAvailableDelta: -params.segments,
+          poolReservedDelta: 0,
+          walletManualDelta: 0,
+          walletPurchasedDelta: 0,
+          poolAvailableAfter: p.availableCredits,
+          poolReservedAfter: p.reservedCredits,
+          walletBalanceAfter: null,
+          referenceType: 'message',
+          referenceId: msg.id,
+          reason: `Admin pool SMS send (${params.segments} seg)`,
+          idempotencyKey: params.idempotencyKey,
+        });
+
+        const { manualAllocationsUsed: _omit, ...publicMsg } = msg;
+        return {
+          duplicate: false,
+          message: publicMsg,
+          wallet: { ...w },
+          pool: this.toPoolSummary(p),
+        };
       }
 
       if (w.balance < params.segments) {
@@ -1258,6 +1367,7 @@ class SmsCreditsStore {
         creditsCharged: params.segments,
         manualCreditsUsed: manualUsed,
         purchasedCreditsUsed: purchasedUsed,
+        debitSource: 'wallet',
         manualAllocationsUsed: slices,
         status: 'pending',
         arkeselMessageId: null,
@@ -1293,7 +1403,12 @@ class SmsCreditsStore {
       });
 
       const { manualAllocationsUsed: _omit, ...publicMsg } = msg;
-      return { duplicate: false, message: publicMsg, wallet: { ...w } };
+      return {
+        duplicate: false,
+        message: publicMsg,
+        wallet: { ...w },
+        pool: this.toPoolSummary(p),
+      };
     });
   }
 
@@ -1305,7 +1420,12 @@ class SmsCreditsStore {
     errorCode?: string;
     errorMessage?: string;
     providerResponse?: Record<string, unknown> | null;
-  }): Promise<{ alreadyFinalized: boolean; message: SmsResoldMessage; wallet?: SmsWallet }> {
+  }): Promise<{
+    alreadyFinalized: boolean;
+    message: SmsResoldMessage;
+    wallet?: SmsWallet;
+    pool?: SmsPoolSummary;
+  }> {
     if (this.supabase) {
       const { data, error } = await this.supabase.rpc('sms_finalize_send_result', {
         p_org_id: params.orgId,
@@ -1321,6 +1441,21 @@ class SmsCreditsStore {
         alreadyFinalized: Boolean(data?.already_finalized),
         message: mapMessageRow(data.message),
         wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+        pool: data.pool
+          ? {
+              organizationId: params.orgId,
+              availableCredits: Number(data.pool.available_credits ?? 0),
+              reservedCredits: Number(data.pool.reserved_credits ?? 0),
+              lowPoolThreshold: Number(data.pool.low_pool_threshold ?? 500),
+              isLowPool:
+                Number(data.pool.available_credits ?? 0) <=
+                Number(data.pool.low_pool_threshold ?? 500),
+              dailyUserCap:
+                data.pool.daily_user_cap === null ? null : Number(data.pool.daily_user_cap),
+              defaultSenderId: data.pool.default_sender_id ?? null,
+              updatedAt: String(data.pool.updated_at || new Date().toISOString()),
+            }
+          : undefined,
       };
     }
 
@@ -1354,8 +1489,41 @@ class SmsCreditsStore {
         return { alreadyFinalized: false, message: pub };
       }
 
-      // Definite rejection -> refund once, restoring exact manual/purchased split
       const p = this.ensurePoolMem(params.orgId);
+
+      // Pool-debited admin send -> refund atomically back to shared church pool
+      if (msg.debitSource === 'pool') {
+        p.availableCredits += msg.creditsCharged;
+        p.updatedAt = now;
+
+        msg.status = 'failed';
+        msg.errorCode = params.errorCode ?? null;
+        msg.errorMessage = params.errorMessage ?? null;
+        msg.updatedAt = now;
+
+        this.appendLedgerMem({
+          organizationId: params.orgId,
+          entryType: 'send_refund',
+          actorId: 'arkesel',
+          targetUserId: null,
+          poolAvailableDelta: msg.creditsCharged,
+          poolReservedDelta: 0,
+          walletManualDelta: 0,
+          walletPurchasedDelta: 0,
+          poolAvailableAfter: p.availableCredits,
+          poolReservedAfter: p.reservedCredits,
+          walletBalanceAfter: null,
+          referenceType: 'message',
+          referenceId: msg.id,
+          reason: `Definite rejection pool refund: ${params.errorCode || 'rejected'}`,
+          idempotencyKey: msg.idempotencyKey,
+        });
+
+        const { manualAllocationsUsed: _omit, ...pub } = msg;
+        return { alreadyFinalized: false, message: pub, pool: this.toPoolSummary(p) };
+      }
+
+      // Legacy wallet-debited send -> refund once, restoring exact manual/purchased split
       const w = this.ensureWalletMem(params.orgId, msg.userId);
       const allocs = this.allocationsByOrg.get(params.orgId) || [];
       for (const slice of msg.manualAllocationsUsed) {
@@ -1398,7 +1566,12 @@ class SmsCreditsStore {
       });
 
       const { manualAllocationsUsed: _omit, ...pub } = msg;
-      return { alreadyFinalized: false, message: pub, wallet: { ...w } };
+      return {
+        alreadyFinalized: false,
+        message: pub,
+        wallet: { ...w },
+        pool: this.toPoolSummary(p),
+      };
     });
   }
 
@@ -1408,7 +1581,7 @@ class SmsCreditsStore {
     messageId: string;
     outcome: 'delivered' | 'failed_refund';
     note: string;
-  }): Promise<{ message: SmsResoldMessage; wallet?: SmsWallet }> {
+  }): Promise<{ message: SmsResoldMessage; wallet?: SmsWallet; pool?: SmsPoolSummary }> {
     if (this.supabase) {
       const { data, error } = await this.supabase.rpc('sms_resolve_unknown_message', {
         p_org_id: params.orgId,
@@ -1421,6 +1594,21 @@ class SmsCreditsStore {
       return {
         message: mapMessageRow(data.message),
         wallet: data.wallet ? mapWalletRow(data.wallet) : undefined,
+        pool: data.pool
+          ? {
+              organizationId: params.orgId,
+              availableCredits: Number(data.pool.available_credits ?? 0),
+              reservedCredits: Number(data.pool.reserved_credits ?? 0),
+              lowPoolThreshold: Number(data.pool.low_pool_threshold ?? 500),
+              isLowPool:
+                Number(data.pool.available_credits ?? 0) <=
+                Number(data.pool.low_pool_threshold ?? 500),
+              dailyUserCap:
+                data.pool.daily_user_cap === null ? null : Number(data.pool.daily_user_cap),
+              defaultSenderId: data.pool.default_sender_id ?? null,
+              updatedAt: String(data.pool.updated_at || new Date().toISOString()),
+            }
+          : undefined,
       };
     }
 
@@ -1450,6 +1638,39 @@ class SmsCreditsStore {
       }
 
       const p = this.ensurePoolMem(params.orgId);
+
+      if (msg.debitSource === 'pool') {
+        p.availableCredits += msg.creditsCharged;
+        p.updatedAt = now;
+
+        msg.status = 'failed';
+        msg.resolvedBy = params.adminId;
+        msg.resolvedNote = params.note.trim();
+        msg.resolvedAt = now;
+        msg.updatedAt = now;
+
+        this.appendLedgerMem({
+          organizationId: params.orgId,
+          entryType: 'unknown_resolve_refund',
+          actorId: params.adminId,
+          targetUserId: null,
+          poolAvailableDelta: msg.creditsCharged,
+          poolReservedDelta: 0,
+          walletManualDelta: 0,
+          walletPurchasedDelta: 0,
+          poolAvailableAfter: p.availableCredits,
+          poolReservedAfter: p.reservedCredits,
+          walletBalanceAfter: null,
+          referenceType: 'message',
+          referenceId: msg.id,
+          reason: params.note.trim(),
+          idempotencyKey: msg.idempotencyKey,
+        });
+
+        const { manualAllocationsUsed: _omit, ...pub } = msg;
+        return { message: pub, pool: this.toPoolSummary(p) };
+      }
+
       const w = this.ensureWalletMem(params.orgId, msg.userId);
       const allocs = this.allocationsByOrg.get(params.orgId) || [];
       for (const slice of msg.manualAllocationsUsed) {
@@ -1497,40 +1718,47 @@ class SmsCreditsStore {
     });
   }
 
-  public async getUserOverview(orgId: string, userId: string): Promise<{
+  public async getUserOverview(
+    orgId: string,
+    userId: string,
+    options?: { orgWide?: boolean }
+  ): Promise<{
     wallet: SmsWallet;
+    pool: SmsPoolSummary;
     dailyUserCap: number | null;
     dailyUsed: number;
     bundles: SmsBundle[];
     orders: SmsOrder[];
     messages: SmsResoldMessage[];
   }> {
+    const orgWide = Boolean(options?.orgWide);
     const [wallet, pool, dailyUsed, bundles] = await Promise.all([
       this.getUserWallet(orgId, userId),
       this.getPoolSummary(orgId),
-      this.getUserDailyUsage(orgId, userId),
+      this.getUserDailyUsage(orgId, userId, { orgWide }),
       this.listBundles(orgId, false),
     ]);
 
     if (this.supabase) {
+      let ordersQuery = this.supabase
+        .from('sms_orders')
+        .select('*')
+        .eq('organization_id', orgId);
+      let messagesQuery = this.supabase
+        .from('sms_messages')
+        .select('*')
+        .eq('organization_id', orgId);
+      if (!orgWide) {
+        ordersQuery = ordersQuery.eq('user_id', userId);
+        messagesQuery = messagesQuery.eq('user_id', userId);
+      }
       const [{ data: orders }, { data: messages }] = await Promise.all([
-        this.supabase
-          .from('sms_orders')
-          .select('*')
-          .eq('organization_id', orgId)
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false })
-          .limit(50),
-        this.supabase
-          .from('sms_messages')
-          .select('*')
-          .eq('organization_id', orgId)
-          .eq('user_id', userId)
-          .order('created_at', { ascending: false })
-          .limit(50),
+        ordersQuery.order('created_at', { ascending: false }).limit(50),
+        messagesQuery.order('created_at', { ascending: false }).limit(50),
       ]);
       return {
         wallet,
+        pool,
         dailyUserCap: pool.dailyUserCap,
         dailyUsed,
         bundles,
@@ -1541,15 +1769,16 @@ class SmsCreditsStore {
 
     return this.withOrgLock(orgId, () => {
       const orders = (this.ordersByOrg.get(orgId) || [])
-        .filter((o) => o.userId === userId)
+        .filter((o) => orgWide || o.userId === userId)
         .slice(0, 50)
         .map((o) => ({ ...o }));
       const messages = (this.messagesByOrg.get(orgId) || [])
-        .filter((m) => m.userId === userId)
+        .filter((m) => orgWide || m.userId === userId)
         .slice(0, 50)
         .map(({ manualAllocationsUsed: _omit, ...pub }) => pub);
       return {
         wallet,
+        pool,
         dailyUserCap: pool.dailyUserCap,
         dailyUsed,
         bundles,

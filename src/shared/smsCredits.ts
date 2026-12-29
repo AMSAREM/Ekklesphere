@@ -97,6 +97,7 @@ export interface SmsResoldMessage {
   creditsCharged: number;
   manualCreditsUsed: number;
   purchasedCreditsUsed: number;
+  debitSource?: 'wallet' | 'pool';
   status: SmsMessageStatus;
   arkeselMessageId?: string | null;
   sandbox: boolean;

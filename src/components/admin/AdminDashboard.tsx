@@ -67,9 +67,16 @@ import { PastoralCareMonitorPanel } from './PastoralCareMonitorPanel';
 import { ProgramOutlinesPanel } from './ProgramOutlinesPanel';
 import { AnnualCalendarPanel } from './AnnualCalendarPanel';
 import { SmsCreditsWalletPanel } from '../sms/SmsCreditsWalletPanel';
+import type { SmsPoolSummary } from '../../shared/smsCredits';
 import { buildEventReminderMessage } from '../../shared/annualCalendar';
 import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
-import { ChurchGroupCategory, Person } from '../../types/ekklesphere';
+import { TrialStatusBanner } from './TrialStatusBanner';
+import { canViewTrialBanner } from '../../utils/trialBanner';
+import {
+  ChurchGroupCategory,
+  LicenseEvaluationResult,
+  Person,
+} from '../../types/ekklesphere';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { ContactCallButton } from '../common/ContactCallButton';
 import { VisitationCaptureModal } from '../common/VisitationCaptureModal';
@@ -354,6 +361,66 @@ export const AdminDashboard: React.FC = () => {
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
   const [tickNowMs, setTickNowMs] = useState<number>(() => Date.now());
   const [churchLogoAttemptIndex, setChurchLogoAttemptIndex] = useState(0);
+  const [churchSmsPool, setChurchSmsPool] = useState<SmsPoolSummary | null>(null);
+  const [licenseEval, setLicenseEval] = useState<LicenseEvaluationResult | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const token = currentUser?.token || '';
+    const allowed = canViewTrialBanner(currentUser?.role, currentUser?.is_creator);
+    if (!token || !allowed) {
+      setLicenseEval(null);
+      return;
+    }
+    const controller = new AbortController();
+    fetch('/api/organisation/plans', {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled) return;
+        setLicenseEval((json?.evaluation as LicenseEvaluationResult) || null);
+      })
+      .catch(() => {
+        if (!cancelled) setLicenseEval(null);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [currentUser?.token, currentUser?.role, currentUser?.is_creator, currentUser?.organization_id, activeTab]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const token = currentUser?.token || '';
+    const role = String(currentUser?.role || '').toLowerCase();
+    const allowed =
+      Boolean(currentUser?.is_creator) ||
+      role === 'admin' ||
+      role === 'pastor' ||
+      role === 'finance' ||
+      role === 'super_admin' ||
+      role === 'creator';
+    if (!token || !allowed) {
+      setChurchSmsPool(null);
+      return;
+    }
+    fetch('/api/sms-credits/pool', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json) return;
+        if (json.pool) {
+          setChurchSmsPool(json.pool as SmsPoolSummary);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.token, currentUser?.role, currentUser?.is_creator, currentUser?.organization_id, activeTab]);
 
   const churchLogoCandidates = useMemo(
     () => getImageFallbackUrls(systemSettings.churchLogoUrl, 'thumb'),
@@ -1054,6 +1121,12 @@ export const AdminDashboard: React.FC = () => {
       <div key={activeTab} className="flex-1 min-w-0 w-full ekkle-panel-enter">
         {activeTab === 'dashboard' && (
           <>
+            <TrialStatusBanner
+              evaluation={licenseEval}
+              organizationId={currentUser?.organization_id || currentUser?.tenant_id || 'default'}
+              onManagePlan={() => requestOpenSettings('billing')}
+            />
+
             {/* 1. DOMINANT FOCAL ANCHOR: Active Service / Event Command Hero */}
             <section
               aria-label="Active Service and Event Command Hero"
@@ -1432,10 +1505,10 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </section>
 
-            {/* 2. HIGH-DENSITY 8-TILE EXECUTIVE KPI MATRIX */}
+            {/* 2. HIGH-DENSITY 9-TILE EXECUTIVE KPI MATRIX */}
             <section
-              aria-label="Congregation, Visitors, Leadership, Giving, and Operations KPIs"
-              className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5 my-3 tabular-nums"
+              aria-label="Congregation, Visitors, Leadership, Giving, SMS Bundle, and Operations KPIs"
+              className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-9 gap-2.5 my-3 tabular-nums"
             >
               <button
                 type="button"
@@ -1605,6 +1678,45 @@ export const AdminDashboard: React.FC = () => {
 
               <button
                 type="button"
+                onClick={() => navigateTab('sms_credits')}
+                className={`bg-white dark:bg-[#1D1D3D] rounded-xl border p-3 text-left transition-colors group cursor-pointer flex flex-col justify-between min-w-0 ${
+                  churchSmsPool?.isLowPool
+                    ? 'border-amber-300/80 dark:border-amber-700/70 hover:border-amber-500/70'
+                    : 'border-[#E9EBF5] dark:border-[#2D2D55] hover:border-[#6D5CF2]/60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5 w-full">
+                  <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] truncate">
+                    SMS Bundle
+                  </span>
+                  <Smartphone
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      churchSmsPool?.isLowPool
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-[#6D5CF2]'
+                    }`}
+                  />
+                </div>
+                <span
+                  className={`font-mono text-xl sm:text-2xl font-bold my-1 leading-none ${
+                    churchSmsPool?.isLowPool
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-[#1D1B3A] dark:text-[#F2F2FA]'
+                  }`}
+                >
+                  {churchSmsPool
+                    ? churchSmsPool.availableCredits.toLocaleString()
+                    : '—'}
+                </span>
+                <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate">
+                  {churchSmsPool?.reservedCredits
+                    ? `${churchSmsPool.reservedCredits.toLocaleString()} reserved`
+                    : 'Shared admin pool'}
+                </span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => requestOpenSettings('proximity')}
                 className={`bg-white dark:bg-[#1D1D3D] rounded-xl border p-3 text-left transition-colors group cursor-pointer flex flex-col justify-between min-w-0 ${
                   isGeofenceActive
@@ -1638,8 +1750,8 @@ export const AdminDashboard: React.FC = () => {
                     : 'GPS Unset'}
                 </span>
                 <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] truncate">
-                  SMS {communicationStatus.arkeselConfigured ? 'On' : 'Off'} · Email{' '}
-                  {communicationStatus.resendConfigured ? 'On' : 'Off'}
+                  Email {communicationStatus.resendConfigured ? 'On' : 'Off'} ·{' '}
+                  Paystack {communicationStatus.paystackConfigured ? 'On' : 'Off'}
                 </span>
               </button>
             </section>
@@ -2545,65 +2657,37 @@ export const AdminDashboard: React.FC = () => {
                     <div className="space-y-2 text-[11px]">
                       <button
                         type="button"
-                        onClick={() => requestOpenSettings('gateways')}
+                        onClick={() => navigateTab('sms_credits')}
                         className="w-full text-left p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] hover:ring-1 hover:ring-[#6D5CF2]/40 transition-all cursor-pointer"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                            <Smartphone className="w-3.5 h-3.5 text-[#6D5CF2]" />
-                            Arkesel SMS
+                            <Wallet className="w-3.5 h-3.5 text-[#6D5CF2]" />
+                            SMS Bundle Balance
                           </span>
                           <span
                             className={`font-bold ${
-                              communicationStatus.arkeselConfigured
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-amber-600 dark:text-amber-400'
+                              churchSmsPool?.isLowPool
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-emerald-600 dark:text-emerald-400'
                             }`}
                           >
-                            {communicationStatus.arkeselConfigured ? 'Ready' : 'Env Unset'}
+                            {churchSmsPool
+                              ? `${churchSmsPool.availableCredits.toLocaleString()} left`
+                              : '—'}
                           </span>
                         </div>
                         <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 flex items-center justify-between gap-2">
                           <span>
-                            {arkeselOverview?.balance?.smsCredits != null
-                              ? `${arkeselOverview.balance.smsCredits.toLocaleString()} credits left`
-                              : communicationStatus.arkeselConfigured
-                              ? 'Live credits ready'
-                              : 'Key required'}
+                            {churchSmsPool?.defaultSenderId
+                              ? `Sender: ${churchSmsPool.defaultSenderId}`
+                              : 'Shared admin pool'}
                           </span>
                           <span>
-                            {(arkeselOverview?.usage?.totalMessagesSent ?? 0).toLocaleString()} sent ·{' '}
-                            {(arkeselOverview?.purchasesSummary?.totalCreditsPurchased ?? 0).toLocaleString()} bought
+                            {churchSmsPool
+                              ? `${churchSmsPool.reservedCredits.toLocaleString()} reserved`
+                              : 'Open SMS Credits'}
                           </span>
-                        </div>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => requestOpenSettings('gateways')}
-                        className="w-full text-left p-2 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#232347] transition-colors cursor-pointer"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                            <Mail className="w-3.5 h-3.5 text-[#6D5CF2]" />
-                            Resend Email
-                          </span>
-                          <span
-                            className={`font-bold ${
-                              communicationStatus.resendConfigured
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : 'text-amber-600 dark:text-amber-400'
-                            }`}
-                          >
-                            {communicationStatus.resendConfigured ? 'Active' : 'Activate'}
-                          </span>
-                        </div>
-                        <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 truncate">
-                          {communicationStatus.resendSource === 'tenant'
-                            ? `Tenant key active (${communicationStatus.resendKeyMasked || 'Saved'})`
-                            : communicationStatus.resendConfigured
-                            ? 'Platform env key active'
-                            : 'Click to activate Resend API key'}
                         </div>
                       </button>
 
@@ -3001,38 +3085,6 @@ export const AdminDashboard: React.FC = () => {
                   className="w-full bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-2 text-xs font-bold cursor-pointer"
                 >
                   Test MoMo Webhook
-                </button>
-              </div>
-
-              <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl p-4 sm:p-5 border border-[#E9EBF5] dark:border-[#2D2D55] shadow-xs">
-                <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-2 flex items-center justify-between">
-                  <span>Resend Email Delivery</span>
-                  <span
-                    className={`text-[11px] font-semibold ${
-                      communicationStatus.resendConfigured
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : 'text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    {communicationStatus.resendConfigured ? 'Active' : 'Setup Needed'}
-                  </span>
-                </h3>
-                <p className="text-xs text-[#666A86] dark:text-[#A9ACC8] mb-3">
-                  Transactional church emails, absentee care alerts, and pastoral leader notifications.
-                </p>
-                <div className="bg-[#F6F7FC] dark:bg-[#14142E] p-2.5 rounded-xl text-xs text-[#666A86] dark:text-[#A9ACC8] mb-3 truncate font-mono">
-                  {communicationStatus.resendConfigured
-                    ? `${systemSettings.emailFromAddress || communicationStatus.defaultFromEmail} (${
-                        communicationStatus.resendSource === 'tenant' ? 'Tenant Key' : 'Env Key'
-                      })`
-                    : 'No Resend API key activated yet'}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => requestOpenSettings('gateways')}
-                  className="w-full bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#8C7DFF] rounded-xl py-2 text-xs font-bold cursor-pointer"
-                >
-                  {communicationStatus.resendConfigured ? 'Manage Resend Gateway' : 'Activate Resend'}
                 </button>
               </div>
             </div>

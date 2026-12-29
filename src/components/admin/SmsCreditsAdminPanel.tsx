@@ -477,7 +477,7 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
         <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>
-            SMS pool and bundle pricing are managed exclusively by the Platform Creator. Showing your SMS Credits Wallet below.
+            SMS pool and bundle pricing are managed exclusively by the Platform Creator. Showing your church&apos;s shared SMS pool below.
           </span>
         </div>
         <SmsCreditsWalletPanel />
@@ -493,7 +493,7 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
             SMS Bundle Reselling &amp; Pool Console
           </h2>
           <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
-            Creator-only reseller controls: supply Arkesel credits to churches, set bundle prices, allocate manually, and resolve unknown deliveries.
+            Creator-only reseller controls: supply shared SMS credit pools to churches for administrative roles — credits are not assigned to individual users.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -657,12 +657,16 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
                 </div>
                 <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5 tabular-nums">
                   {(resellerBalance?.pools.totalPoolAvailable ?? 0).toLocaleString()} in pools •{' '}
-                  {(resellerBalance?.pools.totalPoolReserved ?? 0).toLocaleString()} reserved •{' '}
+                  {(resellerBalance?.pools.totalPoolReserved ?? 0).toLocaleString()} reserved
                   {(
                     (resellerBalance?.pools.totalWalletPurchased ?? 0) +
                     (resellerBalance?.pools.totalWalletManual ?? 0)
-                  ).toLocaleString()}{' '}
-                  in wallets
+                  ) > 0
+                    ? ` • ${(
+                        (resellerBalance?.pools.totalWalletPurchased ?? 0) +
+                        (resellerBalance?.pools.totalWalletManual ?? 0)
+                      ).toLocaleString()} legacy`
+                    : ''}
                 </div>
               </div>
 
@@ -698,7 +702,7 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
 
           {!selectedOrgId ? (
             <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-8 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
-              Select a church organisation to manage its SMS credit pool, bundles, allocations, and ledger.
+              Select a church organisation to manage its shared SMS credit pool, bundles, orders, and ledger.
             </div>
           ) : (
             <>
@@ -762,7 +766,6 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
           <div className="flex flex-wrap gap-2">
             {[
               { id: 'pool' as const, label: 'Pool Top-Up & Limits', icon: Coins },
-              { id: 'allocations' as const, label: 'Manual Allocations', icon: UserPlus },
               { id: 'orders' as const, label: `Orders (${data?.orders.length ?? 0})`, icon: CheckCircle2 },
               { id: 'unknown' as const, label: `Unknown Queue (${data?.unknownMessages.length ?? 0})`, icon: HelpCircle },
               { id: 'bundles' as const, label: 'Bundles & Pricing', icon: Settings2 },

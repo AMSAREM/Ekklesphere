@@ -72,9 +72,9 @@ function formatDispatchStatusLabel(status: PastoralCareDispatch['status']): {
 function formatChannelLabel(channel: PastoralCareDispatch['channel']): string {
   switch (channel) {
     case 'sms':
-      return 'Arkesel SMS';
+      return 'SMS';
     case 'email':
-      return 'Resend Email';
+      return 'Email';
     case 'in_app':
       return 'Leader Portal Alert';
     default:
@@ -326,7 +326,7 @@ export const PastoralCareMonitorPanel: React.FC = () => {
             </span>
             <span aria-hidden="true">·</span>
             <span>
-              Resend Email:{' '}
+              Email:{' '}
               <strong
                 className={
                   communicationStatus.resendConfigured
