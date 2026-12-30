@@ -785,7 +785,8 @@ export type ConsoleAlertType =
   | 'usage_drop'
   | 'high_spoofing_rate'
   | 'geofence_not_configured'
-  | 'comms_not_configured';
+  | 'comms_not_configured'
+  | 'new_organisation';
 
 export interface ConsoleAlert {
   id: string;

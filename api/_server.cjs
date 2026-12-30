@@ -6065,6 +6065,16 @@ var PlatformStore = class {
     });
     await this.markMatchingLandingLeadsConverted(email, organisation.id).catch(() => {
     });
+    await this.recordNewOrganisationAlert({
+      organisation,
+      source: "self_signup",
+      contactName: fullName,
+      contactEmail: email,
+      plan: trialPlan,
+      licenseStatus: license?.status || "trial"
+    }).catch((alertErr) => {
+      console.warn("[PlatformStore] Failed to record trial signup alert:", alertErr?.message || alertErr);
+    });
     const evaluation = await this.evaluateOrganizationLicense(organisation.id);
     const { token, idleTimeoutMinutes, expiresAt } = signSessionToken(
       {
@@ -7400,6 +7410,8 @@ var PlatformStore = class {
           resendApiKeyMasked: data.resend_api_key_masked || null,
           resendFromEmail: data.resend_from_email || null,
           resendFromName: data.resend_from_name || null,
+          alertEmail: data.alert_email || this.platformGatewaySecrets.alertEmail || null,
+          alertPhone: data.alert_phone || this.platformGatewaySecrets.alertPhone || null,
           updatedBy: data.updated_by || null,
           updatedAt: data.updated_at ? String(data.updated_at) : null
         };
@@ -7420,6 +7432,9 @@ var PlatformStore = class {
     const defaultSender = (row.arkeselSenderId || process.env.ARKESEL_SENDER_ID || "EKKLESPHERE").replace(/[^A-Za-z0-9 ]/g, "").toUpperCase().slice(0, 11) || "EKKLESPHERE";
     const defaultFromEmail = (row.resendFromEmail || process.env.RESEND_FROM_EMAIL || "contact@ekklesphere.xyz").trim() || "contact@ekklesphere.xyz";
     const defaultFromName = (row.resendFromName || process.env.RESEND_FROM_NAME || "Ekklesphere Platform").trim() || "Ekklesphere Platform";
+    const alertEmail = (row.alertEmail || process.env.CREATOR_ALERT_EMAIL || process.env.CREATOR_EMAIL || "").trim().toLowerCase();
+    const rawAlertPhone = (row.alertPhone || process.env.CREATOR_ALERT_PHONE || process.env.CREATOR_PHONE || "").trim();
+    const alertPhone = rawAlertPhone ? normalizePhone(rawAlertPhone) || rawAlertPhone : "";
     return {
       arkeselConfigured: arkeselSource !== "none",
       arkeselSource,
@@ -7430,6 +7445,8 @@ var PlatformStore = class {
       resendKeyMasked: savedResend ? row.resendApiKeyMasked || maskSecretTail(savedResend) : envResend ? maskSecretTail(envResend) : null,
       resendFromEmail: defaultFromEmail,
       resendFromName: defaultFromName,
+      alertEmail,
+      alertPhone,
       updatedBy: row.updatedBy || null,
       updatedAt: row.updatedAt || null
     };
@@ -7498,6 +7515,8 @@ var PlatformStore = class {
     }
     const nextFromEmail = patch.resendFromEmail !== void 0 ? patch.resendFromEmail.trim().toLowerCase() || null : existing.resendFromEmail || null;
     const nextFromName = patch.resendFromName !== void 0 ? patch.resendFromName.trim() || null : existing.resendFromName || null;
+    const nextAlertEmail = patch.alertEmail !== void 0 ? patch.alertEmail.trim().toLowerCase() || null : existing.alertEmail || null;
+    const nextAlertPhone = patch.alertPhone !== void 0 ? patch.alertPhone.trim() ? normalizePhone(patch.alertPhone.trim()) || patch.alertPhone.trim() : null : existing.alertPhone || null;
     const updatedBy = actor?.email || "Creator";
     const nextRow = {
       arkeselApiKeyEnc: nextArkeselEnc,
@@ -7507,30 +7526,41 @@ var PlatformStore = class {
       resendApiKeyMasked: nextResendMasked,
       resendFromEmail: nextFromEmail,
       resendFromName: nextFromName,
+      alertEmail: nextAlertEmail,
+      alertPhone: nextAlertPhone,
       updatedBy,
       updatedAt: nowIso
     };
     const sb = this.activeSupabase;
     let migrationPending = false;
     if (sb) {
-      const { error } = await sb.from("platform_gateway_secrets").upsert(
-        {
-          id: "default",
-          arkesel_api_key_enc: nextArkeselEnc,
-          arkesel_api_key_masked: nextArkeselMasked,
-          arkesel_sender_id: nextSenderId,
-          resend_api_key_enc: nextResendEnc,
-          resend_api_key_masked: nextResendMasked,
-          resend_from_email: nextFromEmail,
-          resend_from_name: nextFromName,
-          updated_by: updatedBy,
-          updated_at: nowIso
-        },
-        { onConflict: "id" }
-      );
+      const dbPayload = {
+        id: "default",
+        arkesel_api_key_enc: nextArkeselEnc,
+        arkesel_api_key_masked: nextArkeselMasked,
+        arkesel_sender_id: nextSenderId,
+        resend_api_key_enc: nextResendEnc,
+        resend_api_key_masked: nextResendMasked,
+        resend_from_email: nextFromEmail,
+        resend_from_name: nextFromName,
+        alert_email: nextAlertEmail,
+        alert_phone: nextAlertPhone,
+        updated_by: updatedBy,
+        updated_at: nowIso
+      };
+      const { error } = await sb.from("platform_gateway_secrets").upsert(dbPayload, { onConflict: "id" });
       if (error) {
         const msg = String(error.message || "");
-        if (/does not exist|schema cache|42P01|PGRST205/i.test(msg)) {
+        if (/alert_email|alert_phone|42703|PGRST204/i.test(msg)) {
+          delete dbPayload.alert_email;
+          delete dbPayload.alert_phone;
+          const retry = await sb.from("platform_gateway_secrets").upsert(dbPayload, { onConflict: "id" });
+          if (retry.error) {
+            throw new Error(`Failed to persist platform gateway config in Supabase: ${retry.error.message}`);
+          }
+          this.platformGatewaySecrets = nextRow;
+          migrationPending = true;
+        } else if (/does not exist|schema cache|42P01|PGRST205/i.test(msg)) {
           this.platformGatewaySecrets = nextRow;
           migrationPending = true;
         } else {
@@ -12139,10 +12169,198 @@ var PlatformStore = class {
       status: existing?.status || "open",
       title: params.title,
       message: params.message,
+      metadata: params.metadata || existing?.metadata || {},
       createdAt: existing?.createdAt || (/* @__PURE__ */ new Date()).toISOString(),
       acknowledgedAt: existing?.acknowledgedAt || null,
       resolvedAt: null
     });
+  }
+  async resolveCreatorAlertTargets() {
+    const emails = /* @__PURE__ */ new Set();
+    const phones = /* @__PURE__ */ new Set();
+    const addEmail = (val) => {
+      const clean = String(val || "").trim().toLowerCase();
+      if (clean && clean.includes("@")) emails.add(clean);
+    };
+    const addPhone = (val) => {
+      const clean = String(val || "").trim();
+      if (!clean) return;
+      const normalized = normalizePhone(clean);
+      if (normalized) phones.add(normalized);
+    };
+    try {
+      const gwRow = await this.readPlatformGatewaySecretsRow();
+      addEmail(gwRow.alertEmail);
+      addPhone(gwRow.alertPhone);
+    } catch {
+    }
+    addEmail(process.env.CREATOR_ALERT_EMAIL);
+    addEmail(process.env.CREATOR_EMAIL);
+    addPhone(process.env.CREATOR_ALERT_PHONE);
+    addPhone(process.env.CREATOR_PHONE);
+    if (this.supabase) {
+      try {
+        const { data } = await this.supabase.from("account_credentials").select("email, phone_e164").eq("is_creator", true).eq("status", "active");
+        for (const row of data || []) {
+          addEmail(row.email);
+          addPhone(row.phone_e164);
+        }
+      } catch {
+      }
+    } else {
+      for (const cred of this.userCredentials.values()) {
+        if (cred.isCreator && cred.status === "active") {
+          addEmail(cred.email);
+          addPhone(cred.phoneE164);
+        }
+      }
+    }
+    return {
+      emails: Array.from(emails),
+      phones: Array.from(phones)
+    };
+  }
+  async recordNewOrganisationAlert(params) {
+    const org = params.organisation;
+    if (!org?.id || !org?.name) return;
+    const orgTypeLabel = org.orgType === "organisation" ? "organisation" : "church";
+    const cleanName = org.name.trim().replace(/[\r\n]+/g, " ");
+    const locationParts = [org.city?.trim(), org.country?.trim()].filter(Boolean);
+    const locationText = locationParts.length > 0 ? ` (${locationParts.join(", ")})` : "";
+    const planLabel = (params.plan || org.licenseTier || "grace_starter").replace(/_/g, " ");
+    const licenseStatusLabel = (params.licenseStatus || org.licenseStatus || "trial").replace(/_/g, " ");
+    const contactName = (params.contactName || org.contactName || org.seniorPastor || "").trim();
+    const contactEmail = (params.contactEmail || org.contactEmail || "").trim().toLowerCase();
+    const contactText = contactName || contactEmail ? ` Contact: ${[contactName, contactEmail ? `<${contactEmail}>` : ""].filter(Boolean).join(" ")}.` : "";
+    const title = params.source === "self_signup" ? `New ${orgTypeLabel} signed up: ${cleanName}` : params.source === "lead_conversion" ? `New ${orgTypeLabel} onboarded from lead: ${cleanName}` : `New ${orgTypeLabel} onboarded: ${cleanName}`;
+    const sourceSummary = params.source === "self_signup" ? `started a ${planLabel} (${licenseStatusLabel}) self-service trial` : params.source === "lead_conversion" ? `was converted from a landing lead to a ${planLabel} (${licenseStatusLabel}) workspace${params.actorEmail ? ` by ${params.actorEmail}` : ""}` : `was onboarded on ${planLabel} (${licenseStatusLabel})${params.actorEmail ? ` by ${params.actorEmail}` : ""}`;
+    const message = `${cleanName}${locationText} ${sourceSummary}.${contactText}`;
+    const dedupeKey = `new_org:${org.id.toLowerCase()}`;
+    const metadata = {
+      source: params.source,
+      orgType: org.orgType || "church",
+      slug: org.slug,
+      city: org.city || null,
+      country: org.country || null,
+      plan: params.plan || org.licenseTier || "grace_starter",
+      licenseStatus: params.licenseStatus || org.licenseStatus || "trial",
+      contactName: contactName || null,
+      contactEmail: contactEmail || null,
+      actorEmail: params.actorEmail || null
+    };
+    let isNewAlert = true;
+    if (this.supabase) {
+      const { data: existing } = await this.supabase.from("alerts").select("id").eq("dedupe_key", dedupeKey).maybeSingle();
+      if (existing) {
+        isNewAlert = false;
+      } else {
+        const { error } = await this.supabase.from("alerts").upsert(
+          {
+            organization_id: org.id.toLowerCase(),
+            alert_type: "new_organisation",
+            severity: "info",
+            status: "open",
+            title,
+            message,
+            dedupe_key: dedupeKey,
+            metadata
+          },
+          { onConflict: "dedupe_key", ignoreDuplicates: true }
+        );
+        if (error) {
+          console.warn(
+            "[PlatformStore] Could not persist new_organisation alert in Supabase (ensure migration 20261231000002 is applied):",
+            error.message
+          );
+          isNewAlert = false;
+        }
+      }
+    } else {
+      if (this.alerts.has(dedupeKey)) {
+        isNewAlert = false;
+      } else {
+        this.upsertAlertInternal({
+          dedupeKey,
+          organizationId: org.id.toLowerCase(),
+          organizationName: cleanName,
+          alertType: "new_organisation",
+          severity: "info",
+          title,
+          message,
+          metadata
+        });
+      }
+    }
+    if (!isNewAlert || this.isTestRuntime) return;
+    try {
+      const [targets, resendCfg, arkeselCfg] = await Promise.all([
+        this.resolveCreatorAlertTargets(),
+        this.getResolvedPlatformResendConfig(),
+        this.getResolvedPlatformArkeselConfig()
+      ]);
+      const jobs = [];
+      if (resendCfg.apiKey && targets.emails.length > 0) {
+        const emailLines = [
+          title,
+          "",
+          message,
+          "",
+          `Type: ${org.orgType === "organisation" ? "Organisation" : "Church"}`,
+          `Slug: ${org.slug}`,
+          `Plan: ${planLabel} (${licenseStatusLabel})`,
+          ...locationParts.length > 0 ? [`Location: ${locationParts.join(", ")}`] : [],
+          ...contactName ? [`Contact Name: ${contactName}`] : [],
+          ...contactEmail ? [`Contact Email: ${contactEmail}`] : [],
+          `Timestamp: ${(/* @__PURE__ */ new Date()).toISOString()}`,
+          "",
+          "Open the Creator Console Alerts Triage tab to acknowledge or review this workspace."
+        ];
+        jobs.push(
+          sendResendEmail({
+            apiKey: resendCfg.apiKey,
+            fromEmail: resendCfg.fromEmail,
+            fromName: resendCfg.fromName,
+            organizationName: "Ekklesphere Platform",
+            to: targets.emails,
+            subject: title.slice(0, 140),
+            text: emailLines.join("\n")
+          }).catch((err) => {
+            console.warn(
+              "[PlatformStore] Creator email alert failed:",
+              err?.message || err
+            );
+          })
+        );
+      }
+      if (arkeselCfg.apiKey && targets.phones.length > 0) {
+        const actionShort = params.source === "self_signup" ? "signup" : "onboarded";
+        const smsText = `Ekklesphere: New ${orgTypeLabel} ${actionShort}: ${cleanName}${locationText} (${planLabel}).`.slice(
+          0,
+          160
+        );
+        jobs.push(
+          sendArkeselSms({
+            apiKey: arkeselCfg.apiKey,
+            senderId: arkeselCfg.senderId,
+            recipients: targets.phones,
+            message: smsText
+          }).catch((err) => {
+            console.warn(
+              "[PlatformStore] Creator SMS alert failed:",
+              err?.message || err
+            );
+          })
+        );
+      }
+      if (jobs.length > 0) {
+        await Promise.allSettled(jobs);
+      }
+    } catch (notifyErr) {
+      console.warn(
+        "[PlatformStore] Optional creator email/SMS notification for new organisation failed:",
+        notifyErr?.message || notifyErr
+      );
+    }
   }
   async listUsageDaily(organizationId, days = 30) {
     this.assertDatabaseAvailable();
@@ -12203,7 +12421,7 @@ var PlatformStore = class {
       if (filters?.status && filters.status !== "all" && a.status !== filters.status) return false;
       if (filters?.severity && filters.severity !== "all" && a.severity !== filters.severity) return false;
       return true;
-    });
+    }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
   async updateAlertStatus(alertId, status) {
     this.assertDatabaseAvailable();
@@ -12852,6 +13070,17 @@ var PlatformStore = class {
       status: "converted",
       assignedOrganizationId: organisation.id,
       creatorNotes: lead.creatorNotes || `Converted to 14-day trial workspace (${organisation.slug}) by ${actorEmail}.`
+    });
+    await this.recordNewOrganisationAlert({
+      organisation,
+      source: "lead_conversion",
+      contactName: lead.fullName || void 0,
+      contactEmail: lead.email,
+      plan: "grace_starter",
+      licenseStatus: issuedLicense?.status || "trial",
+      actorEmail
+    }).catch((alertErr) => {
+      console.warn("[PlatformStore] Failed to record lead conversion alert:", alertErr?.message || alertErr);
     });
     return { lead: updatedLead, organisation, license: issuedLicense };
   }
@@ -16730,6 +16959,17 @@ consoleRouter.post("/organisations", async (req, res) => {
       },
       ipAddress: clientIp(req)
     });
+    await platformStore.recordNewOrganisationAlert({
+      organisation: created.organisation,
+      source: "creator_onboard",
+      contactName: initialAdmin?.fullName || created.organisation.contactName || void 0,
+      contactEmail: initialAdmin?.email || created.organisation.contactEmail || void 0,
+      plan: orgPayload.initialPlan,
+      licenseStatus: created.license?.status || "unlicensed",
+      actorEmail: req.user.email
+    }).catch((alertErr) => {
+      console.warn("[Console] Failed to record onboarding alert:", alertErr?.message || alertErr);
+    });
     return res.status(201).json({
       ...created,
       adminCredential,
@@ -17662,7 +17902,11 @@ var PlatformGatewayConfigSchema = import_zod.z.object({
     (val) => !val || /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(val),
     "Enter a valid sender email address (e.g. contact@ekklesphere.xyz)."
   ).optional(),
-  resendFromName: import_zod.z.string().trim().max(120).optional()
+  resendFromName: import_zod.z.string().trim().max(120).optional(),
+  alertEmail: import_zod.z.string().trim().refine((v) => !v || import_zod.z.string().email().safeParse(v).success, {
+    message: "Please enter a valid alert email address."
+  }).optional(),
+  alertPhone: import_zod.z.string().trim().max(32).optional()
 });
 var PlatformTestSmsSchema = import_zod.z.object({
   phone: import_zod.z.string().trim().min(7).max(32),

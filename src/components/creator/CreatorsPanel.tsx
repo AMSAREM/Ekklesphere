@@ -3,7 +3,7 @@
 // Real-time server-backed dashboard, fail-closed licensing, audited support grants, and Act 843 governance.
 // Fully responsive across all viewports (mobile, tablet, desktop, ultra-wide) with all 11 modules activated.
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import { PlatformGatewaysPanel } from './PlatformGatewaysPanel';
 import { SmsCreditsAdminPanel } from '../admin/SmsCreditsAdminPanel';
@@ -741,7 +741,16 @@ export const CreatorsPanel: React.FC = () => {
         }
         if (usageRes?.usage) setUsageDaily(usageRes.usage);
         if (Array.isArray(alertsRes?.alerts)) {
-          setAlerts(alertsRes.alerts);
+          const nextAlerts = alertsRes.alerts as ConsoleAlert[];
+          setAlerts(nextAlerts);
+          if (!hasSeededSignupAlertsRef.current) {
+            hasSeededSignupAlertsRef.current = true;
+            for (const a of nextAlerts) {
+              if (a.alertType === 'new_organisation') {
+                seenSignupAlertIdsRef.current.add(a.id);
+              }
+            }
+          }
         }
         if (Array.isArray(annRes?.announcements)) {
           setAnnouncements(annRes.announcements);
@@ -792,9 +801,72 @@ export const CreatorsPanel: React.FC = () => {
     [isSessionVerified, isAuthorized, currentUser?.token, getConsoleHeaders, usageDays, auditLimit]
   );
 
+  const seenSignupAlertIdsRef = useRef<Set<string>>(new Set());
+  const hasSeededSignupAlertsRef = useRef(false);
+
   useEffect(() => {
     loadConsoleData();
   }, [loadConsoleData]);
+
+  // Poll alerts lightly while Creator Console is visible so new church/org signups pop up in real time
+  useEffect(() => {
+    if (!isSessionVerified || !isAuthorized) return;
+    let active = true;
+
+    const pollAlerts = async () => {
+      if (!active || (typeof document !== 'undefined' && document.visibilityState !== 'visible')) return;
+      try {
+        const headers = await getConsoleHeaders();
+        const res = await fetch('/api/console/alerts', { headers });
+        if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) return;
+        const data = await res.json();
+        if (!active || !Array.isArray(data?.alerts)) return;
+        const nextAlerts = data.alerts as ConsoleAlert[];
+        setAlerts(nextAlerts);
+        setSummary((prev) =>
+          prev
+            ? {
+                ...prev,
+                openAlertsCount: nextAlerts.filter((a) => a.status === 'open').length,
+              }
+            : prev
+        );
+
+        if (!hasSeededSignupAlertsRef.current) {
+          hasSeededSignupAlertsRef.current = true;
+          for (const a of nextAlerts) {
+            if (a.alertType === 'new_organisation') {
+              seenSignupAlertIdsRef.current.add(a.id);
+            }
+          }
+          return;
+        }
+
+        const freshSignups = nextAlerts.filter(
+          (a) =>
+            a.alertType === 'new_organisation' &&
+            a.status === 'open' &&
+            !seenSignupAlertIdsRef.current.has(a.id)
+        );
+        if (freshSignups.length > 0) {
+          for (const a of freshSignups) seenSignupAlertIdsRef.current.add(a.id);
+          showToast(
+            freshSignups.length === 1
+              ? freshSignups[0].title
+              : `${freshSignups.length} new churches/organisations signed up!`
+          );
+        }
+      } catch {
+        // Silent background poll failure
+      }
+    };
+
+    const timer = window.setInterval(pollAlerts, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [isSessionVerified, isAuthorized, getConsoleHeaders, showToast]);
 
   const loadOrgAdminCreds = useCallback(
     async (orgId: string) => {
@@ -1667,6 +1739,11 @@ export const CreatorsPanel: React.FC = () => {
     });
   }, [activeLicenses, licenseSearch, licenseStatusFilter]);
 
+  const openNewOrgAlerts = useMemo(
+    () => activeAlerts.filter((a) => a.alertType === 'new_organisation' && a.status === 'open'),
+    [activeAlerts]
+  );
+
   const filteredAlerts = useMemo(() => {
     return activeAlerts.filter((a) => {
       const matchStatus = alertStatusFilter === 'all' || a.status === alertStatusFilter;
@@ -2117,6 +2194,36 @@ export const CreatorsPanel: React.FC = () => {
         }`}
       >
         <div className="w-full max-w-[1440px] mx-auto px-3 sm:px-5 md:px-6 lg:px-8 py-4 sm:py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-5 sm:space-y-6">
+        {openNewOrgAlerts.length > 0 && activeTab !== 'alerts' && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-2xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/90 dark:bg-emerald-950/35 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+              <Bell className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5 sm:mt-0" />
+              <div className="min-w-0 text-xs sm:text-sm text-emerald-950 dark:text-emerald-100">
+                <span className="font-bold">
+                  {openNewOrgAlerts.length === 1
+                    ? openNewOrgAlerts[0].title
+                    : `${openNewOrgAlerts.length} new church/organisation signups`}
+                </span>
+                <span className="block sm:inline sm:ml-2 text-[11px] sm:text-xs text-emerald-800/80 dark:text-emerald-200/80 truncate">
+                  {openNewOrgAlerts.length === 1
+                    ? openNewOrgAlerts[0].message
+                    : `Latest: ${openNewOrgAlerts[0].organizationName || openNewOrgAlerts[0].title}`}
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab('alerts')}
+              className="shrink-0 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              Review {openNewOrgAlerts.length === 1 ? 'Alert' : 'Alerts'}
+            </button>
+          </div>
+        )}
         {/* ============================================================== */}
         {/* MODULE 1: EXECUTIVE DASHBOARD */}
         {/* ============================================================== */}
@@ -3874,7 +3981,7 @@ export const CreatorsPanel: React.FC = () => {
               <div>
                 <h4 className="font-extrabold text-sm">Proactive Platform Alerts Triage</h4>
                 <p className="text-xs text-[#666A86]">
-                  Automated alerts generated during nightly rollups (expirations, capacity limits, high GPS spoof rates).
+                  Automated alerts for new church/organisation signups and onboardings, plus nightly health rollups (expirations, capacity limits, high GPS spoof rates).
                 </p>
               </div>
 
@@ -3904,10 +4011,20 @@ export const CreatorsPanel: React.FC = () => {
             </div>
 
             <div className="divide-y divide-slate-100 dark:divide-white/5">
+              {filteredAlerts.length === 0 && (
+                <div className="py-8 text-center text-xs text-[#666A86]">
+                  No alerts match the selected filters.
+                </div>
+              )}
               {filteredAlerts.map((alert) => (
                 <div key={alert.id} className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="space-y-1">
                     <div className="flex items-center gap-2 flex-wrap">
+                      {alert.alertType === 'new_organisation' && (
+                        <span className="px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold uppercase tracking-wide">
+                          New Signup
+                        </span>
+                      )}
                       <span
                         className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase font-mono ${
                           alert.severity === 'critical'
@@ -3937,22 +4054,36 @@ export const CreatorsPanel: React.FC = () => {
                     </span>
                   </div>
 
-                  {alert.status === 'open' && (
-                    <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {alert.alertType === 'new_organisation' && alert.organizationId && (
                       <button
-                        onClick={() => handleAlertStatus(alert.id, 'acknowledged')}
-                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/10 text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('organisations');
+                          loadOrgDetail(alert.organizationId!);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#232145] text-[#5B4CE6] dark:text-[#A594FD] text-xs font-bold hover:bg-[#E3E0FF] dark:hover:bg-[#2D2A58] cursor-pointer"
                       >
-                        Acknowledge
+                        View Organisation
                       </button>
-                      <button
-                        onClick={() => handleAlertStatus(alert.id, 'resolved')}
-                        className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 cursor-pointer"
-                      >
-                        Resolve
-                      </button>
-                    </div>
-                  )}
+                    )}
+                    {alert.status === 'open' && (
+                      <>
+                        <button
+                          onClick={() => handleAlertStatus(alert.id, 'acknowledged')}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-white/10 text-xs font-bold hover:bg-slate-200 cursor-pointer"
+                        >
+                          Acknowledge
+                        </button>
+                        <button
+                          onClick={() => handleAlertStatus(alert.id, 'resolved')}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 cursor-pointer"
+                        >
+                          Resolve
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

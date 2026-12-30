@@ -579,6 +579,20 @@ consoleRouter.post('/organisations', async (req: Request, res: Response) => {
       ipAddress: clientIp(req),
     });
 
+    await platformStore
+      .recordNewOrganisationAlert({
+        organisation: created.organisation,
+        source: 'creator_onboard',
+        contactName: initialAdmin?.fullName || created.organisation.contactName || undefined,
+        contactEmail: initialAdmin?.email || created.organisation.contactEmail || undefined,
+        plan: orgPayload.initialPlan,
+        licenseStatus: created.license?.status || 'unlicensed',
+        actorEmail: req.user!.email,
+      })
+      .catch((alertErr) => {
+        console.warn('[Console] Failed to record onboarding alert:', alertErr?.message || alertErr);
+      });
+
     return res.status(201).json({
       ...created,
       adminCredential,
@@ -1650,6 +1664,14 @@ const PlatformGatewayConfigSchema = z.object({
     )
     .optional(),
   resendFromName: z.string().trim().max(120).optional(),
+  alertEmail: z
+    .string()
+    .trim()
+    .refine((v) => !v || z.string().email().safeParse(v).success, {
+      message: 'Please enter a valid alert email address.',
+    })
+    .optional(),
+  alertPhone: z.string().trim().max(32).optional(),
 });
 
 const PlatformTestSmsSchema = z.object({

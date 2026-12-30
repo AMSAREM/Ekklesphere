@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -23,6 +24,8 @@ export interface PlatformGatewaySummary {
   resendKeyMasked: string | null;
   resendFromEmail: string;
   resendFromName: string;
+  alertEmail?: string;
+  alertPhone?: string;
   updatedBy: string | null;
   updatedAt: string | null;
   migrationPending?: boolean;
@@ -67,6 +70,11 @@ export const PlatformGatewaysPanel: React.FC<PlatformGatewaysPanelProps> = ({
   const [testEmailAddr, setTestEmailAddr] = useState(defaultTestEmail);
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
 
+  // Onboarding alert recipients state (Email + SMS)
+  const [alertEmailInput, setAlertEmailInput] = useState('');
+  const [alertPhoneInput, setAlertPhoneInput] = useState('');
+  const [savingAlerts, setSavingAlerts] = useState(false);
+
   const loadGateways = useCallback(async () => {
     setLoading(true);
     try {
@@ -79,6 +87,8 @@ export const PlatformGatewaysPanel: React.FC<PlatformGatewaysPanelProps> = ({
         setSenderIdInput(g.arkeselSenderId || 'EKKLESPHERE');
         setFromEmailInput(g.resendFromEmail || 'contact@ekklesphere.xyz');
         setFromNameInput(g.resendFromName || 'Ekklesphere Platform');
+        setAlertEmailInput(g.alertEmail || '');
+        setAlertPhoneInput(g.alertPhone || '');
       } else {
         showToast(data?.message || 'Unable to load platform gateway settings.');
       }
@@ -92,6 +102,39 @@ export const PlatformGatewaysPanel: React.FC<PlatformGatewaysPanelProps> = ({
   useEffect(() => {
     loadGateways();
   }, [loadGateways]);
+
+  const handleSaveAlertRecipients = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingAlerts(true);
+    try {
+      const headers = await getConsoleHeaders();
+      const res = await fetch('/api/console/communications/gateways', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          alertEmail: alertEmailInput.trim(),
+          alertPhone: alertPhoneInput.trim(),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.gateways) {
+        setSummary(data.gateways);
+        setAlertEmailInput(data.gateways.alertEmail || '');
+        setAlertPhoneInput(data.gateways.alertPhone || '');
+        showToast(
+          data.gateways.migrationPending
+            ? 'Alert recipients saved for this session (apply migration 20261231000003_platform_alert_recipients.sql for persistent storage).'
+            : 'Onboarding SMS & email alert recipients saved.'
+        );
+      } else {
+        showToast(data?.message || 'Could not save alert recipients.');
+      }
+    } catch {
+      showToast('Network error saving alert recipients.');
+    } finally {
+      setSavingAlerts(false);
+    }
+  };
 
   const handleSaveArkesel = async () => {
     const cleanKey = arkeselKeyInput.trim();
@@ -673,6 +716,77 @@ export const PlatformGatewaysPanel: React.FC<PlatformGatewaysPanelProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Onboarding Alert Recipients (Simultaneous Email + SMS) */}
+      <section className="rounded-2xl bg-white dark:bg-[#181838] border border-[#D8DAE8] dark:border-[#25254A] shadow-xs overflow-hidden">
+        <div className="px-5 py-4 border-b border-slate-200/70 dark:border-white/10 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Bell className="w-4 h-4 text-[#6D5CF2]" />
+            <div>
+              <h4 className="font-extrabold text-sm text-[#1D1B3A] dark:text-white">
+                Signup & Onboarding Alert Recipients (Email + SMS)
+              </h4>
+              <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                Notified simultaneously whenever a church or organisation signs up on a trial, converts from a lead, or is onboarded.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-[10px] font-bold uppercase tracking-wide">
+            <span
+              className={`px-2 py-0.5 rounded-md border ${
+                summary?.resendConfigured
+                  ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              Email {summary?.resendConfigured ? 'Ready' : 'Key Needed'}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-md border ${
+                summary?.arkeselConfigured
+                  ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 text-amber-700 dark:text-amber-300'
+              }`}
+            >
+              SMS {summary?.arkeselConfigured ? 'Ready' : 'Key Needed'}
+            </span>
+          </div>
+        </div>
+
+        <form onSubmit={handleSaveAlertRecipients} className="p-5 grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-3 items-end text-xs">
+          <div className="space-y-1">
+            <label className="font-bold block text-[#1D1B3A] dark:text-[#F2F2FA]">
+              Alert Email Address
+            </label>
+            <input
+              type="email"
+              value={alertEmailInput}
+              onChange={(e) => setAlertEmailInput(e.target.value)}
+              placeholder="you@domain.com"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-mono"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="font-bold block text-[#1D1B3A] dark:text-[#F2F2FA]">
+              Alert SMS Phone Number
+            </label>
+            <input
+              type="tel"
+              value={alertPhoneInput}
+              onChange={(e) => setAlertPhoneInput(e.target.value)}
+              placeholder="055XXXXXXX or +23355XXXXXXX"
+              className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 font-mono"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={savingAlerts}
+            className="px-4 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE6] text-white font-bold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+          >
+            {savingAlerts ? 'Saving...' : 'Save Recipients'}
+          </button>
+        </form>
+      </section>
 
       {summary?.updatedAt && (
         <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] text-right">
