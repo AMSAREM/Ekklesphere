@@ -19187,6 +19187,90 @@ var SmsCreditsStore = class {
       return { ...next };
     });
   }
+  async updateBundle(orgId, bundleIdOrCode, patch) {
+    if (patch.credits !== void 0 && (!Number.isInteger(patch.credits) || patch.credits <= 0)) {
+      throw new SmsCreditsError("INVALID_CREDITS", "Bundle credits must be a positive integer.");
+    }
+    if (patch.priceMinor !== void 0 && (!Number.isInteger(patch.priceMinor) || patch.priceMinor <= 0)) {
+      throw new SmsCreditsError("INVALID_PRICE", "Bundle price must be a positive integer in minor units.");
+    }
+    const key = bundleIdOrCode.trim();
+    if (!key) {
+      throw new SmsCreditsError("INVALID_BUNDLE", "Bundle ID or code is required.", 400);
+    }
+    if (this.supabase) {
+      const updatePayload = {
+        updated_at: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      if (patch.name !== void 0) updatePayload.name = patch.name.trim();
+      if (patch.description !== void 0) updatePayload.description = patch.description;
+      if (patch.credits !== void 0) updatePayload.credits = patch.credits;
+      if (patch.priceMinor !== void 0) updatePayload.price_minor = patch.priceMinor;
+      if (patch.currency !== void 0) updatePayload.currency = patch.currency.trim().toUpperCase();
+      if (patch.isActive !== void 0) updatePayload.is_active = patch.isActive;
+      if (patch.sortOrder !== void 0) updatePayload.sort_order = patch.sortOrder;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key);
+      let q = this.supabase.from("sms_bundles").update(updatePayload).eq("organization_id", orgId);
+      q = isUuid ? q.eq("id", key) : q.eq("code", key.toLowerCase());
+      const { data, error } = await q.select("*").maybeSingle();
+      if (error) throw translateRpcError(error);
+      if (!data) {
+        throw new SmsCreditsError("BUNDLE_NOT_FOUND", "SMS package not found.", 404);
+      }
+      return mapBundleRow(data);
+    }
+    return this.withOrgLock(orgId, () => {
+      const list = this.ensureStarterBundlesMem(orgId);
+      const lower = key.toLowerCase();
+      const idx = list.findIndex((b) => b.id === key || b.code.toLowerCase() === lower);
+      if (idx < 0) {
+        throw new SmsCreditsError("BUNDLE_NOT_FOUND", "SMS package not found.", 404);
+      }
+      const prev = list[idx];
+      const next = {
+        ...prev,
+        name: patch.name !== void 0 ? patch.name.trim() : prev.name,
+        description: patch.description !== void 0 ? patch.description : prev.description,
+        credits: patch.credits !== void 0 ? patch.credits : prev.credits,
+        priceMinor: patch.priceMinor !== void 0 ? patch.priceMinor : prev.priceMinor,
+        currency: patch.currency !== void 0 ? patch.currency.trim().toUpperCase() : prev.currency,
+        isActive: patch.isActive !== void 0 ? patch.isActive : prev.isActive,
+        sortOrder: patch.sortOrder !== void 0 ? patch.sortOrder : prev.sortOrder
+      };
+      list[idx] = next;
+      return { ...next };
+    });
+  }
+  async deleteBundle(orgId, bundleIdOrCode) {
+    const key = bundleIdOrCode.trim();
+    if (!key) {
+      throw new SmsCreditsError("INVALID_BUNDLE", "Bundle ID or code is required.", 400);
+    }
+    if (this.supabase) {
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key);
+      let q = this.supabase.from("sms_bundles").delete().eq("organization_id", orgId);
+      q = isUuid ? q.eq("id", key) : q.eq("code", key.toLowerCase());
+      const { data, error } = await q.select("code").maybeSingle();
+      if (error) throw translateRpcError(error);
+      if (!data) {
+        throw new SmsCreditsError("BUNDLE_NOT_FOUND", "SMS package not found.", 404);
+      }
+      return { deleted: true, code: String(data.code) };
+    }
+    return this.withOrgLock(orgId, () => {
+      const list = this.ensureStarterBundlesMem(orgId);
+      const lower = key.toLowerCase();
+      const idx = list.findIndex((b) => b.id === key || b.code.toLowerCase() === lower);
+      if (idx < 0) {
+        throw new SmsCreditsError("BUNDLE_NOT_FOUND", "SMS package not found.", 404);
+      }
+      const [removed] = list.splice(idx, 1);
+      return { deleted: true, code: removed.code };
+    });
+  }
+  getKnownOrgIdsMem() {
+    return Array.from(/* @__PURE__ */ new Set([...this.bundlesByOrg.keys(), ...this.pools.keys()]));
+  }
   async updatePoolSettings(orgId, patch) {
     if (this.supabase) {
       await this.supabase.from("sms_credit_pool").upsert({ organization_id: orgId }, { onConflict: "organization_id", ignoreDuplicates: true });
@@ -20858,11 +20942,23 @@ var updateSettingsSchema = import_zod2.z.object({
 });
 var upsertBundleSchema = import_zod2.z.object({
   organizationId: import_zod2.z.string().trim().uuid().optional(),
+  applyToAll: import_zod2.z.boolean().optional(),
   code: import_zod2.z.string().trim().min(2).max(60).regex(/^[a-zA-Z0-9_-]+$/, "Bundle code may only contain letters, numbers, - and _."),
   name: import_zod2.z.string().trim().min(2).max(100),
   description: import_zod2.z.string().trim().max(260).nullable().optional(),
   credits: import_zod2.z.number().int().positive().max(1e6),
   priceMinor: import_zod2.z.number().int().positive().max(1e8),
+  currency: import_zod2.z.string().trim().length(3).optional(),
+  isActive: import_zod2.z.boolean().optional(),
+  sortOrder: import_zod2.z.number().int().min(0).max(1e3).optional()
+});
+var updateBundleSchema = import_zod2.z.object({
+  organizationId: import_zod2.z.string().trim().uuid().optional(),
+  applyToAll: import_zod2.z.boolean().optional(),
+  name: import_zod2.z.string().trim().min(2).max(100).optional(),
+  description: import_zod2.z.string().trim().max(260).nullable().optional(),
+  credits: import_zod2.z.number().int().positive().max(1e6).optional(),
+  priceMinor: import_zod2.z.number().int().positive().max(1e8).optional(),
   currency: import_zod2.z.string().trim().length(3).optional(),
   isActive: import_zod2.z.boolean().optional(),
   sortOrder: import_zod2.z.number().int().min(0).max(1e3).optional()
@@ -21466,6 +21562,17 @@ function createSmsCreditsRouter(options) {
       return handleError(res, err);
     }
   });
+  const collectAllOrgIds = async (primaryOrgId) => {
+    const ids = /* @__PURE__ */ new Set([primaryOrgId, ...smsCreditsStore.getKnownOrgIdsMem()]);
+    try {
+      const orgs = await platformStore.listOrganizations();
+      for (const o of orgs || []) {
+        if (o?.id && UUID_REGEX3.test(o.id)) ids.add(o.id.toLowerCase());
+      }
+    } catch {
+    }
+    return Array.from(ids);
+  };
   router.post("/admin/bundles", requireCreatorAuth, async (req, res) => {
     try {
       const parsed = upsertBundleSchema.safeParse(req.body);
@@ -21482,7 +21589,7 @@ function createSmsCreditsRouter(options) {
           message: "Select a target church organisation."
         });
       }
-      const bundle = await smsCreditsStore.upsertBundle(orgId, {
+      const payload = {
         code: parsed.data.code,
         name: parsed.data.name,
         description: parsed.data.description,
@@ -21491,8 +21598,99 @@ function createSmsCreditsRouter(options) {
         currency: parsed.data.currency,
         isActive: parsed.data.isActive,
         sortOrder: parsed.data.sortOrder
+      };
+      const bundle = await smsCreditsStore.upsertBundle(orgId, payload);
+      let syncedCount = 1;
+      if (parsed.data.applyToAll) {
+        const allOrgIds = await collectAllOrgIds(orgId);
+        for (const targetId of allOrgIds) {
+          if (targetId === orgId) continue;
+          await smsCreditsStore.upsertBundle(targetId, payload);
+          syncedCount += 1;
+        }
+      }
+      return res.status(200).json({ bundle, syncedCount });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.patch("/admin/bundles/:bundleId", requireCreatorAuth, async (req, res) => {
+    try {
+      const parsed = updateBundleSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid bundle update payload."
+        });
+      }
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
+      const bundleId = String(req.params.bundleId || "").trim();
+      const bundle = await smsCreditsStore.updateBundle(orgId, bundleId, {
+        name: parsed.data.name,
+        description: parsed.data.description,
+        credits: parsed.data.credits,
+        priceMinor: parsed.data.priceMinor,
+        currency: parsed.data.currency,
+        isActive: parsed.data.isActive,
+        sortOrder: parsed.data.sortOrder
       });
-      return res.status(200).json({ bundle });
+      let syncedCount = 1;
+      if (parsed.data.applyToAll) {
+        const allOrgIds = await collectAllOrgIds(orgId);
+        for (const targetId of allOrgIds) {
+          if (targetId === orgId) continue;
+          await smsCreditsStore.upsertBundle(targetId, {
+            code: bundle.code,
+            name: bundle.name,
+            description: bundle.description,
+            credits: bundle.credits,
+            priceMinor: bundle.priceMinor,
+            currency: bundle.currency,
+            isActive: bundle.isActive,
+            sortOrder: bundle.sortOrder
+          });
+          syncedCount += 1;
+        }
+      }
+      return res.status(200).json({ bundle, syncedCount });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.delete("/admin/bundles/:bundleId", requireCreatorAuth, async (req, res) => {
+    try {
+      const orgId = resolveCreatorTargetOrgId(
+        req,
+        typeof req.body?.organizationId === "string" ? req.body.organizationId : void 0
+      );
+      if (!orgId) {
+        return res.status(400).json({
+          error: "organization_required",
+          message: "Select a target church organisation."
+        });
+      }
+      const bundleId = String(req.params.bundleId || "").trim();
+      const deleted = await smsCreditsStore.deleteBundle(orgId, bundleId);
+      let syncedCount = 1;
+      const applyToAll = req.query?.applyToAll === "true" || req.body?.applyToAll === true;
+      if (applyToAll) {
+        const allOrgIds = await collectAllOrgIds(orgId);
+        for (const targetId of allOrgIds) {
+          if (targetId === orgId) continue;
+          try {
+            await smsCreditsStore.deleteBundle(targetId, deleted.code);
+            syncedCount += 1;
+          } catch {
+          }
+        }
+      }
+      return res.status(200).json({ ...deleted, syncedCount });
     } catch (err) {
       return handleError(res, err);
     }

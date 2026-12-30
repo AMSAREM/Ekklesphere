@@ -4,14 +4,18 @@ import {
   Building2,
   CheckCircle2,
   Coins,
+  Eye,
+  EyeOff,
   HelpCircle,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
   Settings2,
   ShieldAlert,
   Smartphone,
+  Trash2,
   UserPlus,
   Wallet,
   XCircle,
@@ -134,11 +138,18 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
   const [allocBusy, setAllocBusy] = useState(false);
 
   // Bundle create/edit form
+  const [editingBundleId, setEditingBundleId] = useState<string | null>(null);
   const [bundleCode, setBundleCode] = useState('');
   const [bundleName, setBundleName] = useState('');
+  const [bundleDescription, setBundleDescription] = useState('');
   const [bundleCredits, setBundleCredits] = useState('1000');
   const [bundlePriceGhs, setBundlePriceGhs] = useState('85');
+  const [bundleSortOrder, setBundleSortOrder] = useState('10');
+  const [bundleIsActive, setBundleIsActive] = useState(true);
+  const [bundleApplyToAll, setBundleApplyToAll] = useState(true);
   const [bundleBusy, setBundleBusy] = useState(false);
+  const [bundleActionId, setBundleActionId] = useState<string | null>(null);
+  const [confirmDeleteBundleId, setConfirmDeleteBundleId] = useState<string | null>(null);
 
   // Per-row action state
   const [recheckRef, setRecheckRef] = useState<string | null>(null);
@@ -552,50 +563,162 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
 
   const pendingMomoCount = momoOrders.filter((o) => o.status === 'pending').length;
 
+  const resetBundleForm = () => {
+    setEditingBundleId(null);
+    setBundleCode('');
+    setBundleName('');
+    setBundleDescription('');
+    setBundleCredits('1000');
+    setBundlePriceGhs('85');
+    setBundleSortOrder(String((data?.bundles.length ?? 0) + 1));
+    setBundleIsActive(true);
+  };
+
+  const handleEditBundle = (b: SmsBundle) => {
+    setEditingBundleId(b.id);
+    setBundleCode(b.code);
+    setBundleName(b.name);
+    setBundleDescription(b.description || '');
+    setBundleCredits(String(b.credits));
+    setBundlePriceGhs((b.priceMinor / 100).toFixed(2));
+    setBundleSortOrder(String(b.sortOrder ?? 10));
+    setBundleIsActive(b.isActive);
+    setConfirmDeleteBundleId(null);
+  };
+
   const handleSaveBundle = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedOrgId) return;
     const creditsNum = Number.parseInt(bundleCredits, 10);
-    const priceMinor = Math.round(Number.parseFloat(bundlePriceGhs) * 100);
+    const parsedPrice = Number.parseFloat(bundlePriceGhs);
+    const priceMinor = Number.isFinite(parsedPrice) ? Math.round(parsedPrice * 100) : 0;
+    const parsedSort = Number.parseInt(bundleSortOrder, 10);
+    const sortOrder = Number.isInteger(parsedSort) && parsedSort >= 0 ? parsedSort : 10;
+
     if (
-      !bundleCode.trim() ||
+      (!editingBundleId && !bundleCode.trim()) ||
       !bundleName.trim() ||
       !Number.isInteger(creditsNum) ||
       creditsNum <= 0 ||
       !Number.isInteger(priceMinor) ||
       priceMinor <= 0
     ) {
-      showToast('Provide a valid bundle code, name, positive credits, and GHS price.');
+      showToast('Provide a valid package code, name, positive credits, and GHS price.');
       return;
     }
     setBundleBusy(true);
     try {
       const headers = await buildHeaders();
-      const resp = await fetch('/api/sms-credits/admin/bundles', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          organizationId: selectedOrgId,
-          code: bundleCode.trim(),
-          name: bundleName.trim(),
-          credits: creditsNum,
-          priceMinor,
-          currency: 'GHS',
-          isActive: true,
-        }),
-      });
+      const resp = editingBundleId
+        ? await fetch(`/api/sms-credits/admin/bundles/${encodeURIComponent(editingBundleId)}`, {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({
+              organizationId: selectedOrgId,
+              applyToAll: bundleApplyToAll,
+              name: bundleName.trim(),
+              description: bundleDescription.trim() || null,
+              credits: creditsNum,
+              priceMinor,
+              currency: 'GHS',
+              isActive: bundleIsActive,
+              sortOrder,
+            }),
+          })
+        : await fetch('/api/sms-credits/admin/bundles', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({
+              organizationId: selectedOrgId,
+              applyToAll: bundleApplyToAll,
+              code: bundleCode.trim(),
+              name: bundleName.trim(),
+              description: bundleDescription.trim() || null,
+              credits: creditsNum,
+              priceMinor,
+              currency: 'GHS',
+              isActive: bundleIsActive,
+              sortOrder,
+            }),
+          });
       const json = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(json?.message || 'Failed to save bundle.');
-      showToast(`Saved bundle "${bundleName.trim()}".`);
-      setBundleCode('');
-      setBundleName('');
+      if (!resp.ok) throw new Error(json?.message || 'Failed to save SMS package.');
+      const synced = Number(json?.syncedCount || 1);
+      showToast(
+        `${editingBundleId ? 'Updated' : 'Created'} "${bundleName.trim()}"${
+          synced > 1 ? ` across ${synced} churches` : ''
+        }.`
+      );
+      resetBundleForm();
       await loadAll();
     } catch (err: any) {
-      showToast(err?.message || 'Failed to save bundle.');
+      showToast(err?.message || 'Failed to save SMS package.');
     } finally {
       setBundleBusy(false);
     }
   };
+
+  const handleToggleBundleActive = async (b: SmsBundle) => {
+    if (!selectedOrgId || bundleActionId) return;
+    setBundleActionId(b.id);
+    try {
+      const headers = await buildHeaders();
+      const resp = await fetch(`/api/sms-credits/admin/bundles/${encodeURIComponent(b.id)}`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          organizationId: selectedOrgId,
+          applyToAll: bundleApplyToAll,
+          isActive: !b.isActive,
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to update package visibility.');
+      showToast(
+        `"${b.name}" is now ${!b.isActive ? 'active and visible to churches' : 'hidden from churches'}.`
+      );
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to update package status.');
+    } finally {
+      setBundleActionId(null);
+    }
+  };
+
+  const handleDeleteBundle = async (b: SmsBundle) => {
+    if (!selectedOrgId || bundleActionId) return;
+    setBundleActionId(b.id);
+    try {
+      const headers = await buildHeaders();
+      const qs = `?organizationId=${encodeURIComponent(selectedOrgId)}${
+        bundleApplyToAll ? '&applyToAll=true' : ''
+      }`;
+      const resp = await fetch(
+        `/api/sms-credits/admin/bundles/${encodeURIComponent(b.id)}${qs}`,
+        {
+          method: 'DELETE',
+          headers,
+        }
+      );
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to delete SMS package.');
+      showToast(`Deleted package "${b.name}".`);
+      if (editingBundleId === b.id) resetBundleForm();
+      setConfirmDeleteBundleId(null);
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to delete SMS package.');
+    } finally {
+      setBundleActionId(null);
+    }
+  };
+
+  const draftCreditsNum = Number.parseInt(bundleCredits, 10);
+  const draftPriceNum = Number.parseFloat(bundlePriceGhs);
+  const draftUnitCost =
+    Number.isFinite(draftCreditsNum) && draftCreditsNum > 0 && Number.isFinite(draftPriceNum) && draftPriceNum > 0
+      ? draftPriceNum / draftCreditsNum
+      : null;
 
   if (!isCreator) {
     return (
@@ -1573,68 +1696,254 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
             <div className="space-y-4">
               <form
                 onSubmit={handleSaveBundle}
-                className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end"
+                className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 sm:p-5 space-y-4"
               >
-                <input
-                  type="text"
-                  value={bundleCode}
-                  onChange={(e) => setBundleCode(e.target.value)}
-                  placeholder="Code (e.g. mega_1000)"
-                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
-                  required
-                />
-                <input
-                  type="text"
-                  value={bundleName}
-                  onChange={(e) => setBundleName(e.target.value)}
-                  placeholder="Display Name"
-                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
-                  required
-                />
-                <input
-                  type="number"
-                  min={1}
-                  step={1}
-                  value={bundleCredits}
-                  onChange={(e) => setBundleCredits(e.target.value)}
-                  placeholder="Credits"
-                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
-                  required
-                />
-                <input
-                  type="number"
-                  min={0.01}
-                  step={0.01}
-                  value={bundlePriceGhs}
-                  onChange={(e) => setBundlePriceGhs(e.target.value)}
-                  placeholder="Price (GHS)"
-                  className="px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
-                  required
-                />
-                <button
-                  type="submit"
-                  disabled={bundleBusy}
-                  className="py-2 px-4 rounded-xl bg-[#6D5CF2] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-                >
-                  Save Bundle
-                </button>
-              </form>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                {(data?.bundles || []).map((b) => (
-                  <div
-                    key={b.id}
-                    className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4"
-                  >
-                    <div className="text-xs font-mono text-[#666A86] dark:text-[#A9ACC8]">{b.code}</div>
-                    <div className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">{b.name}</div>
-                    <div className="text-lg font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums mt-1">
-                      {b.credits.toLocaleString()} credits
-                    </div>
-                    <div className="text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
-                      {formatMoneyMinor(b.priceMinor, b.currency)}
-                    </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+                  <div>
+                    <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      {editingBundleId ? `Edit Package: ${bundleName || bundleCode}` : 'Create New SMS Package'}
+                    </h3>
+                    <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                      Update package credits, GHS pricing, descriptions, and visibility. Changes apply to new orders immediately.
+                    </p>
                   </div>
-                ))}
+                  {editingBundleId && (
+                    <button
+                      type="button"
+                      onClick={resetBundleForm}
+                      className="px-3 py-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] cursor-pointer"
+                    >
+                      Cancel Edit
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Package Code
+                    </label>
+                    <input
+                      type="text"
+                      value={bundleCode}
+                      onChange={(e) => setBundleCode(e.target.value)}
+                      placeholder="e.g. mega_1000"
+                      disabled={Boolean(editingBundleId)}
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-mono bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] disabled:opacity-60"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Package Name
+                    </label>
+                    <input
+                      type="text"
+                      value={bundleName}
+                      onChange={(e) => setBundleName(e.target.value)}
+                      placeholder="e.g. Mega 1,000"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      SMS Credits
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={bundleCredits}
+                      onChange={(e) => setBundleCredits(e.target.value)}
+                      placeholder="1000"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs tabular-nums bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Price (GHS)
+                    </label>
+                    <input
+                      type="number"
+                      min={0.01}
+                      step={0.01}
+                      value={bundlePriceGhs}
+                      onChange={(e) => setBundlePriceGhs(e.target.value)}
+                      placeholder="85.00"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs tabular-nums bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Display Order
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={bundleSortOrder}
+                      onChange={(e) => setBundleSortOrder(e.target.value)}
+                      placeholder="1"
+                      className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs tabular-nums bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Description (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={bundleDescription}
+                    onChange={(e) => setBundleDescription(e.target.value)}
+                    placeholder="Short note shown to churches on the Buy Bundles screen"
+                    maxLength={260}
+                    className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={bundleIsActive}
+                        onChange={(e) => setBundleIsActive(e.target.checked)}
+                        className="rounded accent-[#6D5CF2]"
+                      />
+                      <span>Active (visible to churches)</span>
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={bundleApplyToAll}
+                        onChange={(e) => setBundleApplyToAll(e.target.checked)}
+                        className="rounded accent-[#6D5CF2]"
+                      />
+                      <span>Apply to all churches</span>
+                    </label>
+                    {draftUnitCost !== null && (
+                      <span className="text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
+                        Unit rate: <strong className="text-[#6D5CF2] dark:text-[#9D90FF]">GHS {draftUnitCost.toFixed(3)}</strong> / SMS
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={bundleBusy}
+                    className="min-h-[40px] inline-flex items-center gap-1.5 py-2 px-4 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    {bundleBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : editingBundleId ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Plus className="w-3.5 h-3.5" />
+                    )}
+                    {editingBundleId ? 'Update Package' : 'Save New Package'}
+                  </button>
+                </div>
+              </form>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                {(data?.bundles || []).map((b) => {
+                  const unitCost = b.credits > 0 ? b.priceMinor / 100 / b.credits : 0;
+                  const isEditing = editingBundleId === b.id;
+                  const isBusy = bundleActionId === b.id;
+                  return (
+                    <div
+                      key={b.id}
+                      className={`bg-white dark:bg-[#1D1D3D] rounded-2xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                        isEditing
+                          ? 'border-[#6D5CF2] ring-2 ring-[#6D5CF2]/20'
+                          : b.isActive
+                          ? 'border-[#E9EBF5] dark:border-[#2D2D55]'
+                          : 'border-dashed border-slate-300 dark:border-slate-700 opacity-75'
+                      }`}
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-mono text-[#666A86] dark:text-[#A9ACC8]">
+                            {b.code}
+                          </span>
+                          <span
+                            className={`text-[10px] font-bold uppercase tracking-wide ${
+                              b.isActive
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {b.isActive ? 'Active' : 'Hidden'}
+                          </span>
+                        </div>
+                        <div className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                          {b.name}
+                        </div>
+                        <div className="text-lg font-extrabold text-[#6D5CF2] dark:text-[#9D90FF] tabular-nums">
+                          {b.credits.toLocaleString()} credits
+                        </div>
+                        <div className="flex items-baseline justify-between gap-2 text-xs tabular-nums">
+                          <span className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            {formatMoneyMinor(b.priceMinor, b.currency)}
+                          </span>
+                          <span className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                            {b.currency} {unitCost.toFixed(3)}/SMS
+                          </span>
+                        </div>
+                        {b.description && (
+                          <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] pt-0.5 line-clamp-2">
+                            {b.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="pt-2 border-t border-[#E9EBF5] dark:border-[#2D2D55] flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleEditBundle(b)}
+                          className="flex-1 min-h-[34px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-[11px] font-bold cursor-pointer hover:opacity-90"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleToggleBundleActive(b)}
+                          title={b.isActive ? 'Hide from churches' : 'Make visible to churches'}
+                          className="min-h-[34px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          {b.isActive ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                        {confirmDeleteBundleId === b.id ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleDeleteBundle(b)}
+                            className="min-h-[34px] inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Confirm
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmDeleteBundleId(b.id)}
+                            title="Delete package"
+                            className="min-h-[34px] inline-flex items-center justify-center px-2.5 py-1.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-rose-600 dark:text-rose-400 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}

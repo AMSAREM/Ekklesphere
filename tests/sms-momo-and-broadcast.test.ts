@@ -294,4 +294,91 @@ describe('Direct MoMo SMS Pool Orders (0551187045) & Creator Arkesel Service Bro
     expect(sentRes.body.creditsUsed).toBeGreaterThanOrEqual(1);
     expect(sentRes.body.pool.availableCredits).toBe(10 - sentRes.body.creditsUsed);
   });
+
+  it('lets Creator edit, hide, sync across churches, and delete SMS packages while blocking church admins', async () => {
+    const otherOrgId = '33333333-3333-4333-8333-333333333333';
+    await platformStore.createOrganization({
+      id: otherOrgId,
+      name: 'Other Chapel Package Test',
+      slug: 'other-chapel-pkg-test',
+      autoIssueTrial: true,
+    });
+
+    const bundlesRes = await request(app)
+      .get('/api/sms-credits/bundles')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const starter = bundlesRes.body.bundles[0];
+
+    // Church admin cannot edit or delete packages
+    const adminEdit = await request(app)
+      .patch(`/api/sms-credits/admin/bundles/${starter.id}`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ organizationId: orgId, priceMinor: 100 });
+    expect(adminEdit.status).toBe(403);
+
+    const adminDelete = await request(app)
+      .delete(`/api/sms-credits/admin/bundles/${starter.id}?organizationId=${orgId}`)
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(adminDelete.status).toBe(403);
+
+    // Creator updates Starter price and credits and syncs to all churches
+    const patchRes = await request(app)
+      .patch(`/api/sms-credits/admin/bundles/${starter.id}`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({
+        organizationId: orgId,
+        applyToAll: true,
+        name: 'Starter 150',
+        credits: 150,
+        priceMinor: 1800,
+        description: 'Updated starter value pack',
+      });
+    expect(patchRes.status).toBe(200);
+    expect(patchRes.body.bundle.name).toBe('Starter 150');
+    expect(patchRes.body.bundle.credits).toBe(150);
+    expect(patchRes.body.bundle.priceMinor).toBe(1800);
+    expect(patchRes.body.syncedCount).toBeGreaterThanOrEqual(2);
+
+    // Other church immediately sees updated price & credits
+    const otherOverview = await request(app)
+      .get(`/api/sms-credits/admin/overview?organizationId=${otherOrgId}`)
+      .set('Authorization', `Bearer ${creatorToken}`);
+    const syncedBundle = otherOverview.body.bundles.find((b: any) => b.code === starter.code);
+    expect(syncedBundle?.priceMinor).toBe(1800);
+    expect(syncedBundle?.credits).toBe(150);
+
+    // Creator hides the bundle -> disappears from church /bundles endpoint
+    const hideRes = await request(app)
+      .patch(`/api/sms-credits/admin/bundles/${starter.id}`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ organizationId: orgId, isActive: false });
+    expect(hideRes.status).toBe(200);
+    expect(hideRes.body.bundle.isActive).toBe(false);
+
+    const activeAfterHide = await request(app)
+      .get('/api/sms-credits/bundles')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(activeAfterHide.body.bundles.some((b: any) => b.code === starter.code)).toBe(false);
+
+    // Creator deletes a custom package across all churches
+    const created = await request(app)
+      .post('/api/sms-credits/admin/bundles')
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({
+        organizationId: orgId,
+        applyToAll: true,
+        code: 'holiday_750',
+        name: 'Holiday 750',
+        credits: 750,
+        priceMinor: 6500,
+      });
+    expect(created.status).toBe(200);
+
+    const delRes = await request(app)
+      .delete(`/api/sms-credits/admin/bundles/${created.body.bundle.id}?organizationId=${orgId}&applyToAll=true`)
+      .set('Authorization', `Bearer ${creatorToken}`);
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.deleted).toBe(true);
+    expect(delRes.body.syncedCount).toBeGreaterThanOrEqual(2);
+  });
 });

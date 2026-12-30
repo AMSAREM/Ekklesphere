@@ -216,6 +216,7 @@ const updateSettingsSchema = z.object({
 
 const upsertBundleSchema = z.object({
   organizationId: z.string().trim().uuid().optional(),
+  applyToAll: z.boolean().optional(),
   code: z
     .string()
     .trim()
@@ -226,6 +227,18 @@ const upsertBundleSchema = z.object({
   description: z.string().trim().max(260).nullable().optional(),
   credits: z.number().int().positive().max(1_000_000),
   priceMinor: z.number().int().positive().max(100_000_000),
+  currency: z.string().trim().length(3).optional(),
+  isActive: z.boolean().optional(),
+  sortOrder: z.number().int().min(0).max(1000).optional(),
+});
+
+const updateBundleSchema = z.object({
+  organizationId: z.string().trim().uuid().optional(),
+  applyToAll: z.boolean().optional(),
+  name: z.string().trim().min(2).max(100).optional(),
+  description: z.string().trim().max(260).nullable().optional(),
+  credits: z.number().int().positive().max(1_000_000).optional(),
+  priceMinor: z.number().int().positive().max(100_000_000).optional(),
   currency: z.string().trim().length(3).optional(),
   isActive: z.boolean().optional(),
   sortOrder: z.number().int().min(0).max(1000).optional(),
@@ -961,6 +974,19 @@ export function createSmsCreditsRouter(options?: {
     }
   });
 
+  const collectAllOrgIds = async (primaryOrgId: string): Promise<string[]> => {
+    const ids = new Set<string>([primaryOrgId, ...smsCreditsStore.getKnownOrgIdsMem()]);
+    try {
+      const orgs = await platformStore.listOrganizations();
+      for (const o of orgs || []) {
+        if (o?.id && UUID_REGEX.test(o.id)) ids.add(o.id.toLowerCase());
+      }
+    } catch {
+      // Non-fatal fallback to known org IDs
+    }
+    return Array.from(ids);
+  };
+
   router.post('/admin/bundles', requireCreatorAuth, async (req: Request, res: Response) => {
     try {
       const parsed = upsertBundleSchema.safeParse(req.body);
@@ -977,7 +1003,7 @@ export function createSmsCreditsRouter(options?: {
           message: 'Select a target church organisation.',
         });
       }
-      const bundle = await smsCreditsStore.upsertBundle(orgId, {
+      const payload = {
         code: parsed.data.code,
         name: parsed.data.name,
         description: parsed.data.description,
@@ -986,8 +1012,103 @@ export function createSmsCreditsRouter(options?: {
         currency: parsed.data.currency,
         isActive: parsed.data.isActive,
         sortOrder: parsed.data.sortOrder,
+      };
+      const bundle = await smsCreditsStore.upsertBundle(orgId, payload);
+      let syncedCount = 1;
+      if (parsed.data.applyToAll) {
+        const allOrgIds = await collectAllOrgIds(orgId);
+        for (const targetId of allOrgIds) {
+          if (targetId === orgId) continue;
+          await smsCreditsStore.upsertBundle(targetId, payload);
+          syncedCount += 1;
+        }
+      }
+      return res.status(200).json({ bundle, syncedCount });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  router.patch('/admin/bundles/:bundleId', requireCreatorAuth, async (req: Request, res: Response) => {
+    try {
+      const parsed = updateBundleSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: 'validation_error',
+          message: parsed.error.issues[0]?.message || 'Invalid bundle update payload.',
+        });
+      }
+      const orgId = resolveCreatorTargetOrgId(req, parsed.data.organizationId);
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
+      const bundleId = String(req.params.bundleId || '').trim();
+      const bundle = await smsCreditsStore.updateBundle(orgId, bundleId, {
+        name: parsed.data.name,
+        description: parsed.data.description,
+        credits: parsed.data.credits,
+        priceMinor: parsed.data.priceMinor,
+        currency: parsed.data.currency,
+        isActive: parsed.data.isActive,
+        sortOrder: parsed.data.sortOrder,
       });
-      return res.status(200).json({ bundle });
+      let syncedCount = 1;
+      if (parsed.data.applyToAll) {
+        const allOrgIds = await collectAllOrgIds(orgId);
+        for (const targetId of allOrgIds) {
+          if (targetId === orgId) continue;
+          await smsCreditsStore.upsertBundle(targetId, {
+            code: bundle.code,
+            name: bundle.name,
+            description: bundle.description,
+            credits: bundle.credits,
+            priceMinor: bundle.priceMinor,
+            currency: bundle.currency,
+            isActive: bundle.isActive,
+            sortOrder: bundle.sortOrder,
+          });
+          syncedCount += 1;
+        }
+      }
+      return res.status(200).json({ bundle, syncedCount });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  router.delete('/admin/bundles/:bundleId', requireCreatorAuth, async (req: Request, res: Response) => {
+    try {
+      const orgId = resolveCreatorTargetOrgId(
+        req,
+        typeof req.body?.organizationId === 'string' ? req.body.organizationId : undefined
+      );
+      if (!orgId) {
+        return res.status(400).json({
+          error: 'organization_required',
+          message: 'Select a target church organisation.',
+        });
+      }
+      const bundleId = String(req.params.bundleId || '').trim();
+      const deleted = await smsCreditsStore.deleteBundle(orgId, bundleId);
+      let syncedCount = 1;
+      const applyToAll =
+        req.query?.applyToAll === 'true' || req.body?.applyToAll === true;
+      if (applyToAll) {
+        const allOrgIds = await collectAllOrgIds(orgId);
+        for (const targetId of allOrgIds) {
+          if (targetId === orgId) continue;
+          try {
+            await smsCreditsStore.deleteBundle(targetId, deleted.code);
+            syncedCount += 1;
+          } catch {
+            // Skip orgs that didn't have this package
+          }
+        }
+      }
+      return res.status(200).json({ ...deleted, syncedCount });
     } catch (err) {
       return handleError(res, err);
     }
