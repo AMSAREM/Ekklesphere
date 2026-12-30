@@ -15710,6 +15710,87 @@ class PlatformStore {
     return (this.dispatchesByOrg.get(orgId) || []).slice(0, limit);
   }
 
+  private async sendPooledPastoralSms(params: {
+    orgId: string;
+    arkeselResolved: { apiKey: string; source: 'tenant' | 'platform_saved' | 'platform_env' | 'none' };
+    fallbackSenderId?: string;
+    recipients: string[];
+    message: string;
+    dispatchRef: string;
+    reason: string;
+  }) {
+    const { smsCreditsStore } = await import('./smsCreditsStore.ts');
+    const pool = await smsCreditsStore.getPoolSummary(params.orgId).catch(() => null);
+    const effectiveSenderId = (
+      pool?.defaultSenderId ||
+      params.fallbackSenderId ||
+      'EKKLESPHERE'
+    )
+      .replace(/[^A-Za-z0-9 ]/g, '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 11) || 'EKKLESPHERE';
+
+    const usesCreatorPool =
+      params.arkeselResolved.source === 'platform_saved' ||
+      params.arkeselResolved.source === 'platform_env';
+    const creditsNeeded = estimateSmsCredits(params.message, Math.max(1, params.recipients.length));
+
+    let debitedCredits = 0;
+    if (usesCreatorPool && creditsNeeded > 0) {
+      try {
+        await smsCreditsStore.debitPoolForBroadcast({
+          orgId: params.orgId,
+          actorId: 'system',
+          credits: creditsNeeded,
+          reference: params.dispatchRef,
+          reason: params.reason,
+        });
+        debitedCredits = creditsNeeded;
+      } catch (poolErr: any) {
+        return {
+          ok: false,
+          configured: true,
+          provider: 'Arkesel SMS',
+          senderId: effectiveSenderId,
+          recipients: [] as string[],
+          sentCount: 0,
+          invalidCount: 0,
+          error: 'insufficient_sms_pool',
+          message:
+            poolErr?.message ||
+            'Insufficient church SMS pool credits. Top up in SMS Credits to continue sending.',
+        };
+      }
+    }
+
+    const smsRes = await sendArkeselSms({
+      apiKey: params.arkeselResolved.apiKey,
+      senderId: effectiveSenderId,
+      recipients: params.recipients,
+      message: params.message,
+    });
+
+    if (usesCreatorPool && debitedCredits > 0) {
+      const usedCredits = smsRes.ok ? estimateSmsCredits(params.message, smsRes.sentCount) : 0;
+      if (debitedCredits > usedCredits) {
+        await smsCreditsStore
+          .refundPoolForBroadcast({
+            orgId: params.orgId,
+            actorId: 'system',
+            credits: debitedCredits - usedCredits,
+            reference: params.dispatchRef,
+            reason: smsRes.ok
+              ? `Refund partial unused pastoral SMS credits (${params.dispatchRef})`
+              : `Full refund after failed pastoral SMS (${params.dispatchRef})`,
+          })
+          .catch(() => {});
+      }
+    }
+
+    return smsRes;
+  }
+
   public async dispatchCheckinWelcomeMessage(
     organizationId: string,
     input: {
@@ -15864,11 +15945,14 @@ class PlatformStore {
           })
         );
       } else {
-        const smsRes = await sendArkeselSms({
-          apiKey: arkeselResolved.apiKey,
-          senderId: settings.smsSenderId,
+        const smsRes = await this.sendPooledPastoralSms({
+          orgId,
+          arkeselResolved,
+          fallbackSenderId: settings.smsSenderId,
           recipients: [normalizedMsisdn],
           message: messageBody,
+          dispatchRef: `checkin_${input.serviceEventId}_${member.id}_${Date.now().toString(36)}`,
+          reason: `Check-in welcome SMS: ${fullName}`,
         });
         if (smsRes.ok) sentCount += 1;
         dispatches.push(
@@ -16263,11 +16347,14 @@ class PlatformStore {
               })
             );
           } else {
-            const smsRes = await sendArkeselSms({
-              apiKey: arkeselResolved.apiKey,
-              senderId: settings.smsSenderId,
+            const smsRes = await this.sendPooledPastoralSms({
+              orgId,
+              arkeselResolved,
+              fallbackSenderId: settings.smsSenderId,
               recipients: [normalizedMsisdn],
               message: messageBody,
+              dispatchRef: `absent_${eventId}_${member.id}_${Date.now().toString(36)}`,
+              reason: `Absentee care SMS: ${fullName}`,
             });
             if (smsRes.ok) {
               deliveredToThisMember = true;
@@ -16572,11 +16659,14 @@ class PlatformStore {
 
       if (normalizedPhone) {
         if (arkeselConfigured) {
-          const smsRes = await sendArkeselSms({
-            apiKey: arkeselResolved.apiKey,
-            senderId: settings.smsSenderId,
+          const smsRes = await this.sendPooledPastoralSms({
+            orgId,
+            arkeselResolved,
+            fallbackSenderId: settings.smsSenderId,
             recipients: [normalizedPhone],
             message: reminderMessage,
+            dispatchRef: `leader_${primaryTask.id}_${Date.now().toString(36)}`,
+            reason: `Leader follow-up reminder SMS: ${leaderName}`,
           });
           if (smsRes.ok) deliveredExternally = true;
           dispatches.push(

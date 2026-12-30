@@ -2210,21 +2210,73 @@ app.post(
     const dispatchedAt = new Date().toISOString();
     const resolvedArkesel = await platformStore.getResolvedArkeselApiKey(req.organizationId!);
     const arkeselConfigured = Boolean(resolvedArkesel.apiKey);
+    const usingCreatorResellerKey =
+      arkeselConfigured &&
+      (resolvedArkesel.source === 'platform_saved' || resolvedArkesel.source === 'platform_env');
     const recipientPhone = parsed.data.recipientPhone?.trim();
     const isArkesel = parsed.data.provider.toLowerCase().includes('arkesel');
 
+    const testMessageText =
+      parsed.data.message ||
+      `Test SMS from ${senderId} confirmed at ${dispatchedAt.slice(11, 16)} UTC.`;
+
     let liveResult: Awaited<ReturnType<typeof sendArkeselSms>> | null = null;
+    let preDebitedCredits = 0;
+    let poolSummaryAfter: any = null;
+    const testSmsRef = `test_sms_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
     if (recipientPhone && isArkesel) {
       const settingsRes = await platformStore.getSystemSettings(req.organizationId!).catch(() => null);
       const churchLabel = settingsRes?.settings?.churchName || 'Ekklesphere Church';
+      const liveMessage =
+        parsed.data.message ||
+        `Test SMS from ${churchLabel} via Arkesel (${senderId}) confirmed at ${dispatchedAt.slice(11, 16)} UTC.`;
+
+      if (usingCreatorResellerKey) {
+        const creditsNeeded = estimateSmsCredits(liveMessage, 1);
+        try {
+          const debited = await smsCreditsStore.debitPoolForBroadcast({
+            orgId: req.organizationId!,
+            actorId: req.user?.id || 'system',
+            credits: creditsNeeded,
+            reference: testSmsRef,
+            reason: `Test SMS (${senderId})`,
+          });
+          preDebitedCredits = creditsNeeded;
+          poolSummaryAfter = debited.pool;
+        } catch (poolErr: any) {
+          return res.status(poolErr?.status || 402).json({
+            success: false,
+            configured: true,
+            error: 'insufficient_sms_pool',
+            provider: parsed.data.provider,
+            senderId,
+            message:
+              poolErr?.message ||
+              `Insufficient SMS pool credits. Top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`,
+          });
+        }
+      }
+
       liveResult = await sendArkeselSms({
         apiKey: resolvedArkesel.apiKey,
         senderId,
         recipients: [recipientPhone],
-        message:
-          parsed.data.message ||
-          `Test SMS from ${churchLabel} via Arkesel (${senderId}) confirmed at ${dispatchedAt.slice(11, 16)} UTC.`,
+        message: liveMessage,
       });
+
+      if (usingCreatorResellerKey && preDebitedCredits > 0 && !liveResult.ok) {
+        poolSummaryAfter = await smsCreditsStore
+          .refundPoolForBroadcast({
+            orgId: req.organizationId!,
+            actorId: req.user?.id || 'system',
+            credits: preDebitedCredits,
+            reference: testSmsRef,
+            reason: `Full refund after failed test SMS (${testSmsRef})`,
+          })
+          .catch(() => poolSummaryAfter);
+      }
+
       if (!liveResult.ok) {
         return res.status(liveResult.configured ? 502 : 400).json({
           success: false,
@@ -2232,14 +2284,15 @@ app.post(
           error: liveResult.error || 'sms_dispatch_failed',
           provider: parsed.data.provider,
           senderId,
+          pool: poolSummaryAfter,
           message: liveResult.message,
         });
       }
     }
 
-    const testMessageText =
-      parsed.data.message ||
-      `Test SMS from ${parsed.data.senderId.toUpperCase()} confirmed at ${dispatchedAt.slice(11, 16)} UTC.`;
+    const actualCreditsUsed = liveResult?.ok
+      ? estimateSmsCredits(testMessageText, liveResult.sentCount)
+      : 0;
     const maskedPhone = recipientPhone
       ? recipientPhone.length > 4
         ? `${'*'.repeat(Math.max(0, recipientPhone.length - 4))}${recipientPhone.slice(-4)}`
@@ -2261,7 +2314,7 @@ app.post(
         arkeselSource: resolvedArkesel.source,
         recipientCount: liveResult ? liveResult.sentCount : 0,
         recipientPhoneMasked: maskedPhone,
-        creditsUsed: liveResult?.ok ? estimateSmsCredits(testMessageText, liveResult.sentCount) : 0,
+        creditsUsed: actualCreditsUsed,
         messagePreview: testMessageText.slice(0, 140),
         dispatchedAt,
       },
@@ -2275,6 +2328,8 @@ app.post(
       source: resolvedArkesel.source,
       provider: parsed.data.provider,
       senderId,
+      creditsUsed: actualCreditsUsed,
+      pool: poolSummaryAfter,
       dispatchedAt,
       message: liveResult?.ok
         ? liveResult.message
@@ -2482,7 +2537,7 @@ app.post(
 
     try {
       const orgId = req.organizationId!;
-      const [orgMembers, settingsRes, platformArkesel, tenantArkesel, resolvedResend] =
+      const [orgMembers, settingsRes, platformArkesel, tenantArkesel, resolvedResend, orgSmsPool] =
         await Promise.all([
           platformStore.getMembers(orgId),
           platformStore.getSystemSettings(orgId),
@@ -2493,6 +2548,7 @@ app.post(
           })),
           platformStore.getResolvedArkeselApiKey(orgId),
           platformStore.getResolvedResendApiKey(orgId),
+          smsCreditsStore.getPoolSummary(orgId).catch(() => null),
         ]);
       // Always prefer the Creator's reseller Arkesel API key for church broadcasts / service notices
       const usingCreatorResellerKey = Boolean(
@@ -2503,6 +2559,11 @@ app.post(
         ? { apiKey: platformArkesel.apiKey, source: platformArkesel.source }
         : tenantArkesel;
       const settings = settingsRes.settings;
+      const broadcastSenderId = (
+        orgSmsPool?.defaultSenderId ||
+        settings.smsSenderId ||
+        'EKKLESPHERE'
+      ).trim() || 'EKKLESPHERE';
       const threshold = Math.max(1, Number(settings.absenteeThresholdServices) || 2);
       const audience = parsed.data.audience.trim();
       const audienceLower = audience.toLowerCase();
@@ -2613,7 +2674,7 @@ app.post(
           let firstFailureStatus = 502;
           let firstFailureConfigured = true;
           let firstFailureMsg = '';
-          let effectiveSenderId = settings.smsSenderId || 'EKKLESPHERE';
+          let effectiveSenderId = broadcastSenderId;
 
           for (const { member, phone } of recipientsWithPhones) {
             const firstName =
@@ -2638,7 +2699,7 @@ app.post(
             const smsText = pSubj && !pBody.startsWith(pSubj) ? `${pSubj}: ${pBody}` : pBody;
             const smsResult = await sendArkeselSms({
               apiKey: resolvedArkesel.apiKey,
-              senderId: settings.smsSenderId || 'EKKLESPHERE',
+              senderId: broadcastSenderId,
               recipients: [phone],
               message: smsText,
             });
@@ -2720,7 +2781,7 @@ app.post(
           orgSubject && !orgBody.startsWith(orgSubject) ? `${orgSubject}: ${orgBody}` : orgBody;
         const smsResult = await sendArkeselSms({
           apiKey: resolvedArkesel.apiKey,
-          senderId: settings.smsSenderId || 'EKKLESPHERE',
+          senderId: broadcastSenderId,
           recipients: phones,
           message: smsText,
         });
@@ -7841,11 +7902,12 @@ app.post(
         });
       }
 
-      const [users, settingsRes, org, resolvedArkesel] = await Promise.all([
+      const [users, settingsRes, org, resolvedArkesel, orgSmsPool] = await Promise.all([
         platformStore.listOrganizationUsers(orgId, { includeTemporaryPasswords: true }),
         platformStore.getSystemSettings(orgId),
         platformStore.getOrganisationById(orgId),
         platformStore.getResolvedArkeselApiKey(orgId),
+        smsCreditsStore.getPoolSummary(orgId).catch(() => null),
       ]);
 
       if (!resolvedArkesel.apiKey) {
@@ -7858,11 +7920,20 @@ app.post(
         });
       }
 
+      const usingCreatorResellerKey =
+        resolvedArkesel.source === 'platform_saved' ||
+        resolvedArkesel.source === 'platform_env';
       const settings = settingsRes.settings;
       const churchName = (settings.churchName || org?.name || 'Ekklesphere Church').trim();
-      const senderId = (settings.smsSenderId || 'EKKLESPHERE').trim() || 'EKKLESPHERE';
+      const senderId = (
+        orgSmsPool?.defaultSenderId ||
+        settings.smsSenderId ||
+        'EKKLESPHERE'
+      ).trim() || 'EKKLESPHERE';
       const resolvedAppUrl = resolveSafePilotAppUrl(appUrl, req);
       const effectiveTemplate = (messageTemplate || DEFAULT_PILOT_SMS_TEMPLATE).trim();
+      let poolSummaryAfter: any = orgSmsPool;
+      let insufficientPoolHit = false;
 
       const requestedIds = new Set((userIds || []).map((id) => id.trim()));
       const candidates = users.filter((u) => {
@@ -8035,6 +8106,38 @@ app.post(
           appUrl: resolvedAppUrl,
         });
 
+        const credits = estimateSmsCredits(personalizedMessage, 1);
+        const pilotRef = `pilot_${orgId}_${u.id}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        let debitedCredits = 0;
+
+        if (usingCreatorResellerKey) {
+          try {
+            const debited = await smsCreditsStore.debitPoolForBroadcast({
+              orgId,
+              actorId: req.user?.id || 'system',
+              credits,
+              reference: pilotRef,
+              reason: `Pilot credential SMS (${senderId})`,
+            });
+            debitedCredits = credits;
+            poolSummaryAfter = debited.pool;
+          } catch (poolErr: any) {
+            insufficientPoolHit = true;
+            failedCount += 1;
+            deliveries.push({
+              userId: u.id,
+              fullName: u.fullName,
+              phoneMasked: maskedPhone,
+              status: 'failed',
+              reason:
+                poolErr?.message ||
+                `Insufficient SMS pool credits. Top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`,
+              autoProvisioned: wasAutoProvisioned,
+            });
+            break;
+          }
+        }
+
         const smsResult = await sendArkeselSms({
           apiKey: resolvedArkesel.apiKey,
           senderId,
@@ -8043,7 +8146,6 @@ app.post(
         });
 
         if (smsResult.ok) {
-          const credits = estimateSmsCredits(personalizedMessage, 1);
           sentCount += 1;
           totalCreditsUsed += credits;
           deliveries.push({
@@ -8054,6 +8156,17 @@ app.post(
             autoProvisioned: wasAutoProvisioned,
           });
         } else {
+          if (usingCreatorResellerKey && debitedCredits > 0) {
+            poolSummaryAfter = await smsCreditsStore
+              .refundPoolForBroadcast({
+                orgId,
+                actorId: req.user?.id || 'system',
+                credits: debitedCredits,
+                reference: pilotRef,
+                reason: `Full refund after failed pilot SMS (${pilotRef})`,
+              })
+              .catch(() => poolSummaryAfter);
+          }
           failedCount += 1;
           deliveries.push({
             userId: u.id,
@@ -8098,8 +8211,10 @@ app.post(
       }
 
       const okStatus = sentCount > 0 || failedCount === 0;
-      return res.status(okStatus ? 200 : 502).json({
+      const responseStatus = okStatus ? 200 : insufficientPoolHit ? 402 : 502;
+      return res.status(responseStatus).json({
         success: sentCount > 0,
+        error: !okStatus && insufficientPoolHit ? 'insufficient_sms_pool' : undefined,
         provider: 'Arkesel SMS',
         senderId,
         matchedCount: candidates.length,
@@ -8112,6 +8227,7 @@ app.post(
         autoProvisionedCount,
         resetPasswordCount,
         creditsUsed: totalCreditsUsed,
+        pool: poolSummaryAfter,
         deliveries,
         message:
           sentCount > 0

@@ -84,6 +84,9 @@ export const SmsCreditsWalletPanel: React.FC = () => {
   const [recipient, setRecipient] = useState('');
   const [message, setMessage] = useState('');
   const [senderId, setSenderId] = useState('');
+  const [senderIdDraft, setSenderIdDraft] = useState('');
+  const [editingSenderId, setEditingSenderId] = useState(false);
+  const [savingSenderId, setSavingSenderId] = useState(false);
   const [sending, setSending] = useState(false);
   const [sendFeedback, setSendFeedback] = useState<{
     kind: 'success' | 'warning' | 'error';
@@ -119,6 +122,9 @@ export const SmsCreditsWalletPanel: React.FC = () => {
       }
       const typed = payload as UserOverviewResponse;
       setData(typed);
+      const savedSender = typed.pool?.defaultSenderId || '';
+      setSenderId((prev) => prev || savedSender);
+      setSenderIdDraft(savedSender);
       setSelectedMomoBundleId((prev) =>
         prev && typed.bundles.some((b) => b.id === prev) ? prev : typed.bundles[0]?.id || ''
       );
@@ -159,6 +165,40 @@ export const SmsCreditsWalletPanel: React.FC = () => {
 
   const estimate = useMemo(() => calculateSmsSegments(message), [message]);
   const normalizedPhone = useMemo(() => normalizeGhanaMobileNumber(recipient), [recipient]);
+
+  const handleSaveSenderId = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!token || savingSenderId) return;
+    const cleaned = senderIdDraft.replace(/[^A-Za-z0-9 ]/g, '').trim().toUpperCase().slice(0, 11);
+    setSavingSenderId(true);
+    try {
+      const resp = await fetch('/api/sms-credits/pool/sender-id', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ defaultSenderId: cleaned || null }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(
+          typeof json?.message === 'string' ? json.message : 'Unable to save Sender ID.'
+        );
+      }
+      const nextSender = json.defaultSenderId || '';
+      setSenderIdDraft(nextSender);
+      setSenderId(nextSender);
+      setEditingSenderId(false);
+      showToast(
+        nextSender
+          ? `Church SMS Sender ID saved as ${nextSender}.`
+          : 'Reverted to platform default Sender ID.'
+      );
+      await loadOverview();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to save Sender ID.');
+    } finally {
+      setSavingSenderId(false);
+    }
+  };
 
   const handleBuyBundle = async (bundle: SmsBundle) => {
     if (!token || buyingBundleId) return;
@@ -346,14 +386,21 @@ export const SmsCreditsWalletPanel: React.FC = () => {
         return;
       }
 
+      const failureText =
+        typeof payload?.message === 'string' && payload.message.trim()
+          ? payload.message.trim()
+          : typeof payload?.message?.errorMessage === 'string' &&
+            payload.message.errorMessage.trim()
+          ? payload.message.errorMessage.trim()
+          : typeof payload?.errorMessage === 'string' && payload.errorMessage.trim()
+          ? payload.errorMessage.trim()
+          : payload?.message?.status === 'failed'
+          ? 'Arkesel rejected the message. Credits were refunded to the church SMS pool.'
+          : 'Message could not be sent.';
+
       setSendFeedback({
         kind: 'error',
-        text:
-          payload?.message ||
-          payload?.errorMessage ||
-          (payload?.message?.status === 'failed'
-            ? 'Arkesel rejected the message. Credits were refunded to the church SMS pool.'
-            : 'Message could not be sent.'),
+        text: failureText,
       });
       if (payload?.message?.status === 'failed') {
         draftSendKeyRef.current = makeRequestKey('send');
@@ -455,17 +502,64 @@ export const SmsCreditsWalletPanel: React.FC = () => {
             </div>
           </div>
           <div className="rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] p-3.5">
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-              Default Sender ID
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                Default Sender ID
+              </div>
+              {!editingSenderId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSenderIdDraft(churchPool?.defaultSenderId || '');
+                    setEditingSenderId(true);
+                  }}
+                  className="text-[11px] font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                >
+                  {churchPool?.defaultSenderId ? 'Edit' : 'Set up'}
+                </button>
+              )}
             </div>
-            <div className="text-lg font-bold text-[#6D5CF2] dark:text-[#9D90FF] mt-0.5 font-mono truncate">
-              {loading && !churchPool ? '—' : churchPool?.defaultSenderId || 'Platform default'}
-            </div>
-            <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
-              {churchPool
-                ? `Updated ${new Date(churchPool.updatedAt).toLocaleDateString()}`
-                : 'Approved church sender'}
-            </div>
+            {editingSenderId ? (
+              <form onSubmit={handleSaveSenderId} className="mt-1.5 space-y-2">
+                <input
+                  type="text"
+                  maxLength={11}
+                  value={senderIdDraft}
+                  onChange={(e) =>
+                    setSenderIdDraft(e.target.value.replace(/[^A-Za-z0-9 ]/g, '').toUpperCase())
+                  }
+                  placeholder="e.g. GRACECHAPEL"
+                  className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono font-semibold bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] focus:outline-none focus:ring-2 focus:ring-[#6D5CF2]/40"
+                />
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="submit"
+                    disabled={savingSenderId}
+                    className="px-2.5 py-1 rounded-lg bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
+                  >
+                    {savingSenderId ? 'Saving…' : 'Save'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSenderId(false)}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-semibold text-[#666A86] dark:text-[#A9ACC8] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <>
+                <div className="text-lg font-bold text-[#6D5CF2] dark:text-[#9D90FF] mt-0.5 font-mono truncate">
+                  {loading && !churchPool ? '—' : churchPool?.defaultSenderId || 'Platform default'}
+                </div>
+                <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
+                  {churchPool?.defaultSenderId
+                    ? 'Used for church broadcasts & SMS'
+                    : 'Max 11 letters/numbers (Arkesel approved)'}
+                </div>
+              </>
+            )}
           </div>
         </div>
 

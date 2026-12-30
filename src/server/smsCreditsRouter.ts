@@ -214,6 +214,15 @@ const updateSettingsSchema = z.object({
   defaultSenderId: z.string().trim().min(1).max(11).nullable().optional(),
 });
 
+const churchSenderIdSchema = z.object({
+  defaultSenderId: z
+    .string()
+    .trim()
+    .max(11, 'Sender ID must be 11 characters or fewer.')
+    .nullable()
+    .optional(),
+});
+
 const upsertBundleSchema = z.object({
   organizationId: z.string().trim().uuid().optional(),
   applyToAll: z.boolean().optional(),
@@ -562,6 +571,61 @@ export function createSmsCreditsRouter(options?: {
     }
   );
 
+  router.patch(
+    '/pool/sender-id',
+    requireUser,
+    enforceOrganizationScope,
+    requireChurchSmsAdmin,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = churchSenderIdSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Enter a valid SMS Sender ID (max 11 characters).',
+          });
+        }
+        const rawValue = typeof parsed.data.defaultSenderId === 'string' ? parsed.data.defaultSenderId.trim() : '';
+        let normalized: string | null = null;
+        if (rawValue) {
+          const cleaned = rawValue.replace(/[^A-Za-z0-9 ]/g, '').trim().toUpperCase().slice(0, 11);
+          if (!cleaned) {
+            return res.status(400).json({
+              error: 'validation_error',
+              message: 'Sender ID must contain only letters, numbers, or spaces (max 11 characters).',
+            });
+          }
+          normalized = cleaned;
+        }
+        const orgId = getOrgId(req);
+        const pool = await smsCreditsStore.updatePoolSettings(orgId, {
+          defaultSenderId: normalized,
+        });
+        // Keep System Settings smsSenderId in sync with the pool default Sender ID
+        await platformStore
+          .saveSystemSettings(
+            orgId,
+            { smsSenderId: normalized || 'EKKLESPHERE' },
+            {
+              id: getUserId(req),
+              email: req.user?.email,
+              role: req.user?.role,
+              name: req.user?.name,
+              ipAddress: req.ip,
+            }
+          )
+          .catch(() => {});
+        return res.status(200).json({
+          success: true,
+          defaultSenderId: pool.defaultSenderId,
+          pool,
+        });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
   router.get(
     '/bundles',
     requireUser,
@@ -762,8 +826,13 @@ export function createSmsCreditsRouter(options?: {
 
         const orgId = getOrgId(req);
         const userId = getUserId(req);
-        const pool = await smsCreditsStore.getPoolSummary(orgId);
-        const senderId = normalizeArkeselSenderId(parsed.data.senderId || pool.defaultSenderId);
+        const [pool, settingsRes] = await Promise.all([
+          smsCreditsStore.getPoolSummary(orgId),
+          platformStore.getSystemSettings(orgId).catch(() => null),
+        ]);
+        const senderId = normalizeArkeselSenderId(
+          parsed.data.senderId || pool.defaultSenderId || settingsRes?.settings?.smsSenderId
+        );
         const sandbox = resolveServerArkeselSandbox();
 
         const prepared = await smsCreditsStore.prepareSendAndDebit({

@@ -398,6 +398,8 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   const [confirmDeletePurchaseId, setConfirmDeletePurchaseId] = useState<string | null>(null);
   const [deletingPurchaseId, setDeletingPurchaseId] = useState<string | null>(null);
   const [assignedSmsPool, setAssignedSmsPool] = useState<SmsPoolSummary | null>(null);
+  const [churchSenderIdDraft, setChurchSenderIdDraft] = useState('');
+  const [savingChurchSenderId, setSavingChurchSenderId] = useState(false);
 
   const loadAssignedSmsPool = useCallback(async () => {
     const token = currentUser?.token || '';
@@ -408,11 +410,55 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
       });
       if (!resp.ok) return;
       const json = await resp.json().catch(() => null);
-      if (json?.pool) setAssignedSmsPool(json.pool as SmsPoolSummary);
+      if (json?.pool) {
+        const pool = json.pool as SmsPoolSummary;
+        setAssignedSmsPool(pool);
+        setChurchSenderIdDraft(pool.defaultSenderId || '');
+      }
     } catch {
       // Non-blocking read-only pool summary
     }
   }, [currentUser?.token]);
+
+  const handleSaveChurchSenderId = async () => {
+    const token = currentUser?.token || '';
+    if (!token || savingChurchSenderId) return;
+    const cleaned = churchSenderIdDraft
+      .replace(/[^A-Za-z0-9 ]/g, '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 11);
+    setSavingChurchSenderId(true);
+    try {
+      const resp = await fetch('/api/sms-credits/pool/sender-id', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ defaultSenderId: cleaned || null }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(
+          typeof json?.message === 'string' ? json.message : 'Unable to save Sender ID.'
+        );
+      }
+      if (json?.pool) setAssignedSmsPool(json.pool as SmsPoolSummary);
+      const saved = json.defaultSenderId || '';
+      setChurchSenderIdDraft(saved);
+      setFormData((prev) => ({ ...prev, smsSenderId: saved || 'EKKLESPHERE' }));
+      showToast(
+        saved
+          ? `Church SMS Sender ID saved as ${saved}.`
+          : 'Reverted to platform default Sender ID.'
+      );
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to save Sender ID.');
+    } finally {
+      setSavingChurchSenderId(false);
+    }
+  };
 
   useEffect(() => {
     if (activeTab === 'gateways' && isSessionVerified) {
@@ -4786,57 +4832,94 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             </div>
 
             {/* Assigned Church SMS Pool (Managed by Platform Creator) */}
-            {assignedSmsPool && (
-              <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] flex flex-wrap items-center justify-between gap-3 tabular-nums">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                    <Building2 className="w-4.5 h-4.5" />
-                  </span>
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                      Assigned Church SMS Pool
-                    </div>
-                    <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-                      SMS credits are supplied by the Platform Creator · Sender:{" "}
-                      <span className="font-mono font-semibold">
-                        {assignedSmsPool.defaultSenderId || "Platform default"}
-                      </span>
+            <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-3 tabular-nums">
+              {assignedSmsPool && (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <Building2 className="w-4.5 h-4.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        Assigned Church SMS Pool
+                      </div>
+                      <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                        SMS credits are supplied by the Platform Creator · Sender:{" "}
+                        <span className="font-mono font-semibold">
+                          {assignedSmsPool.defaultSenderId || "Platform default"}
+                        </span>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-4">
-                  <div>
-                    <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-                      Available Pool
+                  <div className="flex flex-wrap items-center gap-4">
+                    <div>
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                        Available Pool
+                      </div>
+                      <div
+                        className={`text-base font-extrabold ${
+                          assignedSmsPool.isLowPool
+                            ? "text-amber-600 dark:text-amber-400"
+                            : "text-[#1D1B3A] dark:text-[#F2F2FA]"
+                        }`}
+                      >
+                        {assignedSmsPool.availableCredits.toLocaleString()}
+                      </div>
                     </div>
-                    <div
-                      className={`text-base font-extrabold ${
-                        assignedSmsPool.isLowPool
-                          ? "text-amber-600 dark:text-amber-400"
-                          : "text-[#1D1B3A] dark:text-[#F2F2FA]"
-                      }`}
+                    <div>
+                      <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
+                        Reserved
+                      </div>
+                      <div className="text-base font-bold text-amber-600 dark:text-amber-400">
+                        {assignedSmsPool.reservedCredits.toLocaleString()}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => loadAssignedSmsPool()}
+                      className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-bold text-[#6D5CF2] dark:text-[#9D90FF] cursor-pointer"
                     >
-                      {assignedSmsPool.availableCredits.toLocaleString()}
-                    </div>
+                      Refresh Pool
+                    </button>
                   </div>
-                  <div>
-                    <div className="text-[10px] font-bold uppercase tracking-wide text-[#666A86] dark:text-[#A9ACC8]">
-                      Reserved
-                    </div>
-                    <div className="text-base font-bold text-amber-600 dark:text-amber-400">
-                      {assignedSmsPool.reservedCredits.toLocaleString()}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => loadAssignedSmsPool()}
-                    className="px-3 py-1.5 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[11px] font-bold text-[#6D5CF2] dark:text-[#9D90FF] cursor-pointer"
-                  >
-                    Refresh Pool
-                  </button>
                 </div>
+              )}
+
+              <div className="pt-3 border-t border-[#E9EBF5] dark:border-[#2D2D55] flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                <div className="flex-1 max-w-sm">
+                  <label className="block text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mb-1">
+                    Church SMS Sender ID (max 11 letters/numbers)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={11}
+                    value={churchSenderIdDraft}
+                    onChange={(e) =>
+                      setChurchSenderIdDraft(
+                        e.target.value.replace(/[^A-Za-z0-9 ]/g, '').toUpperCase()
+                      )
+                    }
+                    disabled={!canEditSettings && currentUser?.role !== 'pastor'}
+                    placeholder="e.g. GRACECHAPEL"
+                    className="w-full px-3 py-2 rounded-xl text-xs font-mono font-semibold bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] focus:outline-none focus:ring-2 focus:ring-[#6D5CF2]/40 disabled:opacity-60"
+                  />
+                  <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-1">
+                    Used on broadcasts, pilot login SMS, test SMS, and pastoral care messages. Leave blank to use the platform default.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={
+                    savingChurchSenderId || (!canEditSettings && currentUser?.role !== 'pastor')
+                  }
+                  onClick={handleSaveChurchSenderId}
+                  className="px-4 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{savingChurchSenderId ? 'Saving…' : 'Save Sender ID'}</span>
+                </button>
               </div>
-            )}
+            </div>
 
             {/* Paystack & Mobile Money Payment Gateway (Per-Tenant Keys) */}
             <div className="p-4 rounded-2xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] space-y-4">

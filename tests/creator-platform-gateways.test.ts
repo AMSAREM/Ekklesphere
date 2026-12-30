@@ -4,6 +4,7 @@ import request from 'supertest';
 import { app } from '../server';
 import { signToken, TEST_ANCHOR_ORGANIZATION_ID } from '../lib/auth';
 import { platformStore } from '../src/server/platformStore';
+import { smsCreditsStore } from '../src/server/smsCreditsStore';
 
 describe('Creator Console Platform SMS & Email Gateways', () => {
   const creatorToken = signToken({
@@ -30,6 +31,7 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
 
   beforeEach(() => {
     platformStore.resetForTests();
+    smsCreditsStore.resetForTests();
     delete process.env.ARKESEL_API_KEY;
     delete process.env.RESEND_API_KEY;
     delete process.env.RESEND_FROM_EMAIL;
@@ -268,25 +270,72 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
     expect(overviewRes.body.overview.balance.smsCredits).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Church test-sms routes through Creator's saved Arkesel key
+    // Church admin configures their own default Sender ID
+    const senderSaveRes = await request(app)
+      .patch('/api/sms-credits/pool/sender-id')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ defaultSenderId: 'gracechapel' });
+    expect(senderSaveRes.status).toBe(200);
+    expect(senderSaveRes.body.defaultSenderId).toBe('GRACECHAPEL');
+
+    // Member cannot change the church's Sender ID
+    const memberToken = signToken({
+      id: 'member-gw-1',
+      email: 'member@church.org',
+      role: 'member',
+      name: 'Member',
+      organization_id: TEST_ANCHOR_ORGANIZATION_ID,
+    });
+    const memberSenderRes = await request(app)
+      .patch('/api/sms-credits/pool/sender-id')
+      .set('Authorization', `Bearer ${memberToken}`)
+      .send({ defaultSenderId: 'HACKED' });
+    expect(memberSenderRes.status).toBe(403);
+
+    // Sending via Creator's Arkesel key with 0 pool balance returns 402 insufficient_sms_pool
+    const emptyPoolTestSms = await request(app)
+      .post('/api/system-settings/test-sms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        provider: 'Arkesel SMS',
+        senderId: 'GRACECHAPEL',
+        recipientPhone: '0245550199',
+        message: 'Creator routed test SMS',
+      });
+    expect(emptyPoolTestSms.status).toBe(402);
+    expect(emptyPoolTestSms.body.error).toBe('insufficient_sms_pool');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Seed 20 SMS credits into the church's pool
+    await smsCreditsStore.topupPool({
+      orgId: TEST_ANCHOR_ORGANIZATION_ID,
+      adminId: 'creator-gw-1',
+      credits: 20,
+      reason: 'Initial church SMS pool',
+      idempotencyKey: 'topup_creator_gw_test_1',
+    });
+
+    // Church test-sms routes through Creator's saved Arkesel key and deducts from pool
     const testSmsRes = await request(app)
       .post('/api/system-settings/test-sms')
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         provider: 'Arkesel SMS',
-        senderId: 'MYCHURCH',
+        senderId: 'GRACECHAPEL',
         recipientPhone: '0245550199',
         message: 'Creator routed test SMS',
       });
     expect(testSmsRes.status).toBe(200);
     expect(testSmsRes.body.mode).toBe('live');
     expect(testSmsRes.body.source).toBe('platform_saved');
+    expect(testSmsRes.body.creditsUsed).toBe(1);
+    expect(testSmsRes.body.pool.availableCredits).toBe(19);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect((fetchSpy.mock.calls[0]?.[1] as RequestInit)?.headers).toMatchObject({
       'api-key': 'ark_creator_routed_4321',
     });
 
-    // Church pilot-sms routes through Creator's saved Arkesel key instead of returning arkesel_not_configured
+    // Church pilot-sms routes through Creator's saved Arkesel key, uses church Sender ID, and deducts from pool
     const memberRes = await request(app)
       .post('/api/members')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -303,11 +352,16 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
       .send({ audience: 'all_temp_password' });
     expect(pilotRes.status).toBe(200);
     expect(pilotRes.body.sentCount).toBeGreaterThanOrEqual(1);
+    expect(pilotRes.body.senderId).toBe('GRACECHAPEL');
     expect(pilotRes.body.error).not.toBe('arkesel_not_configured');
+    expect(pilotRes.body.creditsUsed).toBeGreaterThanOrEqual(1);
+    expect(pilotRes.body.pool.availableCredits).toBe(19 - pilotRes.body.creditsUsed);
     const lastPilotCall = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
     expect((lastPilotCall?.[1] as RequestInit)?.headers).toMatchObject({
       'api-key': 'ark_creator_routed_4321',
     });
+    const lastPilotBody = JSON.parse(String((lastPilotCall?.[1] as RequestInit)?.body || '{}'));
+    expect(lastPilotBody.sender).toBe('GRACECHAPEL');
 
     // Automated pastoral care key lookup resolves platform_saved
     const resolvedPastoral = await platformStore.getResolvedArkeselApiKey(TEST_ANCHOR_ORGANIZATION_ID);
@@ -316,7 +370,30 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
       source: 'platform_saved',
     });
 
-    // Church-specific key still overrides when explicitly saved by the church
+    // Failed test-sms via Creator's key refunds pool credits back
+    const balanceBeforeFail = (await smsCreditsStore.getPoolSummary(TEST_ANCHOR_ORGANIZATION_ID)).availableCredits;
+    globalThis.fetch = vi.fn(async () => ({
+      ok: false,
+      status: 422,
+      json: async () => ({ status: 'error', message: 'Invalid sender ID' }),
+    })) as unknown as typeof fetch;
+
+    const failedTestSms = await request(app)
+      .post('/api/system-settings/test-sms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        provider: 'Arkesel SMS',
+        senderId: 'GRACECHAPEL',
+        recipientPhone: '0245550199',
+        message: 'Should refund on failure',
+      });
+    expect(failedTestSms.status).toBe(502);
+    expect(
+      (await smsCreditsStore.getPoolSummary(TEST_ANCHOR_ORGANIZATION_ID)).availableCredits
+    ).toBe(balanceBeforeFail);
+
+    // Church-specific key still overrides when explicitly saved by the church (and doesn't debit platform pool)
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
     await request(app)
       .put('/api/system-settings/gateways')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -332,6 +409,9 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
       });
     expect(overrideTest.status).toBe(200);
     expect(overrideTest.body.source).toBe('tenant');
+    expect(
+      (await smsCreditsStore.getPoolSummary(TEST_ANCHOR_ORGANIZATION_ID)).availableCredits
+    ).toBe(balanceBeforeFail);
     const overrideCall = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
     expect((overrideCall?.[1] as RequestInit)?.headers).toMatchObject({
       'api-key': 'ark_church_override_9900',
