@@ -45,6 +45,8 @@ import {
 import { requireActiveLicense } from './src/server/licenseMiddleware.ts';
 import { consoleRouter } from './src/server/consoleRouter.ts';
 import { createSmsCreditsRouter } from './src/server/smsCreditsRouter.ts';
+import { createFinanceRouter } from './src/server/financeRouter.ts';
+import { financeStore } from './src/server/financeStore.ts';
 import { churchWallStore } from './src/server/churchWallStore.ts';
 import { programOutlinesStore } from './src/server/programOutlinesStore.ts';
 import { annualCalendarStore } from './src/server/annualCalendarStore.ts';
@@ -127,6 +129,9 @@ app.use('/api/console', consoleRouter);
 
 // Mount SMS Bundle Reselling API (/api/sms-credits/*)
 app.use('/api/sms-credits', createSmsCreditsRouter());
+
+// Mount Church Finance & Stewardship API (/api/finance/*)
+app.use('/api/finance', createFinanceRouter());
 
 export function getClientIpKey(req: Request): string {
   try {
@@ -6686,9 +6691,13 @@ app.post(
         fundName: parsed.data.fundName,
         fundId: parsed.data.fundId,
         amountMinor,
+        currency: currencyCode,
+        fxRateToBase: 1,
+        baseAmountMinor: amountMinor,
         method: parsed.data.provider === 'Card' ? 'card' : 'momo',
         provider: parsed.data.provider,
         status: 'pending',
+        source: 'paystack',
         reference: initRes.reference,
         gatewayProvider: 'paystack',
       });
@@ -6743,12 +6752,17 @@ app.post(
         });
       }
 
+      const receiptNumber =
+        verifyRes.status === 'paid'
+          ? await financeStore.allocateNextReceiptNumber(orgId).catch(() => undefined)
+          : undefined;
       const donation = await platformStore.updateDonationStatusByReference(
         orgId,
         verifyRes.reference,
         verifyRes.status,
         {
           paidAt: verifyRes.paidAt || new Date().toISOString(),
+          receiptNumber,
           gatewayMetadata: {
             channel: verifyRes.channel,
             gatewayResponse: verifyRes.gatewayResponse,
@@ -6816,8 +6830,13 @@ app.post(
 
       if (reference && (eventType === 'charge.success' || eventType === 'charge.failed')) {
         const nextStatus = eventType === 'charge.success' ? 'paid' : 'failed';
+        const receiptNumber =
+          nextStatus === 'paid'
+            ? await financeStore.allocateNextReceiptNumber(orgId).catch(() => undefined)
+            : undefined;
         await platformStore.updateDonationStatusByReference(orgId, reference, nextStatus, {
           paidAt: req.body?.data?.paid_at || new Date().toISOString(),
+          receiptNumber,
           gatewayMetadata: {
             webhookEvent: eventType,
             channel: req.body?.data?.channel,

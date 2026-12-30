@@ -43,11 +43,11 @@ var define_import_meta_default = {};
 
 // server.ts
 var import_config = require("dotenv/config");
-var import_express3 = __toESM(require("express"), 1);
+var import_express4 = __toESM(require("express"), 1);
 var import_http = require("http");
 var import_express_rate_limit3 = __toESM(require("express-rate-limit"), 1);
-var import_zod3 = require("zod");
-var import_crypto11 = require("crypto");
+var import_zod4 = require("zod");
+var import_crypto12 = require("crypto");
 var import_path = __toESM(require("path"), 1);
 var import_url = require("url");
 
@@ -13384,25 +13384,42 @@ var PlatformStore = class {
     const fundName = String(row.fund_name || "General Tithe");
     const fundId = String(row.fund_key || row.fund_id || fundName.toLowerCase().replace(/\s+/g, "-"));
     const rawProvider = String(row.provider || "MTN MoMo");
-    const provider = rawProvider === "Telecel Cash" || rawProvider === "Card" || rawProvider === "Cash" ? rawProvider : "MTN MoMo";
+    const provider = rawProvider === "Telecel Cash" || rawProvider === "Card" || rawProvider === "Cash" || rawProvider === "Bank Transfer" || rawProvider === "Cheque" ? rawProvider : "MTN MoMo";
     const rawMethod = String(row.method || "momo");
-    const method = rawMethod === "card" || rawMethod === "cash" || rawMethod === "bank" ? rawMethod : "momo";
+    const method = rawMethod === "card" || rawMethod === "cash" || rawMethod === "bank" || rawMethod === "cheque" ? rawMethod : "momo";
     const rawStatus = String(row.status || "paid");
-    const status = rawStatus === "pending" || rawStatus === "failed" ? rawStatus : "paid";
+    const status = rawStatus === "pending" || rawStatus === "failed" || rawStatus === "voided" ? rawStatus : "paid";
     const paidIso = String(row.paid_at || row.created_at || (/* @__PURE__ */ new Date()).toISOString());
+    const amountMinor = Number(row.amount_minor || 0);
+    const currency = String(row.currency || "GHS").trim().toUpperCase() || "GHS";
+    const fxRateToBase = row.fx_rate_to_base !== null && row.fx_rate_to_base !== void 0 ? Number(row.fx_rate_to_base) || 1 : 1;
+    const baseAmountMinor = row.base_amount_minor !== null && row.base_amount_minor !== void 0 ? Number(row.base_amount_minor) : Math.round(amountMinor * fxRateToBase);
+    const source = row.source === "paystack" || String(row.gateway_provider || "").toLowerCase() === "paystack" ? "paystack" : "manual";
     return {
       id: String(row.id),
       personId: row.member_id ? String(row.member_id) : row.person_id ? String(row.person_id) : void 0,
       personName: row.person_name ? String(row.person_name) : void 0,
       fundId,
       fundName,
-      amountMinor: Number(row.amount_minor || 0),
-      currency: "GHS",
+      amountMinor,
+      currency,
+      fxRateToBase,
+      baseAmountMinor,
       method,
       provider,
       status,
+      source,
       paidAt: paidIso.slice(0, 10),
-      ...row.reference ? { reference: String(row.reference) } : {}
+      ...row.receipt_number ? { receiptNumber: String(row.receipt_number) } : {},
+      ...row.service_id ? { serviceId: String(row.service_id) } : {},
+      ...row.account_id ? { accountId: String(row.account_id) } : {},
+      ...row.notes ? { notes: String(row.notes) } : {},
+      ...row.recorded_by ? { recordedBy: String(row.recorded_by) } : {},
+      ...row.reference ? { reference: String(row.reference) } : {},
+      ...row.voided_at ? { voidedAt: String(row.voided_at) } : {},
+      ...row.voided_by ? { voidedBy: String(row.voided_by) } : {},
+      ...row.void_reason ? { voidReason: String(row.void_reason) } : {},
+      ...row.reconciliation_line_id ? { reconciliationLineId: String(row.reconciliation_line_id) } : {}
     };
   }
   async listDonations(organizationId, filters) {
@@ -13411,7 +13428,7 @@ var PlatformStore = class {
     if (!orgId) return [];
     if (this.supabase) {
       if (!UUID_REGEX2.test(orgId)) return [];
-      const { data, error } = await this.supabase.from("donations").select("*").or(`organization_id.eq.${orgId},tenant_id.eq.${orgId}`).order("paid_at", { ascending: false }).limit(250);
+      const { data, error } = await this.supabase.from("donations").select("*").or(`organization_id.eq.${orgId},tenant_id.eq.${orgId}`).order("paid_at", { ascending: false }).limit(1e3);
       if (error) {
         if (/does not exist|schema cache|42P01|PGRST205/i.test(error.message || "")) {
           return [];
@@ -13438,6 +13455,10 @@ var PlatformStore = class {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
     const paidAtIso = input.paidAt ? new Date(input.paidAt).toISOString() : nowIso;
     const amountMinor = Math.max(1, Math.round(Number(input.amountMinor || 0)));
+    const currency = (input.currency || "GHS").trim().toUpperCase() || "GHS";
+    const fxRateToBase = input.fxRateToBase && Number.isFinite(input.fxRateToBase) && input.fxRateToBase > 0 ? input.fxRateToBase : 1;
+    const baseAmountMinor = input.baseAmountMinor && input.baseAmountMinor > 0 ? Math.round(input.baseAmountMinor) : Math.round(amountMinor * fxRateToBase);
+    const source = input.source || (input.gatewayProvider === "paystack" ? "paystack" : "manual");
     const reference = input.reference ? String(input.reference).trim() : void 0;
     if (this.supabase) {
       if (!UUID_REGEX2.test(orgId)) {
@@ -13452,16 +13473,24 @@ var PlatformStore = class {
         fund_key: cleanFundKey,
         fund_name: cleanFundName,
         amount_minor: amountMinor,
-        currency: "GHS",
+        currency,
+        fx_rate_to_base: fxRateToBase,
+        base_amount_minor: baseAmountMinor,
         method: input.method,
         provider: input.provider,
         status: input.status || "paid",
+        source,
         paid_at: paidAtIso,
+        ...input.receiptNumber ? { receipt_number: input.receiptNumber } : {},
+        ...input.serviceId ? { service_id: input.serviceId } : {},
+        ...input.accountId && UUID_REGEX2.test(input.accountId) ? { account_id: input.accountId } : {},
+        ...input.notes ? { notes: input.notes } : {},
+        ...input.recordedBy ? { recorded_by: input.recordedBy } : {},
         ...reference ? { reference } : {},
         ...input.gatewayProvider ? { gateway_provider: input.gatewayProvider } : {}
       };
       let { data, error } = await this.supabase.from("donations").insert(insertRow).select("*").single();
-      for (let attempt = 0; attempt < 2 && error; attempt++) {
+      for (let attempt = 0; attempt < 12 && error; attempt++) {
         const msg = error.message || "";
         const colMatch = msg.match(/Could not find the '([^']+)' column/i) || msg.match(/column "([^"]+)"(?: of relation "[^"]+")? does not exist/i);
         if (colMatch && colMatch[1] && Object.prototype.hasOwnProperty.call(insertRow, colMatch[1])) {
@@ -13485,16 +13514,76 @@ var PlatformStore = class {
       fundId: cleanFundKey,
       fundName: cleanFundName,
       amountMinor,
-      currency: "GHS",
+      currency,
+      fxRateToBase,
+      baseAmountMinor,
       method: input.method,
       provider: input.provider,
       status: input.status || "paid",
+      source,
+      ...input.receiptNumber ? { receiptNumber: input.receiptNumber } : {},
+      ...input.serviceId ? { serviceId: input.serviceId } : {},
+      ...input.accountId ? { accountId: input.accountId } : {},
+      ...input.notes ? { notes: input.notes } : {},
+      ...input.recordedBy ? { recordedBy: input.recordedBy } : {},
       paidAt: paidAtIso.slice(0, 10),
       ...reference ? { reference } : {}
     };
     const existing = this.donationsByOrg.get(orgId) || [];
     this.donationsByOrg.set(orgId, [created, ...existing]);
     return created;
+  }
+  async updateDonationById(organizationId, donationId, patch) {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || "").trim().toLowerCase();
+    const cleanId = (donationId || "").trim();
+    if (!orgId || !cleanId) return null;
+    if (this.supabase) {
+      if (!UUID_REGEX2.test(orgId) || !UUID_REGEX2.test(cleanId)) return null;
+      const updatePayload = {
+        ...patch.status !== void 0 ? { status: patch.status } : {},
+        ...patch.receiptNumber !== void 0 ? { receipt_number: patch.receiptNumber } : {},
+        ...patch.voidedAt !== void 0 ? { voided_at: patch.voidedAt } : {},
+        ...patch.voidedBy !== void 0 ? { voided_by: patch.voidedBy } : {},
+        ...patch.voidReason !== void 0 ? { void_reason: patch.voidReason } : {},
+        ...patch.reconciliationLineId !== void 0 ? { reconciliation_line_id: patch.reconciliationLineId } : {},
+        ...patch.notes !== void 0 ? { notes: patch.notes } : {}
+      };
+      let { data, error } = await this.supabase.from("donations").update(updatePayload).eq("organization_id", orgId).eq("id", cleanId).select("*").maybeSingle();
+      for (let attempt = 0; attempt < 8 && error; attempt++) {
+        const msg = error.message || "";
+        const colMatch = msg.match(/Could not find the '([^']+)' column/i) || msg.match(/column "([^"]+)"(?: of relation "[^"]+")? does not exist/i);
+        if (colMatch && colMatch[1] && Object.prototype.hasOwnProperty.call(updatePayload, colMatch[1])) {
+          delete updatePayload[colMatch[1]];
+          if (Object.keys(updatePayload).length === 0) break;
+          const retry = await this.supabase.from("donations").update(updatePayload).eq("organization_id", orgId).eq("id", cleanId).select("*").maybeSingle();
+          data = retry.data;
+          error = retry.error;
+          continue;
+        }
+        break;
+      }
+      if (error || !data) return null;
+      return this.mapSupabaseDonationRow(data);
+    }
+    const existing = this.donationsByOrg.get(orgId) || [];
+    const idx = existing.findIndex((d) => d.id === cleanId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    const updated = {
+      ...prev,
+      ...patch.status !== void 0 ? { status: patch.status } : {},
+      ...patch.receiptNumber !== void 0 ? { receiptNumber: patch.receiptNumber } : {},
+      ...patch.voidedAt !== void 0 ? { voidedAt: patch.voidedAt } : {},
+      ...patch.voidedBy !== void 0 ? { voidedBy: patch.voidedBy } : {},
+      ...patch.voidReason !== void 0 ? { voidReason: patch.voidReason } : {},
+      ...patch.reconciliationLineId !== void 0 ? { reconciliationLineId: patch.reconciliationLineId ?? void 0 } : {},
+      ...patch.notes !== void 0 ? { notes: patch.notes } : {}
+    };
+    const next = [...existing];
+    next[idx] = updated;
+    this.donationsByOrg.set(orgId, next);
+    return updated;
   }
   async updateDonationStatusByReference(organizationId, reference, status, meta) {
     this.assertDatabaseAvailable();
@@ -13506,9 +13595,22 @@ var PlatformStore = class {
       const updatePayload = {
         status,
         ...meta?.paidAt ? { paid_at: meta.paidAt } : {},
+        ...meta?.receiptNumber ? { receipt_number: meta.receiptNumber } : {},
         ...meta?.gatewayMetadata ? { gateway_metadata: meta.gatewayMetadata } : {}
       };
-      const { data, error } = await this.supabase.from("donations").update(updatePayload).eq("organization_id", orgId).eq("reference", cleanRef).select("*").maybeSingle();
+      let { data, error } = await this.supabase.from("donations").update(updatePayload).eq("organization_id", orgId).eq("reference", cleanRef).select("*").maybeSingle();
+      for (let attempt = 0; attempt < 4 && error; attempt++) {
+        const msg = error.message || "";
+        const colMatch = msg.match(/Could not find the '([^']+)' column/i) || msg.match(/column "([^"]+)"(?: of relation "[^"]+")? does not exist/i);
+        if (colMatch && colMatch[1] && Object.prototype.hasOwnProperty.call(updatePayload, colMatch[1])) {
+          delete updatePayload[colMatch[1]];
+          const retry = await this.supabase.from("donations").update(updatePayload).eq("organization_id", orgId).eq("reference", cleanRef).select("*").maybeSingle();
+          data = retry.data;
+          error = retry.error;
+          continue;
+        }
+        break;
+      }
       if (error || !data) {
         return null;
       }
@@ -13520,6 +13622,8 @@ var PlatformStore = class {
     const updated = {
       ...existing[idx],
       status,
+      source: existing[idx].source || "paystack",
+      ...meta?.receiptNumber && !existing[idx].receiptNumber ? { receiptNumber: meta.receiptNumber } : {},
       ...meta?.paidAt ? { paidAt: meta.paidAt.slice(0, 10) } : {}
     };
     const next = [...existing];
@@ -21036,9 +21140,3001 @@ function createSmsCreditsRouter(options) {
   return router;
 }
 
-// src/server/programOutlinesStore.ts
+// src/server/financeRouter.ts
+var import_express3 = require("express");
+var import_zod3 = require("zod");
+
+// src/shared/finance.ts
+var SUPPORTED_FINANCE_CURRENCIES = [
+  "GHS",
+  "USD",
+  "GBP",
+  "EUR",
+  "NGN"
+];
+var DEFAULT_CHURCH_FUNDS = [
+  { code: "TITHE", name: "General Tithe", description: "Member tithes supporting core church ministry.", isRestricted: false },
+  { code: "OFFERING", name: "Sunday Offering", description: "Regular worship service offerings.", isRestricted: false },
+  { code: "THANKSGIVING", name: "Thanksgiving", description: "Special thanksgiving and seed gifts.", isRestricted: false },
+  { code: "BUILDING", name: "Building Fund", description: "Sanctuary construction, rent, and capital projects.", isRestricted: true },
+  { code: "MISSIONS", name: "Missions", description: "Local and international outreach missions.", isRestricted: true },
+  { code: "WELFARE", name: "Welfare", description: "Benevolence and congregation support fund.", isRestricted: true },
+  { code: "HARVEST", name: "Harvest", description: "Annual harvest and thanksgiving pledge campaigns.", isRestricted: true }
+];
+function normalizeCurrencyCode(raw) {
+  const token = String(raw || "GHS").trim().split(/\s+/)[0].toUpperCase();
+  if (SUPPORTED_FINANCE_CURRENCIES.includes(token)) {
+    return token;
+  }
+  return "GHS";
+}
+function convertToBaseMinor(amountMinor, fxRateToBase) {
+  const safeMinor = Math.round(Number(amountMinor) || 0);
+  const safeRate = Number(fxRateToBase);
+  if (!Number.isFinite(safeRate) || safeRate <= 0) return safeMinor;
+  return Math.round(safeMinor * safeRate);
+}
+function computeBudgetVariance(allocatedMinor, actualSpentMinor) {
+  const remainingMinor = allocatedMinor - actualSpentMinor;
+  const utilizationPct = allocatedMinor > 0 ? Math.round(actualSpentMinor / allocatedMinor * 1e3) / 10 : actualSpentMinor > 0 ? 100 : 0;
+  const varianceState = actualSpentMinor > allocatedMinor ? "over_budget" : utilizationPct >= 80 ? "near_limit" : "under_budget";
+  return { remainingMinor, utilizationPct, varianceState };
+}
+function getPeriodBounds(preset, refDate = /* @__PURE__ */ new Date()) {
+  const y = refDate.getUTCFullYear();
+  const m = refDate.getUTCMonth();
+  const pad = (n) => String(n).padStart(2, "0");
+  const toIso = (d) => `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+  if (preset === "this_month") {
+    const start = new Date(Date.UTC(y, m, 1));
+    const end = new Date(Date.UTC(y, m + 1, 0));
+    return { start: toIso(start), end: toIso(end) };
+  }
+  if (preset === "this_quarter") {
+    const qStart = Math.floor(m / 3) * 3;
+    const start = new Date(Date.UTC(y, qStart, 1));
+    const end = new Date(Date.UTC(y, qStart + 3, 0));
+    return { start: toIso(start), end: toIso(end) };
+  }
+  if (preset === "last_12_months") {
+    const start = new Date(Date.UTC(y, m - 11, 1));
+    const end = new Date(Date.UTC(y, m + 1, 0));
+    return { start: toIso(start), end: toIso(end) };
+  }
+  return { start: `${y}-01-01`, end: toIso(refDate) };
+}
+var VOUCHER_ALLOWED_TRANSITIONS = {
+  draft: ["pending_approval", "approved", "voided"],
+  pending_approval: ["approved", "rejected", "voided"],
+  approved: ["paid", "rejected", "voided"],
+  rejected: ["draft", "pending_approval", "voided"],
+  paid: ["voided"],
+  voided: []
+};
+
+// src/server/financeStore.ts
 var import_supabase_js4 = require("@supabase/supabase-js");
 var import_crypto8 = require("crypto");
+var FinanceStoreError = class extends Error {
+  constructor(code, message, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+};
+var UUID_REGEX4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function providerFromMethod(method) {
+  switch (method) {
+    case "cash":
+      return "Cash";
+    case "card":
+      return "Card";
+    case "bank":
+      return "Bank Transfer";
+    case "cheque":
+      return "Cheque";
+    default:
+      return "MTN MoMo";
+  }
+}
+function mapDonationToIncome(orgId, d, baseCurrency) {
+  const currency = normalizeCurrencyCode(d.currency || baseCurrency);
+  const fxRateToBase = currency === baseCurrency ? 1 : d.fxRateToBase && d.fxRateToBase > 0 ? d.fxRateToBase : 1;
+  const baseAmountMinor = d.baseAmountMinor && d.baseAmountMinor > 0 ? d.baseAmountMinor : convertToBaseMinor(d.amountMinor, fxRateToBase);
+  return {
+    id: d.id,
+    organizationId: orgId,
+    personId: d.personId,
+    personName: d.personName || "Anonymous / Visitor",
+    fundId: d.fundId,
+    fundName: d.fundName,
+    amountMinor: d.amountMinor,
+    currency,
+    fxRateToBase,
+    baseAmountMinor,
+    method: d.method,
+    provider: d.provider,
+    status: d.status,
+    source: d.source || (d.reference?.startsWith("EKK-") ? "paystack" : "manual"),
+    receiptNumber: d.receiptNumber || null,
+    reference: d.reference || null,
+    serviceId: d.serviceId || null,
+    accountId: d.accountId || null,
+    notes: d.notes || null,
+    recordedBy: d.recordedBy || null,
+    paidAt: d.paidAt,
+    voidedAt: d.voidedAt || null,
+    voidedBy: d.voidedBy || null,
+    voidReason: d.voidReason || null,
+    reconciliationLineId: d.reconciliationLineId || null
+  };
+}
+function isDateInRange(dateStr, start, end) {
+  const clean = String(dateStr || "").slice(0, 10);
+  if (!clean) return true;
+  if (start && clean < start) return false;
+  if (end && clean > end) return false;
+  return true;
+}
+var FinanceStore = class {
+  constructor() {
+    this.mutexChains = /* @__PURE__ */ new Map();
+    this.settingsByOrg = /* @__PURE__ */ new Map();
+    this.fundsByOrg = /* @__PURE__ */ new Map();
+    this.accountsByOrg = /* @__PURE__ */ new Map();
+    this.fxRatesByOrg = /* @__PURE__ */ new Map();
+    this.expensesByOrg = /* @__PURE__ */ new Map();
+    this.pledgesByOrg = /* @__PURE__ */ new Map();
+    this.pledgePaymentsByOrg = /* @__PURE__ */ new Map();
+    this.budgetsByOrg = /* @__PURE__ */ new Map();
+    this.reconsByOrg = /* @__PURE__ */ new Map();
+    this.reconLinesByOrg = /* @__PURE__ */ new Map();
+    const isTest = process.env.VITEST === "true" || process.env.NODE_ENV === "test" || Boolean(process.env.VITEST_WORKER_ID);
+    const url = process.env.SUPABASE_URL?.trim();
+    const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
+    this.supabase = !isTest && url && key ? (0, import_supabase_js4.createClient)(url, key, { auth: { persistSession: false } }) : null;
+  }
+  resetForTests() {
+    this.settingsByOrg.clear();
+    this.fundsByOrg.clear();
+    this.accountsByOrg.clear();
+    this.fxRatesByOrg.clear();
+    this.expensesByOrg.clear();
+    this.pledgesByOrg.clear();
+    this.pledgePaymentsByOrg.clear();
+    this.budgetsByOrg.clear();
+    this.reconsByOrg.clear();
+    this.reconLinesByOrg.clear();
+  }
+  async withOrgLock(orgId, fn) {
+    const prev = this.mutexChains.get(orgId) || Promise.resolve();
+    let release;
+    const gate = new Promise((r) => {
+      release = r;
+    });
+    this.mutexChains.set(orgId, prev.then(() => gate));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+  async resolveDefaultCurrency(orgId) {
+    try {
+      const res = await platformStore.getSystemSettings(orgId);
+      return normalizeCurrencyCode(res?.settings?.currency);
+    } catch {
+      return "GHS";
+    }
+  }
+  isMissingTable(err) {
+    return /does not exist|schema cache|42P01|PGRST205/i.test(String(err?.message || ""));
+  }
+  async audit(entry) {
+    try {
+      await platformStore.appendAuditLog({
+        organizationId: entry.orgId,
+        actorId: entry.actorId || null,
+        actorEmail: entry.actorEmail || "finance@ekklesphere.church",
+        actorRole: entry.actorRole || "finance",
+        action: entry.action,
+        targetType: entry.targetType,
+        targetId: entry.targetId || null,
+        reason: entry.reason || null,
+        metadata: entry.metadata
+      });
+    } catch {
+    }
+  }
+  // =========================================================================
+  // SETTINGS & SEQUENTIAL NUMBERS
+  // =========================================================================
+  async ensureSettingsInternal(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { data, error } = await this.supabase.from("finance_settings").select("*").eq("organization_id", cleanOrg).maybeSingle();
+      if (!error && data) {
+        return {
+          organizationId: cleanOrg,
+          baseCurrency: normalizeCurrencyCode(data.base_currency),
+          autoApproveBelowMinor: Number(data.auto_approve_below_minor || 0),
+          requireDualApproval: data.require_dual_approval !== false,
+          receiptPrefix: String(data.receipt_prefix || "RCP"),
+          voucherPrefix: String(data.voucher_prefix || "VCH"),
+          fiscalYearStartMonth: Number(data.fiscal_year_start_month || 1),
+          nextReceiptSeq: Number(data.next_receipt_seq || 1),
+          nextVoucherSeq: Number(data.next_voucher_seq || 1),
+          updatedBy: data.updated_by || null,
+          updatedAt: String(data.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+        };
+      }
+      if (!error) {
+        const baseCurrency = await this.resolveDefaultCurrency(cleanOrg);
+        const now = (/* @__PURE__ */ new Date()).toISOString();
+        await this.supabase.from("finance_settings").upsert({
+          organization_id: cleanOrg,
+          base_currency: baseCurrency,
+          auto_approve_below_minor: 0,
+          require_dual_approval: true,
+          receipt_prefix: "RCP",
+          voucher_prefix: "VCH",
+          fiscal_year_start_month: 1,
+          next_receipt_seq: 1,
+          next_voucher_seq: 1,
+          updated_at: now
+        });
+        return {
+          organizationId: cleanOrg,
+          baseCurrency,
+          autoApproveBelowMinor: 0,
+          requireDualApproval: true,
+          receiptPrefix: "RCP",
+          voucherPrefix: "VCH",
+          fiscalYearStartMonth: 1,
+          nextReceiptSeq: 1,
+          nextVoucherSeq: 1,
+          updatedAt: now
+        };
+      }
+    }
+    let existing = this.settingsByOrg.get(cleanOrg);
+    if (!existing) {
+      const baseCurrency = await this.resolveDefaultCurrency(cleanOrg);
+      existing = {
+        organizationId: cleanOrg,
+        baseCurrency,
+        autoApproveBelowMinor: 0,
+        requireDualApproval: true,
+        receiptPrefix: "RCP",
+        voucherPrefix: "VCH",
+        fiscalYearStartMonth: 1,
+        nextReceiptSeq: 1,
+        nextVoucherSeq: 1,
+        updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+      };
+      this.settingsByOrg.set(cleanOrg, existing);
+    }
+    return existing;
+  }
+  async getSettings(orgId) {
+    const s = await this.ensureSettingsInternal(orgId);
+    const { nextReceiptSeq: _r, nextVoucherSeq: _v, ...pub } = s;
+    return pub;
+  }
+  async updateSettings(orgId, patch, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    return this.withOrgLock(cleanOrg, async () => {
+      const cur = await this.ensureSettingsInternal(cleanOrg);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const next = {
+        ...cur,
+        baseCurrency: patch.baseCurrency ? normalizeCurrencyCode(patch.baseCurrency) : cur.baseCurrency,
+        autoApproveBelowMinor: patch.autoApproveBelowMinor !== void 0 ? Math.max(0, Math.round(patch.autoApproveBelowMinor)) : cur.autoApproveBelowMinor,
+        requireDualApproval: patch.requireDualApproval !== void 0 ? patch.requireDualApproval : cur.requireDualApproval,
+        receiptPrefix: patch.receiptPrefix ? patch.receiptPrefix.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 8) || "RCP" : cur.receiptPrefix,
+        voucherPrefix: patch.voucherPrefix ? patch.voucherPrefix.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 8) || "VCH" : cur.voucherPrefix,
+        fiscalYearStartMonth: patch.fiscalYearStartMonth !== void 0 ? Math.min(12, Math.max(1, Math.round(patch.fiscalYearStartMonth))) : cur.fiscalYearStartMonth,
+        updatedBy: actor.id,
+        updatedAt: now
+      };
+      if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+        const { error } = await this.supabase.from("finance_settings").upsert({
+          organization_id: cleanOrg,
+          base_currency: next.baseCurrency,
+          auto_approve_below_minor: next.autoApproveBelowMinor,
+          require_dual_approval: next.requireDualApproval,
+          receipt_prefix: next.receiptPrefix,
+          voucher_prefix: next.voucherPrefix,
+          fiscal_year_start_month: next.fiscalYearStartMonth,
+          next_receipt_seq: next.nextReceiptSeq,
+          next_voucher_seq: next.nextVoucherSeq,
+          updated_by: actor.id,
+          updated_at: now
+        });
+        if (error && !this.isMissingTable(error)) {
+          throw new FinanceStoreError("SETTINGS_UPDATE_FAILED", error.message, 500);
+        }
+      }
+      this.settingsByOrg.set(cleanOrg, next);
+      await this.audit({
+        orgId: cleanOrg,
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: "finance.settings_updated",
+        targetType: "finance_settings",
+        targetId: cleanOrg,
+        metadata: {
+          baseCurrency: next.baseCurrency,
+          autoApproveBelowMinor: next.autoApproveBelowMinor,
+          requireDualApproval: next.requireDualApproval
+        }
+      });
+      const { nextReceiptSeq: _r, nextVoucherSeq: _v, ...pub } = next;
+      return pub;
+    });
+  }
+  async allocateNextReceiptNumber(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    return this.withOrgLock(cleanOrg, async () => {
+      const s = await this.ensureSettingsInternal(cleanOrg);
+      const seq = s.nextReceiptSeq;
+      s.nextReceiptSeq = seq + 1;
+      const year = (/* @__PURE__ */ new Date()).getUTCFullYear();
+      const code = `${s.receiptPrefix}-${year}-${String(seq).padStart(4, "0")}`;
+      if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+        await this.supabase.from("finance_settings").update({ next_receipt_seq: s.nextReceiptSeq, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("organization_id", cleanOrg);
+      } else {
+        this.settingsByOrg.set(cleanOrg, s);
+      }
+      return code;
+    });
+  }
+  async allocateNextVoucherNumber(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const s = await this.ensureSettingsInternal(cleanOrg);
+    const seq = s.nextVoucherSeq;
+    s.nextVoucherSeq = seq + 1;
+    const year = (/* @__PURE__ */ new Date()).getUTCFullYear();
+    const code = `${s.voucherPrefix}-${year}-${String(seq).padStart(4, "0")}`;
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      await this.supabase.from("finance_settings").update({ next_voucher_seq: s.nextVoucherSeq, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("organization_id", cleanOrg);
+    } else {
+      this.settingsByOrg.set(cleanOrg, s);
+    }
+    return code;
+  }
+  // =========================================================================
+  // FUNDS
+  // =========================================================================
+  async ensureDefaultFunds(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const settings = await this.ensureSettingsInternal(cleanOrg);
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { data, error } = await this.supabase.from("finance_funds").select("*").eq("organization_id", cleanOrg).order("name", { ascending: true });
+      if (!error && data && data.length > 0) {
+        return data.map((r) => ({
+          id: String(r.id),
+          organizationId: cleanOrg,
+          name: String(r.name),
+          code: String(r.code),
+          description: r.description || null,
+          targetAmountMinor: r.target_amount_minor !== null ? Number(r.target_amount_minor) : null,
+          currency: normalizeCurrencyCode(r.currency),
+          isRestricted: Boolean(r.is_restricted),
+          active: r.active !== false,
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at)
+        }));
+      }
+      if (!error) {
+        const now = (/* @__PURE__ */ new Date()).toISOString();
+        const rows = DEFAULT_CHURCH_FUNDS.map((f) => ({
+          organization_id: cleanOrg,
+          name: f.name,
+          code: f.code,
+          description: f.description,
+          currency: settings.baseCurrency,
+          is_restricted: f.isRestricted,
+          active: true,
+          created_at: now,
+          updated_at: now
+        }));
+        const inserted = await this.supabase.from("finance_funds").insert(rows).select("*");
+        if (!inserted.error && inserted.data) {
+          return inserted.data.map((r) => ({
+            id: String(r.id),
+            organizationId: cleanOrg,
+            name: String(r.name),
+            code: String(r.code),
+            description: r.description || null,
+            targetAmountMinor: r.target_amount_minor !== null ? Number(r.target_amount_minor) : null,
+            currency: normalizeCurrencyCode(r.currency),
+            isRestricted: Boolean(r.is_restricted),
+            active: r.active !== false,
+            createdAt: String(r.created_at),
+            updatedAt: String(r.updated_at)
+          }));
+        }
+      }
+    }
+    let list = this.fundsByOrg.get(cleanOrg);
+    if (!list || list.length === 0) {
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      list = DEFAULT_CHURCH_FUNDS.map((f) => ({
+        id: (0, import_crypto8.randomUUID)(),
+        organizationId: cleanOrg,
+        name: f.name,
+        code: f.code,
+        description: f.description,
+        targetAmountMinor: null,
+        currency: settings.baseCurrency,
+        isRestricted: f.isRestricted,
+        active: true,
+        createdAt: now,
+        updatedAt: now
+      }));
+      this.fundsByOrg.set(cleanOrg, list);
+    }
+    return list;
+  }
+  async listFunds(orgId, includeArchived = true) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const [funds, income, expenses] = await Promise.all([
+      this.ensureDefaultFunds(cleanOrg),
+      this.listIncome(cleanOrg),
+      this.listExpenses(cleanOrg)
+    ]);
+    const enriched = funds.filter((f) => includeArchived || f.active).map((f) => {
+      const matchIncome = income.filter(
+        (i) => i.status === "paid" && (i.fundId === f.id || i.fundId.toLowerCase() === f.code.toLowerCase() || i.fundName.toLowerCase() === f.name.toLowerCase())
+      ).reduce((acc, i) => acc + i.baseAmountMinor, 0);
+      const matchExpenses = expenses.filter(
+        (e) => e.status === "paid" && (e.fundId === f.id || e.fundName && e.fundName.toLowerCase() === f.name.toLowerCase())
+      ).reduce((acc, e) => acc + e.baseAmountMinor, 0);
+      return {
+        ...f,
+        totalIncomeBaseMinor: matchIncome,
+        totalExpensesBaseMinor: matchExpenses,
+        balanceBaseMinor: matchIncome - matchExpenses
+      };
+    });
+    return enriched;
+  }
+  async upsertFund(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    return this.withOrgLock(cleanOrg, async () => {
+      const settings = await this.ensureSettingsInternal(cleanOrg);
+      const code = input.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, "_").slice(0, 32);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const currency = input.currency ? normalizeCurrencyCode(input.currency) : settings.baseCurrency;
+      if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+        const row = {
+          ...input.id && UUID_REGEX4.test(input.id) ? { id: input.id } : {},
+          organization_id: cleanOrg,
+          name: input.name.trim(),
+          code,
+          description: input.description || null,
+          target_amount_minor: input.targetAmountMinor !== void 0 && input.targetAmountMinor !== null ? Math.max(0, Math.round(input.targetAmountMinor)) : null,
+          currency,
+          is_restricted: Boolean(input.isRestricted),
+          active: input.active !== false,
+          updated_at: now
+        };
+        const { data, error } = await this.supabase.from("finance_funds").upsert(row, { onConflict: "organization_id,code" }).select("*").single();
+        if (error && !this.isMissingTable(error)) {
+          throw new FinanceStoreError("FUND_SAVE_FAILED", error.message, 500);
+        }
+        if (data) {
+          return {
+            id: String(data.id),
+            organizationId: cleanOrg,
+            name: String(data.name),
+            code: String(data.code),
+            description: data.description || null,
+            targetAmountMinor: data.target_amount_minor !== null ? Number(data.target_amount_minor) : null,
+            currency: normalizeCurrencyCode(data.currency),
+            isRestricted: Boolean(data.is_restricted),
+            active: data.active !== false,
+            createdAt: String(data.created_at),
+            updatedAt: String(data.updated_at)
+          };
+        }
+      }
+      const list = await this.ensureDefaultFunds(cleanOrg);
+      const idx = list.findIndex((f) => input.id && f.id === input.id || f.code === code);
+      const saved = {
+        id: idx >= 0 ? list[idx].id : (0, import_crypto8.randomUUID)(),
+        organizationId: cleanOrg,
+        name: input.name.trim(),
+        code,
+        description: input.description ?? null,
+        targetAmountMinor: input.targetAmountMinor !== void 0 && input.targetAmountMinor !== null ? Math.max(0, Math.round(input.targetAmountMinor)) : null,
+        currency,
+        isRestricted: Boolean(input.isRestricted),
+        active: input.active !== false,
+        createdAt: idx >= 0 ? list[idx].createdAt : now,
+        updatedAt: now
+      };
+      const next = [...list];
+      if (idx >= 0) next[idx] = saved;
+      else next.push(saved);
+      this.fundsByOrg.set(cleanOrg, next);
+      await this.audit({
+        orgId: cleanOrg,
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: idx >= 0 ? "finance.fund_updated" : "finance.fund_created",
+        targetType: "finance_fund",
+        targetId: saved.id,
+        metadata: { code: saved.code, name: saved.name }
+      });
+      return saved;
+    });
+  }
+  // =========================================================================
+  // ACCOUNTS (CASH, BANK, MOMO)
+  // =========================================================================
+  async listRawAccounts(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { data, error } = await this.supabase.from("finance_accounts").select("*").eq("organization_id", cleanOrg).order("created_at", { ascending: true });
+      if (!error && data) {
+        return data.map((r) => ({
+          id: String(r.id),
+          organizationId: cleanOrg,
+          name: String(r.name),
+          accountType: r.account_type,
+          currency: normalizeCurrencyCode(r.currency),
+          provider: r.provider || null,
+          maskedNumber: r.masked_number || null,
+          openingBalanceMinor: Number(r.opening_balance_minor || 0),
+          active: r.active !== false,
+          lastReconciledAt: r.last_reconciled_at || null,
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at)
+        }));
+      }
+    }
+    return [...this.accountsByOrg.get(cleanOrg) || []];
+  }
+  async listAccounts(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const [accounts, income, expenses] = await Promise.all([
+      this.listRawAccounts(cleanOrg),
+      this.listIncome(cleanOrg),
+      this.listExpenses(cleanOrg)
+    ]);
+    return accounts.map((acc) => {
+      const inflows = income.filter((i) => i.status === "paid" && i.accountId === acc.id).reduce((s, i) => s + (i.currency === acc.currency ? i.amountMinor : i.baseAmountMinor), 0);
+      const outflows = expenses.filter((e) => e.status === "paid" && e.accountId === acc.id).reduce((s, e) => s + (e.currency === acc.currency ? e.amountMinor : e.baseAmountMinor), 0);
+      return {
+        ...acc,
+        currentBalanceMinor: acc.openingBalanceMinor + inflows - outflows
+      };
+    });
+  }
+  async createAccount(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    return this.withOrgLock(cleanOrg, async () => {
+      const settings = await this.ensureSettingsInternal(cleanOrg);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const currency = input.currency ? normalizeCurrencyCode(input.currency) : settings.baseCurrency;
+      const opening = Math.round(Number(input.openingBalanceMinor || 0));
+      if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+        const { data, error } = await this.supabase.from("finance_accounts").insert({
+          organization_id: cleanOrg,
+          name: input.name.trim(),
+          account_type: input.accountType,
+          currency,
+          provider: input.provider || null,
+          masked_number: input.maskedNumber || null,
+          opening_balance_minor: opening,
+          active: true,
+          created_at: now,
+          updated_at: now
+        }).select("*").single();
+        if (error && !this.isMissingTable(error)) {
+          throw new FinanceStoreError("ACCOUNT_SAVE_FAILED", error.message, 500);
+        }
+        if (data) {
+          return {
+            id: String(data.id),
+            organizationId: cleanOrg,
+            name: String(data.name),
+            accountType: data.account_type,
+            currency: normalizeCurrencyCode(data.currency),
+            provider: data.provider || null,
+            maskedNumber: data.masked_number || null,
+            openingBalanceMinor: Number(data.opening_balance_minor || 0),
+            currentBalanceMinor: Number(data.opening_balance_minor || 0),
+            active: true,
+            lastReconciledAt: null,
+            createdAt: String(data.created_at),
+            updatedAt: String(data.updated_at)
+          };
+        }
+      }
+      const acc = {
+        id: (0, import_crypto8.randomUUID)(),
+        organizationId: cleanOrg,
+        name: input.name.trim(),
+        accountType: input.accountType,
+        currency,
+        provider: input.provider || null,
+        maskedNumber: input.maskedNumber || null,
+        openingBalanceMinor: opening,
+        currentBalanceMinor: opening,
+        active: true,
+        lastReconciledAt: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      const existing = this.accountsByOrg.get(cleanOrg) || [];
+      this.accountsByOrg.set(cleanOrg, [...existing, acc]);
+      await this.audit({
+        orgId: cleanOrg,
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: "finance.account_created",
+        targetType: "finance_account",
+        targetId: acc.id,
+        metadata: { name: acc.name, accountType: acc.accountType, currency: acc.currency }
+      });
+      return acc;
+    });
+  }
+  // =========================================================================
+  // FX RATES
+  // =========================================================================
+  async listFxRates(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { data, error } = await this.supabase.from("finance_fx_rates").select("*").eq("organization_id", cleanOrg).order("effective_date", { ascending: false });
+      if (!error && data) {
+        return data.map((r) => ({
+          id: String(r.id),
+          organizationId: cleanOrg,
+          fromCurrency: normalizeCurrencyCode(r.from_currency),
+          toCurrency: normalizeCurrencyCode(r.to_currency),
+          rate: Number(r.rate),
+          effectiveDate: String(r.effective_date).slice(0, 10),
+          updatedBy: r.updated_by || null,
+          createdAt: String(r.created_at)
+        }));
+      }
+    }
+    return [...this.fxRatesByOrg.get(cleanOrg) || []].sort(
+      (a, b) => b.effectiveDate.localeCompare(a.effectiveDate)
+    );
+  }
+  async upsertFxRate(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const fromCur = normalizeCurrencyCode(input.fromCurrency);
+    const toCur = normalizeCurrencyCode(input.toCurrency);
+    const rate = Number(input.rate);
+    if (!Number.isFinite(rate) || rate <= 0) {
+      throw new FinanceStoreError("INVALID_FX_RATE", "Exchange rate must be greater than zero.", 400);
+    }
+    const effectiveDate = (input.effectiveDate || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10)).slice(0, 10);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    return this.withOrgLock(cleanOrg, async () => {
+      if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+        const { data, error } = await this.supabase.from("finance_fx_rates").upsert(
+          {
+            organization_id: cleanOrg,
+            from_currency: fromCur,
+            to_currency: toCur,
+            rate,
+            effective_date: effectiveDate,
+            updated_by: actor.id,
+            created_at: now
+          },
+          { onConflict: "organization_id,from_currency,to_currency,effective_date" }
+        ).select("*").single();
+        if (error && !this.isMissingTable(error)) {
+          throw new FinanceStoreError("FX_RATE_SAVE_FAILED", error.message, 500);
+        }
+        if (data) {
+          return {
+            id: String(data.id),
+            organizationId: cleanOrg,
+            fromCurrency: normalizeCurrencyCode(data.from_currency),
+            toCurrency: normalizeCurrencyCode(data.to_currency),
+            rate: Number(data.rate),
+            effectiveDate: String(data.effective_date).slice(0, 10),
+            updatedBy: data.updated_by || null,
+            createdAt: String(data.created_at)
+          };
+        }
+      }
+      const list = this.fxRatesByOrg.get(cleanOrg) || [];
+      const idx = list.findIndex(
+        (r) => r.fromCurrency === fromCur && r.toCurrency === toCur && r.effectiveDate === effectiveDate
+      );
+      const saved = {
+        id: idx >= 0 ? list[idx].id : (0, import_crypto8.randomUUID)(),
+        organizationId: cleanOrg,
+        fromCurrency: fromCur,
+        toCurrency: toCur,
+        rate,
+        effectiveDate,
+        updatedBy: actor.id,
+        createdAt: idx >= 0 ? list[idx].createdAt : now
+      };
+      const next = [...list];
+      if (idx >= 0) next[idx] = saved;
+      else next.unshift(saved);
+      this.fxRatesByOrg.set(cleanOrg, next);
+      await this.audit({
+        orgId: cleanOrg,
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: "finance.fx_rate_updated",
+        targetType: "finance_fx_rate",
+        targetId: saved.id,
+        metadata: { fromCurrency: fromCur, toCurrency: toCur, rate, effectiveDate }
+      });
+      return saved;
+    });
+  }
+  async resolveFxRate(orgId, fromCurrency, toCurrency) {
+    if (fromCurrency === toCurrency) return 1;
+    const rates = await this.listFxRates(orgId);
+    const direct = rates.find((r) => r.fromCurrency === fromCurrency && r.toCurrency === toCurrency);
+    if (direct && direct.rate > 0) return direct.rate;
+    const inverse = rates.find((r) => r.fromCurrency === toCurrency && r.toCurrency === fromCurrency);
+    if (inverse && inverse.rate > 0) return Math.round(1 / inverse.rate * 1e6) / 1e6;
+    return 1;
+  }
+  // =========================================================================
+  // INCOME LEDGER (UNIFIED WITH `donations`)
+  // =========================================================================
+  async listIncome(orgId, filters) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const [settings, donations] = await Promise.all([
+      this.ensureSettingsInternal(cleanOrg),
+      platformStore.listDonations(cleanOrg, filters?.personId ? { personId: filters.personId } : void 0)
+    ]);
+    let entries = donations.map((d) => mapDonationToIncome(cleanOrg, d, settings.baseCurrency));
+    if (filters?.startDate || filters?.endDate) {
+      entries = entries.filter((e) => isDateInRange(e.paidAt, filters.startDate, filters.endDate));
+    }
+    if (filters?.fund && filters.fund !== "all") {
+      const fLower = filters.fund.toLowerCase();
+      entries = entries.filter(
+        (e) => e.fundId.toLowerCase() === fLower || e.fundName.toLowerCase() === fLower
+      );
+    }
+    if (filters?.method && filters.method !== "all") {
+      entries = entries.filter((e) => e.method === filters.method);
+    }
+    if (filters?.source && filters.source !== "all") {
+      entries = entries.filter((e) => e.source === filters.source);
+    }
+    if (filters?.status && filters.status !== "all") {
+      entries = entries.filter((e) => e.status === filters.status);
+    }
+    if (filters?.currency && filters.currency !== "all") {
+      entries = entries.filter((e) => e.currency === normalizeCurrencyCode(filters.currency));
+    }
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      entries = entries.filter(
+        (e) => e.personName.toLowerCase().includes(q) || e.fundName.toLowerCase().includes(q) || String(e.reference || "").toLowerCase().includes(q) || String(e.receiptNumber || "").toLowerCase().includes(q) || String(e.notes || "").toLowerCase().includes(q)
+      );
+    }
+    return entries.sort((a, b) => b.paidAt.localeCompare(a.paidAt));
+  }
+  async recordIncome(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const settings = await this.ensureSettingsInternal(cleanOrg);
+    const currency = input.currency ? normalizeCurrencyCode(input.currency) : settings.baseCurrency;
+    const fxRateToBase = currency === settings.baseCurrency ? 1 : input.fxRateToBase && input.fxRateToBase > 0 ? input.fxRateToBase : await this.resolveFxRate(cleanOrg, currency, settings.baseCurrency);
+    const amountMinor = Math.round(Number(input.amountMinor || 0));
+    if (amountMinor <= 0) {
+      throw new FinanceStoreError("INVALID_AMOUNT", "Amount must be greater than zero.", 400);
+    }
+    const baseAmountMinor = convertToBaseMinor(amountMinor, fxRateToBase);
+    const receiptNumber = await this.allocateNextReceiptNumber(cleanOrg);
+    const created = await platformStore.createDonation(cleanOrg, {
+      personId: input.personId,
+      personName: (input.personName || "").trim() || "Anonymous / Visitor",
+      fundId: input.fundId,
+      fundName: input.fundName.trim(),
+      amountMinor,
+      currency,
+      fxRateToBase,
+      baseAmountMinor,
+      method: input.method,
+      provider: input.provider || providerFromMethod(input.method),
+      status: "paid",
+      source: input.source || "manual",
+      receiptNumber,
+      serviceId: input.serviceId,
+      accountId: input.accountId,
+      notes: input.notes,
+      recordedBy: actor.id,
+      paidAt: input.paidAt || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10),
+      reference: input.reference || receiptNumber
+    });
+    const entry = mapDonationToIncome(cleanOrg, created, settings.baseCurrency);
+    if (input.pledgeId) {
+      await this.linkPledgePaymentInternal(cleanOrg, input.pledgeId, entry, actor.id);
+    }
+    await this.audit({
+      orgId: cleanOrg,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "finance.income_recorded",
+      targetType: "donation",
+      targetId: entry.id,
+      metadata: {
+        receiptNumber,
+        amountMinor,
+        currency,
+        baseAmountMinor,
+        fundName: entry.fundName,
+        method: entry.method
+      }
+    });
+    return entry;
+  }
+  async voidIncome(orgId, donationId, reason, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      throw new FinanceStoreError("REASON_REQUIRED", "A reversal/void reason is required.", 400);
+    }
+    const existing = (await this.listIncome(cleanOrg)).find((i) => i.id === donationId);
+    if (!existing) {
+      throw new FinanceStoreError("INCOME_NOT_FOUND", "Income entry not found.", 404);
+    }
+    if (existing.status === "voided") {
+      throw new FinanceStoreError("ALREADY_VOIDED", "This income entry has already been voided.", 409);
+    }
+    const updated = await platformStore.updateDonationById(cleanOrg, donationId, {
+      status: "voided",
+      voidedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      voidedBy: actor.id,
+      voidReason: cleanReason
+    });
+    if (!updated) {
+      throw new FinanceStoreError("VOID_FAILED", "Unable to void income entry.", 500);
+    }
+    await this.audit({
+      orgId: cleanOrg,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "finance.income_voided",
+      targetType: "donation",
+      targetId: donationId,
+      reason: cleanReason,
+      metadata: {
+        receiptNumber: existing.receiptNumber,
+        baseAmountMinor: existing.baseAmountMinor
+      }
+    });
+    const settings = await this.ensureSettingsInternal(cleanOrg);
+    return mapDonationToIncome(cleanOrg, updated, settings.baseCurrency);
+  }
+  // =========================================================================
+  // EXPENSE VOUCHERS & DUAL-CONTROL APPROVALS
+  // =========================================================================
+  mapExpenseRow(r, orgId) {
+    return {
+      id: String(r.id),
+      organizationId: orgId,
+      voucherNumber: String(r.voucher_number),
+      payeeName: String(r.payee_name),
+      category: String(r.category),
+      fundId: r.fund_id || null,
+      fundName: r.fund_name || null,
+      accountId: r.account_id || null,
+      accountName: r.account_name || null,
+      currency: normalizeCurrencyCode(r.currency),
+      amountMinor: Number(r.amount_minor || 0),
+      fxRateToBase: Number(r.fx_rate_to_base || 1),
+      baseAmountMinor: Number(r.base_amount_minor || r.amount_minor || 0),
+      description: String(r.description || ""),
+      receiptReference: r.receipt_reference || null,
+      paymentMethod: r.payment_method,
+      status: r.status,
+      expenseDate: String(r.expense_date || "").slice(0, 10),
+      requestedBy: String(r.requested_by),
+      requestedByName: r.requested_by_name || null,
+      submittedAt: r.submitted_at || null,
+      approvedBy: r.approved_by || null,
+      approvedByName: r.approved_by_name || null,
+      approvedAt: r.approved_at || null,
+      rejectionReason: r.rejection_reason || null,
+      paidAt: r.paid_at || null,
+      paidBy: r.paid_by || null,
+      paymentReference: r.payment_reference || null,
+      voidedAt: r.voided_at || null,
+      voidedBy: r.voided_by || null,
+      voidReason: r.void_reason || null,
+      reconciliationLineId: r.reconciliation_line_id || null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at)
+    };
+  }
+  async listExpenses(orgId, filters) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    let list;
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { data, error } = await this.supabase.from("finance_expenses").select("*").eq("organization_id", cleanOrg).order("expense_date", { ascending: false }).order("created_at", { ascending: false });
+      if (!error && data) {
+        const funds = await this.ensureDefaultFunds(cleanOrg);
+        const accounts = await this.listRawAccounts(cleanOrg);
+        list = data.map((r) => {
+          const v = this.mapExpenseRow(r, cleanOrg);
+          v.fundName = funds.find((f) => f.id === v.fundId)?.name || v.fundName || null;
+          v.accountName = accounts.find((a) => a.id === v.accountId)?.name || v.accountName || null;
+          return v;
+        });
+      } else {
+        list = [...this.expensesByOrg.get(cleanOrg) || []];
+      }
+    } else {
+      list = [...this.expensesByOrg.get(cleanOrg) || []];
+    }
+    if (filters?.status && filters.status !== "all") {
+      list = list.filter((e) => e.status === filters.status);
+    }
+    if (filters?.category && filters.category !== "all") {
+      list = list.filter((e) => e.category.toLowerCase() === filters.category.toLowerCase());
+    }
+    if (filters?.startDate || filters?.endDate) {
+      list = list.filter((e) => isDateInRange(e.expenseDate, filters.startDate, filters.endDate));
+    }
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter(
+        (e) => e.voucherNumber.toLowerCase().includes(q) || e.payeeName.toLowerCase().includes(q) || e.description.toLowerCase().includes(q) || e.category.toLowerCase().includes(q)
+      );
+    }
+    return list.sort((a, b) => b.expenseDate.localeCompare(a.expenseDate));
+  }
+  async saveExpenseRecord(cleanOrg, voucher) {
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { error } = await this.supabase.from("finance_expenses").upsert({
+        id: voucher.id,
+        organization_id: cleanOrg,
+        voucher_number: voucher.voucherNumber,
+        payee_name: voucher.payeeName,
+        category: voucher.category,
+        fund_id: voucher.fundId && UUID_REGEX4.test(voucher.fundId) ? voucher.fundId : null,
+        account_id: voucher.accountId && UUID_REGEX4.test(voucher.accountId) ? voucher.accountId : null,
+        currency: voucher.currency,
+        amount_minor: voucher.amountMinor,
+        fx_rate_to_base: voucher.fxRateToBase,
+        base_amount_minor: voucher.baseAmountMinor,
+        description: voucher.description,
+        receipt_reference: voucher.receiptReference || null,
+        payment_method: voucher.paymentMethod,
+        status: voucher.status,
+        expense_date: voucher.expenseDate,
+        requested_by: voucher.requestedBy,
+        requested_by_name: voucher.requestedByName || null,
+        submitted_at: voucher.submittedAt || null,
+        approved_by: voucher.approvedBy || null,
+        approved_by_name: voucher.approvedByName || null,
+        approved_at: voucher.approvedAt || null,
+        rejection_reason: voucher.rejectionReason || null,
+        paid_at: voucher.paidAt || null,
+        paid_by: voucher.paidBy || null,
+        payment_reference: voucher.paymentReference || null,
+        voided_at: voucher.voidedAt || null,
+        voided_by: voucher.voidedBy || null,
+        void_reason: voucher.voidReason || null,
+        reconciliation_line_id: voucher.reconciliationLineId && UUID_REGEX4.test(voucher.reconciliationLineId) ? voucher.reconciliationLineId : null,
+        created_at: voucher.createdAt,
+        updated_at: voucher.updatedAt
+      });
+      if (error && !this.isMissingTable(error)) {
+        throw new FinanceStoreError("VOUCHER_SAVE_FAILED", error.message, 500);
+      }
+      return;
+    }
+    const existing = this.expensesByOrg.get(cleanOrg) || [];
+    const idx = existing.findIndex((e) => e.id === voucher.id);
+    const next = [...existing];
+    if (idx >= 0) next[idx] = voucher;
+    else next.unshift(voucher);
+    this.expensesByOrg.set(cleanOrg, next);
+  }
+  async createExpenseVoucher(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    return this.withOrgLock(cleanOrg, async () => {
+      const settings = await this.ensureSettingsInternal(cleanOrg);
+      const currency = input.currency ? normalizeCurrencyCode(input.currency) : settings.baseCurrency;
+      const fxRateToBase = currency === settings.baseCurrency ? 1 : input.fxRateToBase && input.fxRateToBase > 0 ? input.fxRateToBase : await this.resolveFxRate(cleanOrg, currency, settings.baseCurrency);
+      const amountMinor = Math.round(Number(input.amountMinor || 0));
+      if (amountMinor <= 0) {
+        throw new FinanceStoreError("INVALID_AMOUNT", "Voucher amount must be greater than zero.", 400);
+      }
+      const baseAmountMinor = convertToBaseMinor(amountMinor, fxRateToBase);
+      const voucherNumber = await this.allocateNextVoucherNumber(cleanOrg);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const funds = await this.ensureDefaultFunds(cleanOrg);
+      const accounts = await this.listRawAccounts(cleanOrg);
+      const resolvedFund = input.fundId ? funds.find((f) => f.id === input.fundId || f.code === input.fundId) : void 0;
+      const resolvedAccount = input.accountId ? accounts.find((a) => a.id === input.accountId) : void 0;
+      let status = "draft";
+      let approvedBy = null;
+      let approvedByName = null;
+      let approvedAt = null;
+      let submittedAt = null;
+      if (input.submitNow) {
+        submittedAt = now;
+        if (settings.autoApproveBelowMinor > 0 && baseAmountMinor <= settings.autoApproveBelowMinor) {
+          status = "approved";
+          approvedBy = "auto_policy";
+          approvedByName = "Auto-Approve Policy";
+          approvedAt = now;
+        } else {
+          status = "pending_approval";
+        }
+      }
+      const voucher = {
+        id: (0, import_crypto8.randomUUID)(),
+        organizationId: cleanOrg,
+        voucherNumber,
+        payeeName: input.payeeName.trim(),
+        category: input.category.trim(),
+        fundId: resolvedFund?.id || input.fundId || null,
+        fundName: resolvedFund?.name || input.fundName || null,
+        accountId: resolvedAccount?.id || input.accountId || null,
+        accountName: resolvedAccount?.name || null,
+        currency,
+        amountMinor,
+        fxRateToBase,
+        baseAmountMinor,
+        description: input.description.trim(),
+        receiptReference: input.receiptReference || null,
+        paymentMethod: input.paymentMethod,
+        status,
+        expenseDate: (input.expenseDate || now.slice(0, 10)).slice(0, 10),
+        requestedBy: actor.id,
+        requestedByName: actor.name,
+        submittedAt,
+        approvedBy,
+        approvedByName,
+        approvedAt,
+        createdAt: now,
+        updatedAt: now
+      };
+      await this.saveExpenseRecord(cleanOrg, voucher);
+      await this.audit({
+        orgId: cleanOrg,
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: "finance.voucher_created",
+        targetType: "finance_expense",
+        targetId: voucher.id,
+        metadata: { voucherNumber, payeeName: voucher.payeeName, baseAmountMinor, status }
+      });
+      return voucher;
+    });
+  }
+  async transitionVoucher(orgId, voucherId, targetStatus, actor, extra) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    return this.withOrgLock(cleanOrg, async () => {
+      const list = await this.listExpenses(cleanOrg);
+      const existing = list.find((v) => v.id === voucherId);
+      if (!existing) {
+        throw new FinanceStoreError("VOUCHER_NOT_FOUND", "Expense voucher not found.", 404);
+      }
+      const allowed = VOUCHER_ALLOWED_TRANSITIONS[existing.status] || [];
+      if (!allowed.includes(targetStatus)) {
+        throw new FinanceStoreError(
+          "INVALID_VOUCHER_TRANSITION",
+          `Cannot move voucher from '${existing.status}' to '${targetStatus}'.`,
+          409
+        );
+      }
+      const settings = await this.ensureSettingsInternal(cleanOrg);
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      const updated = { ...existing, updatedAt: now };
+      if (targetStatus === "pending_approval") {
+        updated.submittedAt = now;
+        updated.rejectionReason = null;
+        if (settings.autoApproveBelowMinor > 0 && existing.baseAmountMinor <= settings.autoApproveBelowMinor) {
+          updated.status = "approved";
+          updated.approvedBy = "auto_policy";
+          updated.approvedByName = "Auto-Approve Policy";
+          updated.approvedAt = now;
+        } else {
+          updated.status = "pending_approval";
+        }
+      } else if (targetStatus === "approved") {
+        if (settings.requireDualApproval && existing.requestedBy === actor.id) {
+          throw new FinanceStoreError(
+            "SELF_APPROVAL_BLOCKED",
+            "Dual-control approval is active. A different authorised officer must approve your own voucher.",
+            403
+          );
+        }
+        updated.status = "approved";
+        updated.approvedBy = actor.id;
+        updated.approvedByName = actor.name;
+        updated.approvedAt = now;
+        updated.rejectionReason = null;
+      } else if (targetStatus === "rejected") {
+        if (!extra?.reason || extra.reason.trim().length < 3) {
+          throw new FinanceStoreError("REASON_REQUIRED", "A rejection reason is required.", 400);
+        }
+        updated.status = "rejected";
+        updated.rejectionReason = extra.reason.trim();
+        updated.approvedBy = actor.id;
+        updated.approvedByName = actor.name;
+        updated.approvedAt = now;
+      } else if (targetStatus === "paid") {
+        updated.status = "paid";
+        updated.paidAt = extra?.paidAt ? new Date(extra.paidAt).toISOString() : now;
+        updated.paidBy = actor.id;
+        updated.paymentReference = extra?.paymentReference?.trim() || updated.paymentReference || null;
+        if (extra?.accountId) updated.accountId = extra.accountId;
+      } else if (targetStatus === "voided") {
+        if (!extra?.reason || extra.reason.trim().length < 3) {
+          throw new FinanceStoreError("REASON_REQUIRED", "A void/reversal reason is required.", 400);
+        }
+        updated.status = "voided";
+        updated.voidedAt = now;
+        updated.voidedBy = actor.id;
+        updated.voidReason = extra.reason.trim();
+      }
+      await this.saveExpenseRecord(cleanOrg, updated);
+      await this.audit({
+        orgId: cleanOrg,
+        actorId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: `finance.voucher_${updated.status}`,
+        targetType: "finance_expense",
+        targetId: updated.id,
+        reason: extra?.reason || null,
+        metadata: { voucherNumber: updated.voucherNumber, baseAmountMinor: updated.baseAmountMinor }
+      });
+      return updated;
+    });
+  }
+  submitVoucher(orgId, id, actor) {
+    return this.transitionVoucher(orgId, id, "pending_approval", actor);
+  }
+  approveVoucher(orgId, id, actor) {
+    return this.transitionVoucher(orgId, id, "approved", actor);
+  }
+  rejectVoucher(orgId, id, reason, actor) {
+    return this.transitionVoucher(orgId, id, "rejected", actor, { reason });
+  }
+  payVoucher(orgId, id, meta, actor) {
+    return this.transitionVoucher(orgId, id, "paid", actor, meta);
+  }
+  voidVoucher(orgId, id, reason, actor) {
+    return this.transitionVoucher(orgId, id, "voided", actor, { reason });
+  }
+  // =========================================================================
+  // PLEDGES & HARVEST CAMPAIGNS
+  // =========================================================================
+  async linkPledgePaymentInternal(orgId, pledgeId, income, actorId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const payment = {
+      id: (0, import_crypto8.randomUUID)(),
+      organizationId: cleanOrg,
+      pledgeId,
+      donationId: income.id,
+      amountMinor: income.amountMinor,
+      currency: income.currency,
+      fxRateToBase: income.fxRateToBase,
+      baseAmountMinor: income.baseAmountMinor,
+      paidAt: income.paidAt,
+      recordedBy: actorId,
+      createdAt: now
+    };
+    if (this.supabase && UUID_REGEX4.test(cleanOrg) && UUID_REGEX4.test(pledgeId)) {
+      await this.supabase.from("finance_pledge_payments").insert({
+        id: payment.id,
+        organization_id: cleanOrg,
+        pledge_id: pledgeId,
+        donation_id: payment.donationId,
+        amount_minor: payment.amountMinor,
+        currency: payment.currency,
+        fx_rate_to_base: payment.fxRateToBase,
+        base_amount_minor: payment.baseAmountMinor,
+        paid_at: payment.paidAt,
+        recorded_by: actorId,
+        created_at: now
+      });
+    } else {
+      const existing = this.pledgePaymentsByOrg.get(cleanOrg) || [];
+      this.pledgePaymentsByOrg.set(cleanOrg, [...existing, payment]);
+    }
+    const pledges = await this.listPledges(cleanOrg);
+    const target = pledges.find((p) => p.id === pledgeId);
+    if (target && target.status === "active" && target.fulfilledBaseMinor >= target.baseTargetMinor) {
+      if (this.supabase && UUID_REGEX4.test(cleanOrg) && UUID_REGEX4.test(pledgeId)) {
+        await this.supabase.from("finance_pledges").update({ status: "fulfilled", updated_at: now }).eq("organization_id", cleanOrg).eq("id", pledgeId);
+      } else {
+        const rawList = this.pledgesByOrg.get(cleanOrg) || [];
+        const idx = rawList.findIndex((p) => p.id === pledgeId);
+        if (idx >= 0) {
+          rawList[idx] = { ...rawList[idx], status: "fulfilled", updatedAt: now };
+          this.pledgesByOrg.set(cleanOrg, rawList);
+        }
+      }
+    }
+  }
+  async listPledges(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    let rawPledges = [];
+    let payments = [];
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const [pRes, payRes] = await Promise.all([
+        this.supabase.from("finance_pledges").select("*").eq("organization_id", cleanOrg).order("created_at", { ascending: false }),
+        this.supabase.from("finance_pledge_payments").select("*").eq("organization_id", cleanOrg).order("paid_at", { ascending: false })
+      ]);
+      if (!pRes.error && pRes.data) {
+        rawPledges = pRes.data.map((r) => ({
+          id: String(r.id),
+          organizationId: cleanOrg,
+          memberId: r.member_id || null,
+          memberName: String(r.member_name),
+          fundId: r.fund_id || null,
+          fundName: String(r.fund_name),
+          campaignName: String(r.campaign_name),
+          currency: normalizeCurrencyCode(r.currency),
+          targetAmountMinor: Number(r.target_amount_minor || 0),
+          fxRateToBase: Number(r.fx_rate_to_base || 1),
+          baseTargetMinor: Number(r.base_target_minor || 0),
+          frequency: r.frequency,
+          dueDate: r.due_date ? String(r.due_date).slice(0, 10) : null,
+          status: r.status,
+          notes: r.notes || null,
+          createdBy: r.created_by || null,
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at)
+        }));
+      }
+      if (!payRes.error && payRes.data) {
+        payments = payRes.data.map((r) => ({
+          id: String(r.id),
+          organizationId: cleanOrg,
+          pledgeId: String(r.pledge_id),
+          donationId: String(r.donation_id),
+          amountMinor: Number(r.amount_minor || 0),
+          currency: normalizeCurrencyCode(r.currency),
+          fxRateToBase: Number(r.fx_rate_to_base || 1),
+          baseAmountMinor: Number(r.base_amount_minor || 0),
+          paidAt: String(r.paid_at).slice(0, 10),
+          recordedBy: r.recorded_by || null,
+          createdAt: String(r.created_at)
+        }));
+      }
+    } else {
+      rawPledges = [...this.pledgesByOrg.get(cleanOrg) || []];
+      payments = [...this.pledgePaymentsByOrg.get(cleanOrg) || []];
+    }
+    return rawPledges.map((p) => {
+      const pPayments = payments.filter((pay) => pay.pledgeId === p.id);
+      const fulfilledBaseMinor = pPayments.reduce((s, pay) => s + pay.baseAmountMinor, 0);
+      const outstandingBaseMinor = Math.max(0, p.baseTargetMinor - fulfilledBaseMinor);
+      const progressPct = p.baseTargetMinor > 0 ? Math.min(100, Math.round(fulfilledBaseMinor / p.baseTargetMinor * 1e3) / 10) : 0;
+      const isOverdue = Boolean(
+        p.status === "active" && p.dueDate && p.dueDate < today && outstandingBaseMinor > 0
+      );
+      return {
+        ...p,
+        status: fulfilledBaseMinor >= p.baseTargetMinor && p.status === "active" ? "fulfilled" : p.status,
+        fulfilledBaseMinor,
+        outstandingBaseMinor,
+        progressPct,
+        isOverdue,
+        payments: pPayments
+      };
+    });
+  }
+  async createPledge(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const settings = await this.ensureSettingsInternal(cleanOrg);
+    const currency = input.currency ? normalizeCurrencyCode(input.currency) : settings.baseCurrency;
+    const fxRateToBase = currency === settings.baseCurrency ? 1 : input.fxRateToBase && input.fxRateToBase > 0 ? input.fxRateToBase : await this.resolveFxRate(cleanOrg, currency, settings.baseCurrency);
+    const targetAmountMinor = Math.round(Number(input.targetAmountMinor || 0));
+    if (targetAmountMinor <= 0) {
+      throw new FinanceStoreError("INVALID_AMOUNT", "Pledge amount must be greater than zero.", 400);
+    }
+    const baseTargetMinor = convertToBaseMinor(targetAmountMinor, fxRateToBase);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const id = (0, import_crypto8.randomUUID)();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { error } = await this.supabase.from("finance_pledges").insert({
+        id,
+        organization_id: cleanOrg,
+        member_id: input.memberId || null,
+        member_name: input.memberName.trim(),
+        fund_id: input.fundId && UUID_REGEX4.test(input.fundId) ? input.fundId : null,
+        fund_name: input.fundName.trim(),
+        campaign_name: input.campaignName.trim(),
+        currency,
+        target_amount_minor: targetAmountMinor,
+        fx_rate_to_base: fxRateToBase,
+        base_target_minor: baseTargetMinor,
+        frequency: input.frequency || "one_time",
+        due_date: input.dueDate || null,
+        status: "active",
+        notes: input.notes || null,
+        created_by: actor.id,
+        created_at: now,
+        updated_at: now
+      });
+      if (error && !this.isMissingTable(error)) {
+        throw new FinanceStoreError("PLEDGE_SAVE_FAILED", error.message, 500);
+      }
+    } else {
+      const list = this.pledgesByOrg.get(cleanOrg) || [];
+      this.pledgesByOrg.set(cleanOrg, [
+        {
+          id,
+          organizationId: cleanOrg,
+          memberId: input.memberId || null,
+          memberName: input.memberName.trim(),
+          fundId: input.fundId || null,
+          fundName: input.fundName.trim(),
+          campaignName: input.campaignName.trim(),
+          currency,
+          targetAmountMinor,
+          fxRateToBase,
+          baseTargetMinor,
+          frequency: input.frequency || "one_time",
+          dueDate: input.dueDate || null,
+          status: "active",
+          notes: input.notes || null,
+          createdBy: actor.id,
+          createdAt: now,
+          updatedAt: now
+        },
+        ...list
+      ]);
+    }
+    await this.audit({
+      orgId: cleanOrg,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "finance.pledge_created",
+      targetType: "finance_pledge",
+      targetId: id,
+      metadata: { memberName: input.memberName, campaignName: input.campaignName, baseTargetMinor }
+    });
+    const all = await this.listPledges(cleanOrg);
+    return all.find((p) => p.id === id);
+  }
+  async recordPledgeFulfillment(orgId, pledgeId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const pledge = (await this.listPledges(cleanOrg)).find((p) => p.id === pledgeId);
+    if (!pledge) {
+      throw new FinanceStoreError("PLEDGE_NOT_FOUND", "Pledge not found.", 404);
+    }
+    const income = await this.recordIncome(
+      cleanOrg,
+      {
+        personId: pledge.memberId || void 0,
+        personName: pledge.memberName,
+        fundId: pledge.fundId || void 0,
+        fundName: pledge.fundName,
+        amountMinor: input.amountMinor,
+        currency: input.currency || pledge.currency,
+        fxRateToBase: input.fxRateToBase,
+        method: input.method,
+        reference: input.reference,
+        accountId: input.accountId,
+        paidAt: input.paidAt,
+        notes: input.notes || `Pledge payment: ${pledge.campaignName}`,
+        pledgeId
+      },
+      actor
+    );
+    const updated = (await this.listPledges(cleanOrg)).find((p) => p.id === pledgeId);
+    return { pledge: updated, income };
+  }
+  // =========================================================================
+  // BUDGETS & VARIANCE
+  // =========================================================================
+  async listBudgets(orgId, fiscalYear) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const year = fiscalYear || (/* @__PURE__ */ new Date()).getUTCFullYear();
+    let raw = [];
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { data, error } = await this.supabase.from("finance_budgets").select("*").eq("organization_id", cleanOrg).eq("fiscal_year", year).order("category", { ascending: true });
+      if (!error && data) {
+        raw = data.map((r) => ({
+          id: String(r.id),
+          organizationId: cleanOrg,
+          fiscalYear: Number(r.fiscal_year),
+          periodType: r.period_type,
+          periodNumber: Number(r.period_number || 0),
+          fundId: r.fund_id || null,
+          fundName: r.fund_name || null,
+          category: String(r.category),
+          currency: normalizeCurrencyCode(r.currency),
+          allocatedAmountMinor: Number(r.allocated_amount_minor || 0),
+          notes: r.notes || null,
+          createdBy: r.created_by || null,
+          createdAt: String(r.created_at),
+          updatedAt: String(r.updated_at)
+        }));
+      }
+    } else {
+      raw = (this.budgetsByOrg.get(cleanOrg) || []).filter((b) => b.fiscalYear === year);
+    }
+    const expenses = await this.listExpenses(cleanOrg, {
+      status: "paid",
+      startDate: `${year}-01-01`,
+      endDate: `${year}-12-31`
+    });
+    return raw.map((b) => {
+      const actualSpentBaseMinor = expenses.filter((e) => {
+        if (e.category.toLowerCase() !== b.category.toLowerCase()) return false;
+        if (b.fundId && e.fundId && b.fundId !== e.fundId) return false;
+        if (b.periodType === "quarterly" && b.periodNumber >= 1 && b.periodNumber <= 4) {
+          const month = Number(e.expenseDate.slice(5, 7));
+          const q = Math.ceil(month / 3);
+          if (q !== b.periodNumber) return false;
+        }
+        return true;
+      }).reduce((s, e) => s + e.baseAmountMinor, 0);
+      const v = computeBudgetVariance(b.allocatedAmountMinor, actualSpentBaseMinor);
+      return { ...b, actualSpentBaseMinor, ...v };
+    });
+  }
+  async upsertBudget(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const settings = await this.ensureSettingsInternal(cleanOrg);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const periodType = input.periodType || "annual";
+    const periodNumber = periodType === "annual" ? 0 : Math.min(4, Math.max(1, input.periodNumber || 1));
+    const allocated = Math.max(0, Math.round(Number(input.allocatedAmountMinor || 0)));
+    const id = input.id || (0, import_crypto8.randomUUID)();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { error } = await this.supabase.from("finance_budgets").upsert({
+        id,
+        organization_id: cleanOrg,
+        fiscal_year: input.fiscalYear,
+        period_type: periodType,
+        period_number: periodNumber,
+        fund_id: input.fundId && UUID_REGEX4.test(input.fundId) ? input.fundId : null,
+        fund_name: input.fundName || null,
+        category: input.category.trim(),
+        currency: settings.baseCurrency,
+        allocated_amount_minor: allocated,
+        notes: input.notes || null,
+        created_by: actor.id,
+        created_at: now,
+        updated_at: now
+      });
+      if (error && !this.isMissingTable(error)) {
+        throw new FinanceStoreError("BUDGET_SAVE_FAILED", error.message, 500);
+      }
+    } else {
+      const list = this.budgetsByOrg.get(cleanOrg) || [];
+      const idx = list.findIndex(
+        (b) => b.id === id || b.fiscalYear === input.fiscalYear && b.periodType === periodType && b.periodNumber === periodNumber && b.category.toLowerCase() === input.category.trim().toLowerCase() && (b.fundId || "") === (input.fundId || "")
+      );
+      const saved = {
+        id: idx >= 0 ? list[idx].id : id,
+        organizationId: cleanOrg,
+        fiscalYear: input.fiscalYear,
+        periodType,
+        periodNumber,
+        fundId: input.fundId || null,
+        fundName: input.fundName || null,
+        category: input.category.trim(),
+        currency: settings.baseCurrency,
+        allocatedAmountMinor: allocated,
+        notes: input.notes || null,
+        createdBy: actor.id,
+        createdAt: idx >= 0 ? list[idx].createdAt : now,
+        updatedAt: now
+      };
+      const next = [...list];
+      if (idx >= 0) next[idx] = saved;
+      else next.push(saved);
+      this.budgetsByOrg.set(cleanOrg, next);
+    }
+    await this.audit({
+      orgId: cleanOrg,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "finance.budget_saved",
+      targetType: "finance_budget",
+      targetId: id,
+      metadata: { fiscalYear: input.fiscalYear, category: input.category, allocatedAmountMinor: allocated }
+    });
+    const refreshed = await this.listBudgets(cleanOrg, input.fiscalYear);
+    return refreshed.find((b) => b.id === id || b.category.toLowerCase() === input.category.trim().toLowerCase());
+  }
+  // =========================================================================
+  // BANK / MOMO RECONCILIATION
+  // =========================================================================
+  computeReconciliationView(base, lines, accounts) {
+    const matchedInMinor = lines.filter((l) => l.matchStatus === "matched" && l.direction === "in").reduce((s, l) => s + l.amountMinor, 0);
+    const matchedOutMinor = lines.filter((l) => l.matchStatus === "matched" && l.direction === "out").reduce((s, l) => s + l.amountMinor, 0);
+    const computedClosingMinor = base.statementOpeningMinor + matchedInMinor - matchedOutMinor;
+    const differenceMinor = base.statementClosingMinor - computedClosingMinor;
+    const unmatchedCount = lines.filter((l) => l.matchStatus === "unmatched").length;
+    return {
+      ...base,
+      accountName: accounts.find((a) => a.id === base.accountId)?.name || base.accountName || null,
+      matchedInMinor,
+      matchedOutMinor,
+      computedClosingMinor,
+      differenceMinor,
+      unmatchedCount,
+      lines: [...lines].sort((a, b) => a.txnDate.localeCompare(b.txnDate))
+    };
+  }
+  async listReconciliations(orgId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const accounts = await this.listRawAccounts(cleanOrg);
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const [rRes, lRes] = await Promise.all([
+        this.supabase.from("finance_reconciliations").select("*").eq("organization_id", cleanOrg).order("created_at", { ascending: false }),
+        this.supabase.from("finance_reconciliation_lines").select("*").eq("organization_id", cleanOrg)
+      ]);
+      if (!rRes.error && rRes.data) {
+        const allLines = (lRes.data || []).map((l) => ({
+          id: String(l.id),
+          organizationId: cleanOrg,
+          reconciliationId: String(l.reconciliation_id),
+          txnDate: String(l.txn_date).slice(0, 10),
+          description: String(l.description),
+          reference: l.reference || null,
+          amountMinor: Number(l.amount_minor || 0),
+          direction: l.direction,
+          matchStatus: l.match_status,
+          matchedEntityType: l.matched_entity_type || null,
+          matchedEntityId: l.matched_entity_id || null,
+          matchedBy: l.matched_by || null,
+          matchedAt: l.matched_at || null,
+          createdAt: String(l.created_at)
+        }));
+        return rRes.data.map(
+          (r) => this.computeReconciliationView(
+            {
+              id: String(r.id),
+              organizationId: cleanOrg,
+              accountId: String(r.account_id),
+              periodStart: String(r.period_start).slice(0, 10),
+              periodEnd: String(r.period_end).slice(0, 10),
+              currency: normalizeCurrencyCode(r.currency),
+              statementOpeningMinor: Number(r.statement_opening_minor || 0),
+              statementClosingMinor: Number(r.statement_closing_minor || 0),
+              status: r.status,
+              reconciledAt: r.reconciled_at || null,
+              reconciledBy: r.reconciled_by || null,
+              notes: r.notes || null,
+              createdAt: String(r.created_at),
+              updatedAt: String(r.updated_at)
+            },
+            allLines.filter((l) => l.reconciliationId === String(r.id)),
+            accounts
+          )
+        );
+      }
+    }
+    const sessions = this.reconsByOrg.get(cleanOrg) || [];
+    const lines = this.reconLinesByOrg.get(cleanOrg) || [];
+    return sessions.map(
+      (s) => this.computeReconciliationView(
+        s,
+        lines.filter((l) => l.reconciliationId === s.id),
+        accounts
+      )
+    );
+  }
+  async createReconciliation(orgId, input, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const accounts = await this.listRawAccounts(cleanOrg);
+    const account = accounts.find((a) => a.id === input.accountId);
+    if (!account) {
+      throw new FinanceStoreError("ACCOUNT_NOT_FOUND", "Selected bank/MoMo account not found.", 404);
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const id = (0, import_crypto8.randomUUID)();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg)) {
+      const { error } = await this.supabase.from("finance_reconciliations").insert({
+        id,
+        organization_id: cleanOrg,
+        account_id: account.id,
+        period_start: input.periodStart,
+        period_end: input.periodEnd,
+        currency: account.currency,
+        statement_opening_minor: Math.round(input.statementOpeningMinor),
+        statement_closing_minor: Math.round(input.statementClosingMinor),
+        status: "in_progress",
+        notes: input.notes || null,
+        created_by: actor.id,
+        created_at: now,
+        updated_at: now
+      });
+      if (error && !this.isMissingTable(error)) {
+        throw new FinanceStoreError("RECON_CREATE_FAILED", error.message, 500);
+      }
+    } else {
+      const list = this.reconsByOrg.get(cleanOrg) || [];
+      this.reconsByOrg.set(cleanOrg, [
+        {
+          id,
+          organizationId: cleanOrg,
+          accountId: account.id,
+          accountName: account.name,
+          periodStart: input.periodStart,
+          periodEnd: input.periodEnd,
+          currency: account.currency,
+          statementOpeningMinor: Math.round(input.statementOpeningMinor),
+          statementClosingMinor: Math.round(input.statementClosingMinor),
+          status: "in_progress",
+          notes: input.notes || null,
+          createdAt: now,
+          updatedAt: now
+        },
+        ...list
+      ]);
+    }
+    if (input.lines && input.lines.length > 0) {
+      await this.addReconciliationLines(cleanOrg, id, input.lines);
+    }
+    await this.audit({
+      orgId: cleanOrg,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "finance.reconciliation_created",
+      targetType: "finance_reconciliation",
+      targetId: id,
+      metadata: { accountName: account.name, lineCount: input.lines?.length || 0 }
+    });
+    const all = await this.listReconciliations(cleanOrg);
+    return all.find((r) => r.id === id);
+  }
+  async addReconciliationLines(orgId, reconciliationId, lines) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const built = lines.filter((l) => l.amountMinor > 0).map((l) => ({
+      id: (0, import_crypto8.randomUUID)(),
+      organizationId: cleanOrg,
+      reconciliationId,
+      txnDate: l.txnDate.slice(0, 10),
+      description: l.description.trim().slice(0, 240),
+      reference: l.reference ? l.reference.trim().slice(0, 120) : null,
+      amountMinor: Math.round(l.amountMinor),
+      direction: l.direction,
+      matchStatus: "unmatched",
+      matchedEntityType: null,
+      matchedEntityId: null,
+      matchedBy: null,
+      matchedAt: null,
+      createdAt: now
+    }));
+    if (built.length === 0) return [];
+    if (this.supabase && UUID_REGEX4.test(cleanOrg) && UUID_REGEX4.test(reconciliationId)) {
+      const { error } = await this.supabase.from("finance_reconciliation_lines").insert(
+        built.map((l) => ({
+          id: l.id,
+          organization_id: cleanOrg,
+          reconciliation_id: reconciliationId,
+          txn_date: l.txnDate,
+          description: l.description,
+          reference: l.reference,
+          amount_minor: l.amountMinor,
+          direction: l.direction,
+          match_status: "unmatched",
+          created_at: now
+        }))
+      );
+      if (error && !this.isMissingTable(error)) {
+        throw new FinanceStoreError("RECON_LINES_FAILED", error.message, 500);
+      }
+      return built;
+    }
+    const existing = this.reconLinesByOrg.get(cleanOrg) || [];
+    this.reconLinesByOrg.set(cleanOrg, [...existing, ...built]);
+    return built;
+  }
+  async autoSuggestMatches(orgId, reconciliationId) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const session = (await this.listReconciliations(cleanOrg)).find((r) => r.id === reconciliationId);
+    if (!session) throw new FinanceStoreError("RECON_NOT_FOUND", "Reconciliation session not found.", 404);
+    const [income, expenses] = await Promise.all([
+      this.listIncome(cleanOrg, { status: "paid" }),
+      this.listExpenses(cleanOrg, { status: "paid" })
+    ]);
+    const usedDonations = new Set(
+      session.lines.filter((l) => l.matchedEntityType === "donation" && l.matchedEntityId).map((l) => l.matchedEntityId)
+    );
+    const usedExpenses = new Set(
+      session.lines.filter((l) => l.matchedEntityType === "expense" && l.matchedEntityId).map((l) => l.matchedEntityId)
+    );
+    const dayDiff = (a, b) => Math.abs(new Date(a).getTime() - new Date(b).getTime()) / (1e3 * 60 * 60 * 24);
+    const suggestions = [];
+    for (const line of session.lines) {
+      if (line.matchStatus !== "unmatched") continue;
+      if (line.direction === "in") {
+        const candidate = income.find((d) => {
+          if (usedDonations.has(d.id)) return false;
+          if (d.amountMinor !== line.amountMinor && d.baseAmountMinor !== line.amountMinor) return false;
+          const refHit = line.reference && d.reference && d.reference.toLowerCase().includes(line.reference.toLowerCase());
+          return Boolean(refHit) || dayDiff(d.paidAt, line.txnDate) <= 3;
+        });
+        if (candidate) {
+          usedDonations.add(candidate.id);
+          const refHit = Boolean(
+            line.reference && candidate.reference && candidate.reference.toLowerCase().includes(line.reference.toLowerCase())
+          );
+          suggestions.push({
+            lineId: line.id,
+            entityType: "donation",
+            entityId: candidate.id,
+            label: `${candidate.receiptNumber || candidate.reference || "Income"} \xB7 ${candidate.personName} (${candidate.fundName})`,
+            confidence: refHit ? "high" : "medium"
+          });
+        }
+      } else {
+        const candidate = expenses.find((e) => {
+          if (usedExpenses.has(e.id)) return false;
+          if (e.amountMinor !== line.amountMinor && e.baseAmountMinor !== line.amountMinor) return false;
+          const refHit = line.reference && (e.voucherNumber.toLowerCase().includes(line.reference.toLowerCase()) || String(e.paymentReference || "").toLowerCase().includes(line.reference.toLowerCase()));
+          return Boolean(refHit) || dayDiff(e.expenseDate, line.txnDate) <= 3;
+        });
+        if (candidate) {
+          usedExpenses.add(candidate.id);
+          suggestions.push({
+            lineId: line.id,
+            entityType: "expense",
+            entityId: candidate.id,
+            label: `${candidate.voucherNumber} \xB7 ${candidate.payeeName} (${candidate.category})`,
+            confidence: line.reference ? "high" : "medium"
+          });
+        }
+      }
+    }
+    return suggestions;
+  }
+  async updateReconLineMatch(orgId, reconciliationId, lineId, action, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg) && UUID_REGEX4.test(lineId)) {
+      const { error } = await this.supabase.from("finance_reconciliation_lines").update({
+        match_status: action.matchStatus,
+        matched_entity_type: action.matchStatus === "matched" ? action.matchedEntityType || null : null,
+        matched_entity_id: action.matchStatus === "matched" ? action.matchedEntityId || null : null,
+        matched_by: action.matchStatus === "matched" ? actor.id : null,
+        matched_at: action.matchStatus === "matched" ? now : null
+      }).eq("organization_id", cleanOrg).eq("reconciliation_id", reconciliationId).eq("id", lineId);
+      if (error && !this.isMissingTable(error)) {
+        throw new FinanceStoreError("RECON_MATCH_FAILED", error.message, 500);
+      }
+    } else {
+      const list = this.reconLinesByOrg.get(cleanOrg) || [];
+      const idx = list.findIndex((l) => l.reconciliationId === reconciliationId && l.id === lineId);
+      if (idx < 0) throw new FinanceStoreError("LINE_NOT_FOUND", "Statement line not found.", 404);
+      const next = [...list];
+      next[idx] = {
+        ...next[idx],
+        matchStatus: action.matchStatus,
+        matchedEntityType: action.matchStatus === "matched" ? action.matchedEntityType || null : null,
+        matchedEntityId: action.matchStatus === "matched" ? action.matchedEntityId || null : null,
+        matchedBy: action.matchStatus === "matched" ? actor.id : null,
+        matchedAt: action.matchStatus === "matched" ? now : null
+      };
+      this.reconLinesByOrg.set(cleanOrg, next);
+    }
+    if (action.matchStatus === "matched" && action.matchedEntityType === "donation" && action.matchedEntityId) {
+      await platformStore.updateDonationById(cleanOrg, action.matchedEntityId, { reconciliationLineId: lineId });
+    }
+    const all = await this.listReconciliations(cleanOrg);
+    const updated = all.find((r) => r.id === reconciliationId);
+    if (!updated) throw new FinanceStoreError("RECON_NOT_FOUND", "Reconciliation session not found.", 404);
+    return updated;
+  }
+  async finalizeReconciliation(orgId, reconciliationId, actor) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const session = (await this.listReconciliations(cleanOrg)).find((r) => r.id === reconciliationId);
+    if (!session) throw new FinanceStoreError("RECON_NOT_FOUND", "Reconciliation session not found.", 404);
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (this.supabase && UUID_REGEX4.test(cleanOrg) && UUID_REGEX4.test(reconciliationId)) {
+      await this.supabase.from("finance_reconciliations").update({ status: "reconciled", reconciled_at: now, reconciled_by: actor.id, updated_at: now }).eq("organization_id", cleanOrg).eq("id", reconciliationId);
+      await this.supabase.from("finance_accounts").update({ last_reconciled_at: now, updated_at: now }).eq("organization_id", cleanOrg).eq("id", session.accountId);
+    } else {
+      const list = this.reconsByOrg.get(cleanOrg) || [];
+      const idx = list.findIndex((r) => r.id === reconciliationId);
+      if (idx >= 0) {
+        list[idx] = { ...list[idx], status: "reconciled", reconciledAt: now, reconciledBy: actor.id, updatedAt: now };
+        this.reconsByOrg.set(cleanOrg, list);
+      }
+      const accs = this.accountsByOrg.get(cleanOrg) || [];
+      const aIdx = accs.findIndex((a) => a.id === session.accountId);
+      if (aIdx >= 0) {
+        accs[aIdx] = { ...accs[aIdx], lastReconciledAt: now, updatedAt: now };
+        this.accountsByOrg.set(cleanOrg, accs);
+      }
+    }
+    await this.audit({
+      orgId: cleanOrg,
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: "finance.reconciliation_finalized",
+      targetType: "finance_reconciliation",
+      targetId: reconciliationId,
+      metadata: { differenceMinor: session.differenceMinor, unmatchedCount: session.unmatchedCount }
+    });
+    const all = await this.listReconciliations(cleanOrg);
+    return all.find((r) => r.id === reconciliationId);
+  }
+  // =========================================================================
+  // OVERVIEW, REPORTS & MEMBER GIVING STATEMENTS
+  // =========================================================================
+  async getOverview(orgId, periodStart, periodEnd) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const [settings, incomeAll, expensesAll, pledges, recons] = await Promise.all([
+      this.getSettings(cleanOrg),
+      this.listIncome(cleanOrg),
+      this.listExpenses(cleanOrg),
+      this.listPledges(cleanOrg),
+      this.listReconciliations(cleanOrg)
+    ]);
+    const periodIncome = incomeAll.filter(
+      (i) => i.status === "paid" && isDateInRange(i.paidAt, periodStart, periodEnd)
+    );
+    const periodExpenses = expensesAll.filter(
+      (e) => e.status === "paid" && isDateInRange(e.expenseDate, periodStart, periodEnd)
+    );
+    const pendingVouchers = expensesAll.filter((e) => e.status === "pending_approval");
+    const totalIncomeBaseMinor = periodIncome.reduce((s, i) => s + i.baseAmountMinor, 0);
+    const totalExpensesBaseMinor = periodExpenses.reduce((s, e) => s + e.baseAmountMinor, 0);
+    const paystackIncomeBaseMinor = periodIncome.filter((i) => i.source === "paystack").reduce((s, i) => s + i.baseAmountMinor, 0);
+    const manualIncomeBaseMinor = totalIncomeBaseMinor - paystackIncomeBaseMinor;
+    const unmatchedReconCount = recons.reduce((s, r) => s + r.unmatchedCount, 0);
+    const overduePledges = pledges.filter((p) => p.isOverdue);
+    const endDate = /* @__PURE__ */ new Date(`${periodEnd}T00:00:00Z`);
+    const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const monthlySeries = [];
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(Date.UTC(endDate.getUTCFullYear(), endDate.getUTCMonth() - i, 1));
+      const ym = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      monthlySeries.push({
+        month: ym,
+        label: `${monthNames[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}`,
+        incomeMinor: incomeAll.filter((inc) => inc.status === "paid" && inc.paidAt.startsWith(ym)).reduce((s, inc) => s + inc.baseAmountMinor, 0),
+        expensesMinor: expensesAll.filter((exp) => exp.status === "paid" && exp.expenseDate.startsWith(ym)).reduce((s, exp) => s + exp.baseAmountMinor, 0)
+      });
+    }
+    const fundMap = /* @__PURE__ */ new Map();
+    for (const i of periodIncome) {
+      const k = i.fundName || "General Tithe";
+      const cur = fundMap.get(k) || { income: 0, expense: 0 };
+      cur.income += i.baseAmountMinor;
+      fundMap.set(k, cur);
+    }
+    for (const e of periodExpenses) {
+      const k = e.fundName || e.category || "General";
+      const cur = fundMap.get(k) || { income: 0, expense: 0 };
+      cur.expense += e.baseAmountMinor;
+      fundMap.set(k, cur);
+    }
+    const fundBreakdown = Array.from(fundMap.entries()).map(([fundName, v]) => ({
+      fundName,
+      incomeBaseMinor: v.income,
+      expenseBaseMinor: v.expense,
+      netBaseMinor: v.income - v.expense,
+      sharePct: totalIncomeBaseMinor > 0 ? Math.round(v.income / totalIncomeBaseMinor * 1e3) / 10 : 0
+    })).sort((a, b) => b.incomeBaseMinor - a.incomeBaseMinor);
+    const actionQueue = [
+      ...pendingVouchers.slice(0, 4).map((v) => ({
+        id: `vch_${v.id}`,
+        kind: "voucher_approval",
+        title: `${v.voucherNumber} \xB7 ${v.payeeName}`,
+        subtitle: `${v.category} awaiting approval`,
+        amountMinor: v.baseAmountMinor,
+        currency: settings.baseCurrency,
+        targetTab: "expenses",
+        dueDate: v.expenseDate
+      })),
+      ...recons.filter((r) => r.unmatchedCount > 0).slice(0, 2).map((r) => ({
+        id: `rec_${r.id}`,
+        kind: "unmatched_recon",
+        title: `${r.accountName || "Account"} reconciliation`,
+        subtitle: `${r.unmatchedCount} unmatched statement line(s)`,
+        targetTab: "reconciliation",
+        dueDate: r.periodEnd
+      })),
+      ...overduePledges.slice(0, 3).map((p) => ({
+        id: `plg_${p.id}`,
+        kind: "pledge_due",
+        title: `${p.memberName} \xB7 ${p.campaignName}`,
+        subtitle: `Overdue pledge (${p.progressPct}% fulfilled)`,
+        amountMinor: p.outstandingBaseMinor,
+        currency: settings.baseCurrency,
+        targetTab: "pledges",
+        dueDate: p.dueDate
+      }))
+    ];
+    return {
+      baseCurrency: settings.baseCurrency,
+      periodStart,
+      periodEnd,
+      kpis: {
+        totalIncomeBaseMinor,
+        totalExpensesBaseMinor,
+        netSurplusBaseMinor: totalIncomeBaseMinor - totalExpensesBaseMinor,
+        pendingApprovalsCount: pendingVouchers.length,
+        pendingApprovalsBaseMinor: pendingVouchers.reduce((s, v) => s + v.baseAmountMinor, 0),
+        paidIncomeCount: periodIncome.length,
+        paidExpenseCount: periodExpenses.length,
+        paystackIncomeBaseMinor,
+        manualIncomeBaseMinor,
+        unmatchedReconCount,
+        overduePledgesCount: overduePledges.length
+      },
+      monthlySeries,
+      fundBreakdown,
+      actionQueue,
+      settings
+    };
+  }
+  async buildReport(orgId, reportType, periodStart, periodEnd, fiscalYear) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const settings = await this.getSettings(cleanOrg);
+    const year = fiscalYear || Number(periodStart.slice(0, 4)) || (/* @__PURE__ */ new Date()).getUTCFullYear();
+    const generatedAt = (/* @__PURE__ */ new Date()).toISOString();
+    if (reportType === "fund_summary") {
+      const funds = await this.listFunds(cleanOrg, true);
+      return {
+        reportType,
+        baseCurrency: settings.baseCurrency,
+        periodStart,
+        periodEnd,
+        generatedAt,
+        summary: {
+          totalFunds: funds.length,
+          totalBalanceMinor: funds.reduce((s, f) => s + (f.balanceBaseMinor || 0), 0)
+        },
+        columns: [
+          { key: "code", label: "Code" },
+          { key: "name", label: "Fund" },
+          { key: "type", label: "Type" },
+          { key: "income", label: `Income (${settings.baseCurrency})`, align: "right" },
+          { key: "expenses", label: `Expenses (${settings.baseCurrency})`, align: "right" },
+          { key: "balance", label: `Net Balance (${settings.baseCurrency})`, align: "right" }
+        ],
+        rows: funds.map((f) => ({
+          code: f.code,
+          name: f.name,
+          type: f.isRestricted ? "Restricted" : "Unrestricted",
+          income: ((f.totalIncomeBaseMinor || 0) / 100).toFixed(2),
+          expenses: ((f.totalExpensesBaseMinor || 0) / 100).toFixed(2),
+          balance: ((f.balanceBaseMinor || 0) / 100).toFixed(2)
+        }))
+      };
+    }
+    if (reportType === "budget_variance") {
+      const budgets = await this.listBudgets(cleanOrg, year);
+      const totalAllocated = budgets.reduce((s, b) => s + b.allocatedAmountMinor, 0);
+      const totalSpent = budgets.reduce((s, b) => s + b.actualSpentBaseMinor, 0);
+      return {
+        reportType,
+        baseCurrency: settings.baseCurrency,
+        periodStart: `${year}-01-01`,
+        periodEnd: `${year}-12-31`,
+        generatedAt,
+        summary: {
+          fiscalYear: year,
+          totalAllocatedMinor: totalAllocated,
+          totalSpentMinor: totalSpent,
+          varianceMinor: totalAllocated - totalSpent
+        },
+        columns: [
+          { key: "category", label: "Category" },
+          { key: "period", label: "Period" },
+          { key: "allocated", label: `Budget (${settings.baseCurrency})`, align: "right" },
+          { key: "actual", label: `Actual (${settings.baseCurrency})`, align: "right" },
+          { key: "remaining", label: `Variance (${settings.baseCurrency})`, align: "right" },
+          { key: "status", label: "Status" }
+        ],
+        rows: budgets.map((b) => ({
+          category: b.category,
+          period: b.periodType === "annual" ? `${b.fiscalYear} Annual` : `${b.fiscalYear} Q${b.periodNumber}`,
+          allocated: (b.allocatedAmountMinor / 100).toFixed(2),
+          actual: (b.actualSpentBaseMinor / 100).toFixed(2),
+          remaining: (b.remainingMinor / 100).toFixed(2),
+          status: b.varianceState === "over_budget" ? "Over Budget" : b.varianceState === "near_limit" ? "Near Limit" : "Under Budget"
+        }))
+      };
+    }
+    if (reportType === "pledge_fulfillment") {
+      const pledges = await this.listPledges(cleanOrg);
+      return {
+        reportType,
+        baseCurrency: settings.baseCurrency,
+        periodStart,
+        periodEnd,
+        generatedAt,
+        summary: {
+          totalPledgedMinor: pledges.reduce((s, p) => s + p.baseTargetMinor, 0),
+          totalFulfilledMinor: pledges.reduce((s, p) => s + p.fulfilledBaseMinor, 0),
+          outstandingMinor: pledges.reduce((s, p) => s + p.outstandingBaseMinor, 0)
+        },
+        columns: [
+          { key: "member", label: "Member" },
+          { key: "campaign", label: "Campaign" },
+          { key: "fund", label: "Fund" },
+          { key: "pledged", label: `Pledged (${settings.baseCurrency})`, align: "right" },
+          { key: "fulfilled", label: `Fulfilled (${settings.baseCurrency})`, align: "right" },
+          { key: "outstanding", label: `Outstanding (${settings.baseCurrency})`, align: "right" },
+          { key: "status", label: "Status" }
+        ],
+        rows: pledges.map((p) => ({
+          member: p.memberName,
+          campaign: p.campaignName,
+          fund: p.fundName,
+          pledged: (p.baseTargetMinor / 100).toFixed(2),
+          fulfilled: (p.fulfilledBaseMinor / 100).toFixed(2),
+          outstanding: (p.outstandingBaseMinor / 100).toFixed(2),
+          status: p.isOverdue ? "Overdue" : p.status
+        }))
+      };
+    }
+    const [income, expenses] = await Promise.all([
+      this.listIncome(cleanOrg, { startDate: periodStart, endDate: periodEnd, status: "paid" }),
+      this.listExpenses(cleanOrg, { startDate: periodStart, endDate: periodEnd, status: "paid" })
+    ]);
+    const totalIncome = income.reduce((s, i) => s + i.baseAmountMinor, 0);
+    const totalExpenses = expenses.reduce((s, e) => s + e.baseAmountMinor, 0);
+    if (reportType === "income_expenditure") {
+      const rows = [];
+      const incByFund = /* @__PURE__ */ new Map();
+      income.forEach((i) => incByFund.set(i.fundName, (incByFund.get(i.fundName) || 0) + i.baseAmountMinor));
+      for (const [k, v] of incByFund.entries()) {
+        rows.push({ section: "Income", item: k, amount: (v / 100).toFixed(2) });
+      }
+      const expByCat = /* @__PURE__ */ new Map();
+      expenses.forEach((e) => expByCat.set(e.category, (expByCat.get(e.category) || 0) + e.baseAmountMinor));
+      for (const [k, v] of expByCat.entries()) {
+        rows.push({ section: "Expenditure", item: k, amount: (-v / 100).toFixed(2) });
+      }
+      return {
+        reportType,
+        baseCurrency: settings.baseCurrency,
+        periodStart,
+        periodEnd,
+        generatedAt,
+        summary: {
+          totalIncomeMinor: totalIncome,
+          totalExpensesMinor: totalExpenses,
+          netSurplusMinor: totalIncome - totalExpenses
+        },
+        columns: [
+          { key: "section", label: "Section" },
+          { key: "item", label: "Fund / Category" },
+          { key: "amount", label: `Amount (${settings.baseCurrency})`, align: "right" }
+        ],
+        rows
+      };
+    }
+    const combined = [
+      ...income.map((i) => ({
+        date: i.paidAt,
+        ref: i.receiptNumber || i.reference || i.id.slice(0, 8),
+        type: "Income",
+        party: i.personName,
+        category: i.fundName,
+        method: i.provider,
+        amount: (i.baseAmountMinor / 100).toFixed(2)
+      })),
+      ...expenses.map((e) => ({
+        date: e.expenseDate,
+        ref: e.voucherNumber,
+        type: "Expense",
+        party: e.payeeName,
+        category: e.category,
+        method: e.paymentMethod.toUpperCase(),
+        amount: (-e.baseAmountMinor / 100).toFixed(2)
+      }))
+    ].sort((a, b) => b.date.localeCompare(a.date));
+    return {
+      reportType: "detailed_ledger",
+      baseCurrency: settings.baseCurrency,
+      periodStart,
+      periodEnd,
+      generatedAt,
+      summary: {
+        totalIncomeMinor: totalIncome,
+        totalExpensesMinor: totalExpenses,
+        netSurplusMinor: totalIncome - totalExpenses,
+        rowCount: combined.length
+      },
+      columns: [
+        { key: "date", label: "Date" },
+        { key: "ref", label: "Receipt / Voucher" },
+        { key: "type", label: "Type" },
+        { key: "party", label: "Donor / Payee" },
+        { key: "category", label: "Fund / Category" },
+        { key: "method", label: "Method" },
+        { key: "amount", label: `Amount (${settings.baseCurrency})`, align: "right" }
+      ],
+      rows: combined
+    };
+  }
+  async getMemberStatement(orgId, memberId, periodStart, periodEnd, fallbackName) {
+    const cleanOrg = orgId.trim().toLowerCase();
+    const settings = await this.getSettings(cleanOrg);
+    const entries = await this.listIncome(cleanOrg, {
+      personId: memberId,
+      status: "paid",
+      startDate: periodStart,
+      endDate: periodEnd
+    });
+    const fundMap = /* @__PURE__ */ new Map();
+    for (const e of entries) {
+      const cur = fundMap.get(e.fundName) || { total: 0, count: 0 };
+      cur.total += e.baseAmountMinor;
+      cur.count += 1;
+      fundMap.set(e.fundName, cur);
+    }
+    return {
+      memberId,
+      memberName: entries[0]?.personName || fallbackName || "Church Member",
+      periodStart,
+      periodEnd,
+      baseCurrency: settings.baseCurrency,
+      totalBaseMinor: entries.reduce((s, e) => s + e.baseAmountMinor, 0),
+      entryCount: entries.length,
+      fundTotals: Array.from(fundMap.entries()).map(([fundName, v]) => ({
+        fundName,
+        totalBaseMinor: v.total,
+        count: v.count
+      })),
+      entries
+    };
+  }
+};
+var financeStore = new FinanceStore();
+
+// src/server/financeRouter.ts
+var currencyEnum = import_zod3.z.enum(SUPPORTED_FINANCE_CURRENCIES);
+var paymentMethodEnum = import_zod3.z.enum(["cash", "momo", "bank", "card", "cheque"]);
+var accountTypeEnum = import_zod3.z.enum(["cash", "bank", "momo", "card_settlement"]);
+var pledgeFreqEnum = import_zod3.z.enum(["one_time", "monthly", "quarterly", "annual"]);
+var reportTypeEnum = import_zod3.z.enum([
+  "income_expenditure",
+  "fund_summary",
+  "budget_variance",
+  "pledge_fulfillment",
+  "detailed_ledger"
+]);
+function actorFromReq(req) {
+  return {
+    id: String(req.user?.id || "").trim(),
+    name: String(req.user?.name || req.user?.email || "Officer").trim(),
+    email: String(req.user?.email || "finance@ekklesphere.church").trim(),
+    role: String(req.user?.role || "finance").trim()
+  };
+}
+function handleError2(res, err) {
+  if (err instanceof FinanceStoreError) {
+    return res.status(err.status).json({
+      error: err.code.toLowerCase(),
+      message: err.message
+    });
+  }
+  const msg = err instanceof Error ? err.message : "Finance operation failed.";
+  return res.status(500).json({ error: "finance_error", message: msg });
+}
+function resolveDateRange(req) {
+  const startQ = typeof req.query.startDate === "string" ? req.query.startDate.trim() : "";
+  const endQ = typeof req.query.endDate === "string" ? req.query.endDate.trim() : "";
+  const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+  if (dateRe.test(startQ) && dateRe.test(endQ)) {
+    return { start: startQ, end: endQ };
+  }
+  return getPeriodBounds("this_month");
+}
+var updateSettingsSchema2 = import_zod3.z.object({
+  baseCurrency: currencyEnum.optional(),
+  autoApproveBelowMinor: import_zod3.z.number().int().min(0).max(1e9).optional(),
+  requireDualApproval: import_zod3.z.boolean().optional(),
+  receiptPrefix: import_zod3.z.string().trim().min(2).max(8).optional(),
+  voucherPrefix: import_zod3.z.string().trim().min(2).max(8).optional(),
+  fiscalYearStartMonth: import_zod3.z.number().int().min(1).max(12).optional()
+});
+var upsertFundSchema = import_zod3.z.object({
+  id: import_zod3.z.string().trim().max(120).optional(),
+  name: import_zod3.z.string().trim().min(2).max(100),
+  code: import_zod3.z.string().trim().min(2).max(32),
+  description: import_zod3.z.string().trim().max(300).nullable().optional(),
+  targetAmountMinor: import_zod3.z.number().int().min(0).max(1e11).nullable().optional(),
+  currency: currencyEnum.optional(),
+  isRestricted: import_zod3.z.boolean().optional(),
+  active: import_zod3.z.boolean().optional()
+});
+var createAccountSchema = import_zod3.z.object({
+  name: import_zod3.z.string().trim().min(2).max(120),
+  accountType: accountTypeEnum,
+  currency: currencyEnum.optional(),
+  provider: import_zod3.z.string().trim().max(100).nullable().optional(),
+  maskedNumber: import_zod3.z.string().trim().max(40).nullable().optional(),
+  openingBalanceMinor: import_zod3.z.number().int().min(-1e11).max(1e11).optional()
+});
+var upsertFxRateSchema = import_zod3.z.object({
+  fromCurrency: currencyEnum,
+  toCurrency: currencyEnum,
+  rate: import_zod3.z.number().positive("Exchange rate must be positive.").max(1e6),
+  effectiveDate: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+});
+var recordIncomeSchema = import_zod3.z.object({
+  personId: import_zod3.z.string().trim().max(120).optional(),
+  personName: import_zod3.z.string().trim().max(150).optional(),
+  fundId: import_zod3.z.string().trim().max(120).optional(),
+  fundName: import_zod3.z.string().trim().min(1, "Fund is required.").max(120),
+  amountMinor: import_zod3.z.number().int().positive("Amount must be greater than zero.").max(1e11),
+  currency: currencyEnum.optional(),
+  fxRateToBase: import_zod3.z.number().positive().max(1e6).optional(),
+  method: paymentMethodEnum,
+  reference: import_zod3.z.string().trim().max(140).optional(),
+  serviceId: import_zod3.z.string().trim().max(120).optional(),
+  accountId: import_zod3.z.string().trim().max(120).optional(),
+  notes: import_zod3.z.string().trim().max(500).optional(),
+  paidAt: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  pledgeId: import_zod3.z.string().trim().max(120).optional()
+});
+var voidReasonSchema = import_zod3.z.object({
+  reason: import_zod3.z.string().trim().min(3, "Provide a clear reason (at least 3 characters).").max(400)
+});
+var createExpenseSchema = import_zod3.z.object({
+  payeeName: import_zod3.z.string().trim().min(2, "Payee name is required.").max(160),
+  category: import_zod3.z.string().trim().min(2, "Category is required.").max(100),
+  fundId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  fundName: import_zod3.z.string().trim().max(120).nullable().optional(),
+  accountId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  currency: currencyEnum.optional(),
+  amountMinor: import_zod3.z.number().int().positive("Amount must be greater than zero.").max(1e11),
+  fxRateToBase: import_zod3.z.number().positive().max(1e6).optional(),
+  description: import_zod3.z.string().trim().min(3, "Description is required.").max(500),
+  receiptReference: import_zod3.z.string().trim().max(160).nullable().optional(),
+  paymentMethod: paymentMethodEnum,
+  expenseDate: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  submitNow: import_zod3.z.boolean().optional()
+});
+var payVoucherSchema = import_zod3.z.object({
+  paymentReference: import_zod3.z.string().trim().max(140).optional(),
+  accountId: import_zod3.z.string().trim().max(120).optional(),
+  paidAt: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+});
+var createPledgeSchema = import_zod3.z.object({
+  memberId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  memberName: import_zod3.z.string().trim().min(2, "Member name is required.").max(160),
+  fundId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  fundName: import_zod3.z.string().trim().min(1).max(120),
+  campaignName: import_zod3.z.string().trim().min(2, "Campaign name is required.").max(160),
+  currency: currencyEnum.optional(),
+  targetAmountMinor: import_zod3.z.number().int().positive("Pledge amount must be positive.").max(1e11),
+  fxRateToBase: import_zod3.z.number().positive().max(1e6).optional(),
+  frequency: pledgeFreqEnum.optional(),
+  dueDate: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  notes: import_zod3.z.string().trim().max(500).nullable().optional()
+});
+var pledgePaymentSchema = import_zod3.z.object({
+  amountMinor: import_zod3.z.number().int().positive().max(1e11),
+  currency: currencyEnum.optional(),
+  fxRateToBase: import_zod3.z.number().positive().max(1e6).optional(),
+  method: paymentMethodEnum,
+  reference: import_zod3.z.string().trim().max(140).optional(),
+  accountId: import_zod3.z.string().trim().max(120).optional(),
+  paidAt: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  notes: import_zod3.z.string().trim().max(400).optional()
+});
+var upsertBudgetSchema = import_zod3.z.object({
+  id: import_zod3.z.string().trim().max(120).optional(),
+  fiscalYear: import_zod3.z.number().int().min(2e3).max(2100),
+  periodType: import_zod3.z.enum(["annual", "quarterly"]).optional(),
+  periodNumber: import_zod3.z.number().int().min(0).max(4).optional(),
+  fundId: import_zod3.z.string().trim().max(120).nullable().optional(),
+  fundName: import_zod3.z.string().trim().max(120).nullable().optional(),
+  category: import_zod3.z.string().trim().min(2).max(100),
+  allocatedAmountMinor: import_zod3.z.number().int().min(0).max(1e11),
+  notes: import_zod3.z.string().trim().max(400).nullable().optional()
+});
+var reconLineInputSchema = import_zod3.z.object({
+  txnDate: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  description: import_zod3.z.string().trim().min(1).max(240),
+  reference: import_zod3.z.string().trim().max(120).nullable().optional(),
+  amountMinor: import_zod3.z.number().int().positive().max(1e11),
+  direction: import_zod3.z.enum(["in", "out"])
+});
+var createReconSchema = import_zod3.z.object({
+  accountId: import_zod3.z.string().trim().min(1, "Account is required.").max(120),
+  periodStart: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  periodEnd: import_zod3.z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  statementOpeningMinor: import_zod3.z.number().int().min(-1e11).max(1e11),
+  statementClosingMinor: import_zod3.z.number().int().min(-1e11).max(1e11),
+  notes: import_zod3.z.string().trim().max(400).nullable().optional(),
+  lines: import_zod3.z.array(reconLineInputSchema).max(2e3).optional()
+});
+var matchLineSchema = import_zod3.z.object({
+  matchStatus: import_zod3.z.enum(["matched", "unmatched", "ignored"]),
+  matchedEntityType: import_zod3.z.enum(["donation", "expense"]).nullable().optional(),
+  matchedEntityId: import_zod3.z.string().trim().max(120).nullable().optional()
+});
+function createFinanceRouter() {
+  const router = (0, import_express3.Router)();
+  const financeStaff = [
+    requireUser,
+    enforceOrganizationScope,
+    requireActiveLicense,
+    requireRoles("admin", "finance", "pastor", "super_admin", "creator")
+  ];
+  const approvers = [
+    requireUser,
+    enforceOrganizationScope,
+    requireActiveLicense,
+    requireRoles("admin", "pastor", "finance", "super_admin", "creator")
+  ];
+  router.get(
+    "/me/giving-history",
+    requireUser,
+    enforceOrganizationScope,
+    requireActiveLicense,
+    async (req, res) => {
+      try {
+        const orgId = req.organizationId;
+        const profile = await platformStore.getMemberProfileForSession(
+          orgId,
+          req.user.id,
+          req.user.email
+        );
+        const personId = profile?.id ? String(profile.id) : req.user.id;
+        const entries = await financeStore.listIncome(orgId, { personId });
+        const settings = await financeStore.getSettings(orgId);
+        return res.status(200).json({
+          baseCurrency: settings.baseCurrency,
+          entries: entries.filter((e) => e.status === "paid" || e.status === "pending")
+        });
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.get(
+    "/me/statement",
+    requireUser,
+    enforceOrganizationScope,
+    requireActiveLicense,
+    async (req, res) => {
+      try {
+        const orgId = req.organizationId;
+        const profile = await platformStore.getMemberProfileForSession(
+          orgId,
+          req.user.id,
+          req.user.email
+        );
+        const personId = profile?.id ? String(profile.id) : req.user.id;
+        const personName = profile ? `${profile.firstName || ""} ${profile.lastName || ""}`.trim() : req.user?.name || req.user?.email || "Church Member";
+        const yearParam = Number(req.query.year);
+        const range = Number.isInteger(yearParam) && yearParam >= 2e3 && yearParam <= 2100 ? { start: `${yearParam}-01-01`, end: `${yearParam}-12-31` } : getPeriodBounds("ytd");
+        const statement = await financeStore.getMemberStatement(
+          orgId,
+          personId,
+          range.start,
+          range.end,
+          personName
+        );
+        return res.status(200).json(statement);
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.get(
+    "/me/receipts/:donationId",
+    requireUser,
+    enforceOrganizationScope,
+    requireActiveLicense,
+    async (req, res) => {
+      try {
+        const orgId = req.organizationId;
+        const donationId = String(req.params.donationId || "").trim();
+        const profile = await platformStore.getMemberProfileForSession(
+          orgId,
+          req.user.id,
+          req.user.email
+        );
+        const personId = profile?.id ? String(profile.id) : req.user.id;
+        const all = await financeStore.listIncome(orgId);
+        const entry = all.find((e) => e.id === donationId);
+        if (!entry) {
+          return res.status(404).json({ error: "receipt_not_found", message: "Receipt not found." });
+        }
+        const canViewAny = ["admin", "finance", "pastor", "super_admin", "creator"].includes(
+          String(req.user?.role || "").toLowerCase()
+        );
+        if (!canViewAny && entry.personId !== personId && entry.personId !== req.user.id) {
+          return res.status(403).json({
+            error: "forbidden",
+            message: "You can only view your own giving receipts."
+          });
+        }
+        return res.status(200).json({ entry });
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.get("/overview", ...financeStaff, async (req, res) => {
+    try {
+      const range = resolveDateRange(req);
+      const overview = await financeStore.getOverview(req.organizationId, range.start, range.end);
+      return res.status(200).json(overview);
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/settings", ...financeStaff, async (req, res) => {
+    try {
+      const settings = await financeStore.getSettings(req.organizationId);
+      return res.status(200).json({ settings });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.patch(
+    "/settings",
+    requireUser,
+    enforceOrganizationScope,
+    requireActiveLicense,
+    requireRoles("admin", "super_admin", "creator"),
+    async (req, res) => {
+      const parsed = updateSettingsSchema2.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid finance settings."
+        });
+      }
+      try {
+        const settings = await financeStore.updateSettings(
+          req.organizationId,
+          parsed.data,
+          actorFromReq(req)
+        );
+        return res.status(200).json({ settings });
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.get("/funds", ...financeStaff, async (req, res) => {
+    try {
+      const includeArchived = req.query.includeArchived !== "false";
+      const funds = await financeStore.listFunds(req.organizationId, includeArchived);
+      return res.status(200).json({ funds });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/funds", ...financeStaff, async (req, res) => {
+    const parsed = upsertFundSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid fund details."
+      });
+    }
+    try {
+      const fund = await financeStore.upsertFund(req.organizationId, parsed.data, actorFromReq(req));
+      return res.status(200).json({ fund });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/accounts", ...financeStaff, async (req, res) => {
+    try {
+      const accounts = await financeStore.listAccounts(req.organizationId);
+      return res.status(200).json({ accounts });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/accounts", ...financeStaff, async (req, res) => {
+    const parsed = createAccountSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid account details."
+      });
+    }
+    try {
+      const account = await financeStore.createAccount(
+        req.organizationId,
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(201).json({ account });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/fx-rates", ...financeStaff, async (req, res) => {
+    try {
+      const rates = await financeStore.listFxRates(req.organizationId);
+      return res.status(200).json({ rates });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/fx-rates", ...financeStaff, async (req, res) => {
+    const parsed = upsertFxRateSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid exchange rate."
+      });
+    }
+    try {
+      const rate = await financeStore.upsertFxRate(
+        req.organizationId,
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(200).json({ rate });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/income", ...financeStaff, async (req, res) => {
+    try {
+      const entries = await financeStore.listIncome(req.organizationId, {
+        startDate: typeof req.query.startDate === "string" ? req.query.startDate : void 0,
+        endDate: typeof req.query.endDate === "string" ? req.query.endDate : void 0,
+        fund: typeof req.query.fund === "string" ? req.query.fund : void 0,
+        method: typeof req.query.method === "string" ? req.query.method : void 0,
+        source: typeof req.query.source === "string" ? req.query.source : void 0,
+        status: typeof req.query.status === "string" ? req.query.status : void 0,
+        currency: typeof req.query.currency === "string" ? req.query.currency : void 0,
+        search: typeof req.query.search === "string" ? req.query.search : void 0
+      });
+      return res.status(200).json({ entries });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/income", ...financeStaff, async (req, res) => {
+    const parsed = recordIncomeSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid income entry."
+      });
+    }
+    try {
+      const entry = await financeStore.recordIncome(
+        req.organizationId,
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(201).json({ entry });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/income/:id/void", ...financeStaff, async (req, res) => {
+    const parsed = voidReasonSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Void reason is required."
+      });
+    }
+    try {
+      const entry = await financeStore.voidIncome(
+        req.organizationId,
+        String(req.params.id || ""),
+        parsed.data.reason,
+        actorFromReq(req)
+      );
+      return res.status(200).json({ entry });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/expenses", ...financeStaff, async (req, res) => {
+    try {
+      const vouchers = await financeStore.listExpenses(req.organizationId, {
+        status: typeof req.query.status === "string" ? req.query.status : void 0,
+        category: typeof req.query.category === "string" ? req.query.category : void 0,
+        startDate: typeof req.query.startDate === "string" ? req.query.startDate : void 0,
+        endDate: typeof req.query.endDate === "string" ? req.query.endDate : void 0,
+        search: typeof req.query.search === "string" ? req.query.search : void 0
+      });
+      return res.status(200).json({ vouchers });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/expenses", ...financeStaff, async (req, res) => {
+    const parsed = createExpenseSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid expense voucher."
+      });
+    }
+    try {
+      const voucher = await financeStore.createExpenseVoucher(
+        req.organizationId,
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(201).json({ voucher });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/expenses/:id/submit", ...financeStaff, async (req, res) => {
+    try {
+      const voucher = await financeStore.submitVoucher(
+        req.organizationId,
+        String(req.params.id || ""),
+        actorFromReq(req)
+      );
+      return res.status(200).json({ voucher });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/expenses/:id/approve", ...approvers, async (req, res) => {
+    try {
+      const voucher = await financeStore.approveVoucher(
+        req.organizationId,
+        String(req.params.id || ""),
+        actorFromReq(req)
+      );
+      return res.status(200).json({ voucher });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/expenses/:id/reject", ...approvers, async (req, res) => {
+    const parsed = voidReasonSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Rejection reason is required."
+      });
+    }
+    try {
+      const voucher = await financeStore.rejectVoucher(
+        req.organizationId,
+        String(req.params.id || ""),
+        parsed.data.reason,
+        actorFromReq(req)
+      );
+      return res.status(200).json({ voucher });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/expenses/:id/pay", ...financeStaff, async (req, res) => {
+    const parsed = payVoucherSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid disbursement payload."
+      });
+    }
+    try {
+      const voucher = await financeStore.payVoucher(
+        req.organizationId,
+        String(req.params.id || ""),
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(200).json({ voucher });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/expenses/:id/void", ...financeStaff, async (req, res) => {
+    const parsed = voidReasonSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Void reason is required."
+      });
+    }
+    try {
+      const voucher = await financeStore.voidVoucher(
+        req.organizationId,
+        String(req.params.id || ""),
+        parsed.data.reason,
+        actorFromReq(req)
+      );
+      return res.status(200).json({ voucher });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/pledges", ...financeStaff, async (req, res) => {
+    try {
+      const pledges = await financeStore.listPledges(req.organizationId);
+      return res.status(200).json({ pledges });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/pledges", ...financeStaff, async (req, res) => {
+    const parsed = createPledgeSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid pledge details."
+      });
+    }
+    try {
+      const pledge = await financeStore.createPledge(
+        req.organizationId,
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(201).json({ pledge });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/pledges/:id/payments", ...financeStaff, async (req, res) => {
+    const parsed = pledgePaymentSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid pledge payment."
+      });
+    }
+    try {
+      const result = await financeStore.recordPledgeFulfillment(
+        req.organizationId,
+        String(req.params.id || ""),
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(201).json(result);
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/budgets", ...financeStaff, async (req, res) => {
+    try {
+      const yearParam = Number(req.query.fiscalYear) || (/* @__PURE__ */ new Date()).getUTCFullYear();
+      const budgets = await financeStore.listBudgets(req.organizationId, yearParam);
+      return res.status(200).json({ budgets, fiscalYear: yearParam });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/budgets", ...financeStaff, async (req, res) => {
+    const parsed = upsertBudgetSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid budget payload."
+      });
+    }
+    try {
+      const budget = await financeStore.upsertBudget(
+        req.organizationId,
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(200).json({ budget });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/reports", ...financeStaff, async (req, res) => {
+    const rawType = String(req.query.type || "income_expenditure");
+    const parsedType = reportTypeEnum.safeParse(rawType);
+    if (!parsedType.success) {
+      return res.status(400).json({
+        error: "invalid_report_type",
+        message: "Unsupported financial report type."
+      });
+    }
+    try {
+      const range = resolveDateRange(req);
+      const fiscalYear = Number(req.query.fiscalYear) || void 0;
+      const report = await financeStore.buildReport(
+        req.organizationId,
+        parsedType.data,
+        range.start,
+        range.end,
+        fiscalYear
+      );
+      return res.status(200).json(report);
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get(
+    "/members/:memberId/statement",
+    ...financeStaff,
+    async (req, res) => {
+      try {
+        const range = resolveDateRange(req);
+        const fallbackName = typeof req.query.memberName === "string" ? req.query.memberName.trim() : void 0;
+        const statement = await financeStore.getMemberStatement(
+          req.organizationId,
+          String(req.params.memberId || "").trim(),
+          range.start,
+          range.end,
+          fallbackName
+        );
+        return res.status(200).json(statement);
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.get("/reconciliations", ...financeStaff, async (req, res) => {
+    try {
+      const reconciliations = await financeStore.listReconciliations(req.organizationId);
+      return res.status(200).json({ reconciliations });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post("/reconciliations", ...financeStaff, async (req, res) => {
+    const parsed = createReconSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid reconciliation session."
+      });
+    }
+    try {
+      const reconciliation = await financeStore.createReconciliation(
+        req.organizationId,
+        parsed.data,
+        actorFromReq(req)
+      );
+      return res.status(201).json({ reconciliation });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.post(
+    "/reconciliations/:id/lines",
+    ...financeStaff,
+    async (req, res) => {
+      const schema = import_zod3.z.object({ lines: import_zod3.z.array(reconLineInputSchema).min(1).max(2e3) });
+      const parsed = schema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid statement lines."
+        });
+      }
+      try {
+        const lines = await financeStore.addReconciliationLines(
+          req.organizationId,
+          String(req.params.id || ""),
+          parsed.data.lines
+        );
+        const all = await financeStore.listReconciliations(req.organizationId);
+        const reconciliation = all.find((r) => r.id === String(req.params.id || ""));
+        return res.status(201).json({ lines, reconciliation });
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.post(
+    "/reconciliations/:id/suggest",
+    ...financeStaff,
+    async (req, res) => {
+      try {
+        const suggestions = await financeStore.autoSuggestMatches(
+          req.organizationId,
+          String(req.params.id || "")
+        );
+        return res.status(200).json({ suggestions });
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.patch(
+    "/reconciliations/:id/lines/:lineId",
+    ...financeStaff,
+    async (req, res) => {
+      const parsed = matchLineSchema.safeParse(req.body || {});
+      if (!parsed.success) {
+        return res.status(400).json({
+          error: "validation_error",
+          message: parsed.error.issues[0]?.message || "Invalid match update."
+        });
+      }
+      try {
+        const reconciliation = await financeStore.updateReconLineMatch(
+          req.organizationId,
+          String(req.params.id || ""),
+          String(req.params.lineId || ""),
+          parsed.data,
+          actorFromReq(req)
+        );
+        return res.status(200).json({ reconciliation });
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.post(
+    "/reconciliations/:id/finalize",
+    ...financeStaff,
+    async (req, res) => {
+      try {
+        const reconciliation = await financeStore.finalizeReconciliation(
+          req.organizationId,
+          String(req.params.id || ""),
+          actorFromReq(req)
+        );
+        return res.status(200).json({ reconciliation });
+      } catch (err) {
+        return handleError2(res, err);
+      }
+    }
+  );
+  router.get("/members", ...financeStaff, async (req, res) => {
+    try {
+      const members = await platformStore.getMembers(req.organizationId);
+      return res.status(200).json({
+        members: members.map((m) => ({
+          id: m.id,
+          name: `${m.firstName || ""} ${m.lastName || ""}`.trim() || m.email || "Member",
+          email: m.email || null,
+          phone: m.phone || null
+        }))
+      });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  router.get("/meta", ...financeStaff, async (req, res) => {
+    try {
+      const settings = await financeStore.getSettings(req.organizationId);
+      return res.status(200).json({
+        baseCurrency: normalizeCurrencyCode(settings.baseCurrency),
+        supportedCurrencies: SUPPORTED_FINANCE_CURRENCIES
+      });
+    } catch (err) {
+      return handleError2(res, err);
+    }
+  });
+  return router;
+}
+
+// src/server/programOutlinesStore.ts
+var import_supabase_js5 = require("@supabase/supabase-js");
+var import_crypto9 = require("crypto");
 
 // src/shared/programOutlinePresets.ts
 var DEFAULT_DISPLAY_OPTIONS = {
@@ -21069,12 +24165,12 @@ var VALID_FORMATS = /* @__PURE__ */ new Set([
   "social_square",
   "story_vertical"
 ]);
-var UUID_REGEX4 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var UUID_REGEX5 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function buildServiceClient2() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
   if (!url || !key) return null;
-  return (0, import_supabase_js4.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return (0, import_supabase_js5.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 function sanitizeDisplayOptions(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -21196,7 +24292,7 @@ var ProgramOutlinesStore = class {
   }
   async createOutline(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX4.test(input.id) ? input.id : (0, import_crypto8.randomUUID)();
+    const id = input.id && UUID_REGEX5.test(input.id) ? input.id : (0, import_crypto9.randomUUID)();
     const tpl = input.templateId && VALID_TEMPLATES.has(input.templateId) ? input.templateId : "royal_navy";
     const fmt = input.format && VALID_FORMATS.has(input.format) ? input.format : "a4_portrait";
     const fontStyle = input.fontStyle === "modern_sans" ? "modern_sans" : "editorial_serif";
@@ -21388,8 +24484,8 @@ var ProgramOutlinesStore = class {
 var programOutlinesStore = new ProgramOutlinesStore();
 
 // src/server/annualCalendarStore.ts
-var import_supabase_js5 = require("@supabase/supabase-js");
-var import_crypto9 = require("crypto");
+var import_supabase_js6 = require("@supabase/supabase-js");
+var import_crypto10 = require("crypto");
 
 // src/shared/annualCalendar.ts
 var CALENDAR_CATEGORIES = [
@@ -21523,12 +24619,12 @@ var VALID_FREQUENCIES = /* @__PURE__ */ new Set([
   "nth_weekday",
   "yearly"
 ]);
-var UUID_REGEX5 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+var UUID_REGEX6 = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function buildServiceClient3() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
   if (!url || !key) return null;
-  return (0, import_supabase_js5.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return (0, import_supabase_js6.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 function sanitizeRecurrence(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -21616,7 +24712,7 @@ var AnnualCalendarStore = class {
   }
   buildActivityRecord(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX5.test(input.id) ? input.id : (0, import_crypto9.randomUUID)();
+    const id = input.id && UUID_REGEX6.test(input.id) ? input.id : (0, import_crypto10.randomUUID)();
     const category = input.category && VALID_CATEGORIES2.has(input.category) ? input.category : "ministry_program";
     const visibility = input.visibility && VALID_VISIBILITIES.has(input.visibility) ? input.visibility : "members";
     const status = input.status && VALID_STATUSES.has(input.status) ? input.status : "planned";
@@ -22330,7 +25426,7 @@ function generateMemberImportTemplate(options) {
 }
 
 // src/server/mediaProxy.ts
-var import_crypto10 = require("crypto");
+var import_crypto11 = require("crypto");
 var import_promises = __toESM(require("dns/promises"), 1);
 var import_net = __toESM(require("net"), 1);
 
@@ -22731,7 +25827,7 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
   }
 }
 function computeEtag(buffer) {
-  const hash = (0, import_crypto10.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
+  const hash = (0, import_crypto11.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
   return `"${hash}"`;
 }
 async function proxyExternalImage(rawUrl, options = {}) {
@@ -22844,10 +25940,10 @@ registerUserOrganizationResolver(async (user) => {
 var __filename = typeof define_import_meta_default !== "undefined" && typeof define_import_meta_default.url === "string" && define_import_meta_default.url ? (0, import_url.fileURLToPath)(define_import_meta_default.url) : import_path.default.resolve(process.cwd(), "server.ts");
 var __dirname = import_path.default.dirname(__filename);
 var PORT = 3e3;
-var app = (0, import_express3.default)();
+var app = (0, import_express4.default)();
 app.set("trust proxy", 1);
 app.use(
-  import_express3.default.json({
+  import_express4.default.json({
     limit: "2mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
@@ -22857,6 +25953,7 @@ app.use(
 app.use(expressOrganizationMiddleware);
 app.use("/api/console", consoleRouter);
 app.use("/api/sms-credits", createSmsCreditsRouter());
+app.use("/api/finance", createFinanceRouter());
 function getClientIpKey(req) {
   try {
     const xff = req.headers?.["x-forwarded-for"];
@@ -22953,61 +26050,61 @@ var authSessionLimiter = (0, import_express_rate_limit3.default)({
     message: "Too many session exchange requests. Please wait a moment."
   }
 });
-var loginRequestSchema = import_zod3.z.object({
-  identifier: import_zod3.z.string().trim().min(1).max(160).optional(),
-  email: import_zod3.z.string().trim().min(1).max(160).optional(),
-  password: import_zod3.z.string().min(1, "Password is required.").max(256),
-  organizationId: import_zod3.z.string().trim().uuid().optional(),
-  organizationSlug: import_zod3.z.string().trim().max(80).optional()
+var loginRequestSchema = import_zod4.z.object({
+  identifier: import_zod4.z.string().trim().min(1).max(160).optional(),
+  email: import_zod4.z.string().trim().min(1).max(160).optional(),
+  password: import_zod4.z.string().min(1, "Password is required.").max(256),
+  organizationId: import_zod4.z.string().trim().uuid().optional(),
+  organizationSlug: import_zod4.z.string().trim().max(80).optional()
 }).refine((data) => Boolean((data.identifier || data.email || "").trim()), {
   message: "Email, phone, or username is required."
 });
-var changePasswordSchema = import_zod3.z.object({
-  currentPassword: import_zod3.z.string().min(1, "Current password is required.").max(256),
-  newPassword: import_zod3.z.string().min(8, "New password must be at least 8 characters long.").max(256),
-  confirmPassword: import_zod3.z.string().max(256).optional()
+var changePasswordSchema = import_zod4.z.object({
+  currentPassword: import_zod4.z.string().min(1, "Current password is required.").max(256),
+  newPassword: import_zod4.z.string().min(8, "New password must be at least 8 characters long.").max(256),
+  confirmPassword: import_zod4.z.string().max(256).optional()
 });
-var registerRequestSchema = import_zod3.z.object({
-  firstName: import_zod3.z.string().trim().min(1, "First name is required.").max(80),
-  lastName: import_zod3.z.string().trim().min(1, "Last name is required.").max(80),
-  email: import_zod3.z.string().trim().email("Invalid email address.").max(160).optional().or(import_zod3.z.literal("")),
-  phone: import_zod3.z.string().trim().min(7).max(32).optional().or(import_zod3.z.literal("")),
-  password: import_zod3.z.string().min(8, "Password must be at least 8 characters long.").max(256),
-  organizationId: import_zod3.z.string().trim().uuid().optional(),
-  organizationSlug: import_zod3.z.string().trim().max(80).optional(),
-  groupName: import_zod3.z.string().trim().max(120).optional(),
-  autoCheckinOptedIn: import_zod3.z.boolean().optional()
+var registerRequestSchema = import_zod4.z.object({
+  firstName: import_zod4.z.string().trim().min(1, "First name is required.").max(80),
+  lastName: import_zod4.z.string().trim().min(1, "Last name is required.").max(80),
+  email: import_zod4.z.string().trim().email("Invalid email address.").max(160).optional().or(import_zod4.z.literal("")),
+  phone: import_zod4.z.string().trim().min(7).max(32).optional().or(import_zod4.z.literal("")),
+  password: import_zod4.z.string().min(8, "Password must be at least 8 characters long.").max(256),
+  organizationId: import_zod4.z.string().trim().uuid().optional(),
+  organizationSlug: import_zod4.z.string().trim().max(80).optional(),
+  groupName: import_zod4.z.string().trim().max(120).optional(),
+  autoCheckinOptedIn: import_zod4.z.boolean().optional()
 }).refine((data) => Boolean((data.email || "").trim() || (data.phone || "").trim()), {
   message: "Either a valid email address or phone number is required."
 });
-var bootstrapCreatorSchema = import_zod3.z.object({
-  email: import_zod3.z.string().trim().email("A valid Creator email address is required.").max(160),
-  password: import_zod3.z.string().min(8, "Creator password must be at least 8 characters long.").max(256),
-  username: import_zod3.z.string().trim().min(2).max(80).optional().or(import_zod3.z.literal("")),
-  phone: import_zod3.z.string().trim().min(7).max(32).optional().or(import_zod3.z.literal("")),
-  name: import_zod3.z.string().trim().min(2).max(160).optional().or(import_zod3.z.literal("")),
-  organizationId: import_zod3.z.string().trim().uuid().optional().or(import_zod3.z.literal("")),
-  bootstrapSecret: import_zod3.z.string().trim().min(1).max(256).optional()
+var bootstrapCreatorSchema = import_zod4.z.object({
+  email: import_zod4.z.string().trim().email("A valid Creator email address is required.").max(160),
+  password: import_zod4.z.string().min(8, "Creator password must be at least 8 characters long.").max(256),
+  username: import_zod4.z.string().trim().min(2).max(80).optional().or(import_zod4.z.literal("")),
+  phone: import_zod4.z.string().trim().min(7).max(32).optional().or(import_zod4.z.literal("")),
+  name: import_zod4.z.string().trim().min(2).max(160).optional().or(import_zod4.z.literal("")),
+  organizationId: import_zod4.z.string().trim().uuid().optional().or(import_zod4.z.literal("")),
+  bootstrapSecret: import_zod4.z.string().trim().min(1).max(256).optional()
 });
-var registerOrganisationSchema = import_zod3.z.object({
-  organizationName: import_zod3.z.string().trim().min(2, "Organisation / church name is required.").max(160),
-  orgType: import_zod3.z.enum(["church", "organisation"]).default("church"),
-  city: import_zod3.z.string().trim().max(100).optional(),
-  country: import_zod3.z.string().trim().max(100).optional(),
-  adminFirstName: import_zod3.z.string().trim().min(1, "Administrator first name is required.").max(80),
-  adminLastName: import_zod3.z.string().trim().min(1, "Administrator last name is required.").max(80),
-  email: import_zod3.z.string().trim().email("A valid email address is required.").max(160),
-  phone: import_zod3.z.string().trim().max(32).optional().or(import_zod3.z.literal("")),
-  password: import_zod3.z.string().min(8, "Password must be at least 8 characters long.").max(256),
-  trialPlan: import_zod3.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]).default("grace_starter")
+var registerOrganisationSchema = import_zod4.z.object({
+  organizationName: import_zod4.z.string().trim().min(2, "Organisation / church name is required.").max(160),
+  orgType: import_zod4.z.enum(["church", "organisation"]).default("church"),
+  city: import_zod4.z.string().trim().max(100).optional(),
+  country: import_zod4.z.string().trim().max(100).optional(),
+  adminFirstName: import_zod4.z.string().trim().min(1, "Administrator first name is required.").max(80),
+  adminLastName: import_zod4.z.string().trim().min(1, "Administrator last name is required.").max(80),
+  email: import_zod4.z.string().trim().email("A valid email address is required.").max(160),
+  phone: import_zod4.z.string().trim().max(32).optional().or(import_zod4.z.literal("")),
+  password: import_zod4.z.string().min(8, "Password must be at least 8 characters long.").max(256),
+  trialPlan: import_zod4.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]).default("grace_starter")
 });
-var upgradeOrganisationSchema = import_zod3.z.object({
-  tier: import_zod3.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]),
-  billingCycle: import_zod3.z.enum(["monthly", "annual", "lifetime"]).default("annual"),
-  paymentMethod: import_zod3.z.enum(["momo", "bank", "cash"]).default("momo"),
-  paymentReference: import_zod3.z.string().trim().min(2, "Payment reference is required.").max(160),
-  currency: import_zod3.z.enum(["GHS", "USD"]).default("USD"),
-  notes: import_zod3.z.string().trim().max(400).optional()
+var upgradeOrganisationSchema = import_zod4.z.object({
+  tier: import_zod4.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]),
+  billingCycle: import_zod4.z.enum(["monthly", "annual", "lifetime"]).default("annual"),
+  paymentMethod: import_zod4.z.enum(["momo", "bank", "cash"]).default("momo"),
+  paymentReference: import_zod4.z.string().trim().min(2, "Payment reference is required.").max(160),
+  currency: import_zod4.z.enum(["GHS", "USD"]).default("USD"),
+  notes: import_zod4.z.string().trim().max(400).optional()
 });
 function requireAuthRole(...allowedRoles) {
   const roleGuard = requireRoles(...allowedRoles);
@@ -23621,7 +26718,7 @@ app.post(
     const providedSecret = ((typeof headerSecretRaw === "string" ? headerSecretRaw : "") || parsed.data.bootstrapSecret || "").trim();
     const expectedBuf = Buffer.from(expectedSecret, "utf8");
     const providedBuf = Buffer.from(providedSecret, "utf8");
-    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto11.timingSafeEqual)(providedBuf, expectedBuf);
+    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto12.timingSafeEqual)(providedBuf, expectedBuf);
     if (!matches) {
       return res.status(403).json({
         error: "forbidden",
@@ -23690,15 +26787,15 @@ var landingLeadSubmissionLimiter = (0, import_express_rate_limit3.default)({
     message: "Too many submissions from this network. Please wait a few minutes and try again."
   }
 });
-var publicLandingLeadSchema = import_zod3.z.object({
-  leadType: import_zod3.z.enum(["demo_request", "contact_inquiry", "quick_interest", "trial_intent"]).optional().default("demo_request"),
-  email: import_zod3.z.string().trim().email("Please provide a valid email address.").max(160),
-  fullName: import_zod3.z.string().trim().max(140).optional(),
-  phone: import_zod3.z.string().trim().max(40).optional(),
-  churchName: import_zod3.z.string().trim().max(160).optional().default(""),
-  interest: import_zod3.z.string().trim().max(160).optional(),
-  message: import_zod3.z.string().trim().max(2e3).optional(),
-  sourceSection: import_zod3.z.string().trim().max(100).optional()
+var publicLandingLeadSchema = import_zod4.z.object({
+  leadType: import_zod4.z.enum(["demo_request", "contact_inquiry", "quick_interest", "trial_intent"]).optional().default("demo_request"),
+  email: import_zod4.z.string().trim().email("Please provide a valid email address.").max(160),
+  fullName: import_zod4.z.string().trim().max(140).optional(),
+  phone: import_zod4.z.string().trim().max(40).optional(),
+  churchName: import_zod4.z.string().trim().max(160).optional().default(""),
+  interest: import_zod4.z.string().trim().max(160).optional(),
+  message: import_zod4.z.string().trim().max(2e3).optional(),
+  sourceSection: import_zod4.z.string().trim().max(100).optional()
 });
 app.get(["/api/landing-config", "/api/public/landing-overview"], async (_req, res) => {
   try {
@@ -23802,18 +26899,18 @@ ${lead.message}` : null,
     }
   }
 );
-var publicDataDeletionSchema = import_zod3.z.object({
-  fullName: import_zod3.z.string().trim().min(2, "Please provide your full name.").max(140),
-  email: import_zod3.z.string().trim().email("Please provide a valid email address.").max(160),
-  phone: import_zod3.z.string().trim().max(40).optional(),
-  churchName: import_zod3.z.string().trim().max(160).optional().default(""),
-  deletionScope: import_zod3.z.enum([
+var publicDataDeletionSchema = import_zod4.z.object({
+  fullName: import_zod4.z.string().trim().min(2, "Please provide your full name.").max(140),
+  email: import_zod4.z.string().trim().email("Please provide a valid email address.").max(160),
+  phone: import_zod4.z.string().trim().max(40).optional(),
+  churchName: import_zod4.z.string().trim().max(160).optional().default(""),
+  deletionScope: import_zod4.z.enum([
     "full_account_and_profile",
     "attendance_and_geofence_logs",
     "communications_and_sms_logs",
     "member_directory_only"
   ]).optional().default("full_account_and_profile"),
-  message: import_zod3.z.string().trim().max(2e3).optional()
+  message: import_zod4.z.string().trim().max(2e3).optional()
 });
 var DELETION_SCOPE_LABELS = {
   full_account_and_profile: "Complete account, member profile & check-in records",
@@ -24015,68 +27112,68 @@ function computeDistanceMeters(lat1, lon1, lat2, lon2) {
 }
 var uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var MAX_ACCURACY_M = 100;
-var EventSchema = import_zod3.z.object({
-  clientEventId: import_zod3.z.string().regex(uuidRegex, "Invalid UUID"),
-  siteId: import_zod3.z.string().regex(uuidRegex, "Invalid UUID").default(PRIMARY_CAMPUS_SITE_ID),
-  organizationId: import_zod3.z.string().regex(uuidRegex, "Invalid UUID").optional(),
-  personId: import_zod3.z.string().min(1).max(128).optional(),
-  personName: import_zod3.z.string().min(1).max(160).optional(),
-  serviceInstanceId: import_zod3.z.string().max(128).optional(),
-  type: import_zod3.z.enum(["enter", "exit", "manual_in", "manual_out"]),
-  source: import_zod3.z.enum(["geofence", "manual", "web"]),
-  platform: import_zod3.z.enum(["android", "web", "ios"]).default("web"),
-  lat: import_zod3.z.number().min(-90).max(90).nullable(),
-  lng: import_zod3.z.number().min(-180).max(180).nullable(),
-  accuracyM: import_zod3.z.number().nonnegative().nullable(),
-  isMock: import_zod3.z.boolean().default(false),
-  deviceTime: import_zod3.z.string().datetime()
+var EventSchema = import_zod4.z.object({
+  clientEventId: import_zod4.z.string().regex(uuidRegex, "Invalid UUID"),
+  siteId: import_zod4.z.string().regex(uuidRegex, "Invalid UUID").default(PRIMARY_CAMPUS_SITE_ID),
+  organizationId: import_zod4.z.string().regex(uuidRegex, "Invalid UUID").optional(),
+  personId: import_zod4.z.string().min(1).max(128).optional(),
+  personName: import_zod4.z.string().min(1).max(160).optional(),
+  serviceInstanceId: import_zod4.z.string().max(128).optional(),
+  type: import_zod4.z.enum(["enter", "exit", "manual_in", "manual_out"]),
+  source: import_zod4.z.enum(["geofence", "manual", "web"]),
+  platform: import_zod4.z.enum(["android", "web", "ios"]).default("web"),
+  lat: import_zod4.z.number().min(-90).max(90).nullable(),
+  lng: import_zod4.z.number().min(-180).max(180).nullable(),
+  accuracyM: import_zod4.z.number().nonnegative().nullable(),
+  isMock: import_zod4.z.boolean().default(false),
+  deviceTime: import_zod4.z.string().datetime()
 });
-var PremiseConfigSchema = import_zod3.z.object({
-  siteId: import_zod3.z.string().regex(uuidRegex, "Invalid site UUID").optional(),
-  churchName: import_zod3.z.preprocess(
+var PremiseConfigSchema = import_zod4.z.object({
+  siteId: import_zod4.z.string().regex(uuidRegex, "Invalid site UUID").optional(),
+  churchName: import_zod4.z.preprocess(
     (val) => typeof val === "string" ? val.trim() : "",
-    import_zod3.z.string().max(300).default("")
+    import_zod4.z.string().max(300).default("")
   ),
-  campusName: import_zod3.z.preprocess(
+  campusName: import_zod4.z.preprocess(
     (val) => typeof val === "string" && val.trim().length > 0 ? val.trim() : "Main Campus",
-    import_zod3.z.string().max(300).default("Main Campus")
+    import_zod4.z.string().max(300).default("Main Campus")
   ),
-  campusAddress: import_zod3.z.preprocess(
+  campusAddress: import_zod4.z.preprocess(
     (val) => typeof val === "string" ? val.trim() : "",
-    import_zod3.z.string().max(500).default("")
+    import_zod4.z.string().max(500).default("")
   ),
-  lat: import_zod3.z.preprocess((val) => {
+  lat: import_zod4.z.preprocess((val) => {
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? num : NaN;
-  }, import_zod3.z.number().min(-90).max(90)),
-  lng: import_zod3.z.preprocess((val) => {
+  }, import_zod4.z.number().min(-90).max(90)),
+  lng: import_zod4.z.preprocess((val) => {
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? num : NaN;
-  }, import_zod3.z.number().min(-180).max(180)),
-  accuracyM: import_zod3.z.preprocess((val) => {
+  }, import_zod4.z.number().min(-180).max(180)),
+  accuracyM: import_zod4.z.preprocess((val) => {
     if (val == null || val === "") return null;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(0, num) : null;
-  }, import_zod3.z.number().nullable().default(null)),
-  innerGeofenceMeters: import_zod3.z.preprocess((val) => {
+  }, import_zod4.z.number().nullable().default(null)),
+  innerGeofenceMeters: import_zod4.z.preprocess((val) => {
     if (val == null || val === "") return 50;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(10, Math.min(5e3, Math.round(num))) : 50;
-  }, import_zod3.z.number().default(50)),
-  outerGeofenceMeters: import_zod3.z.preprocess((val) => {
+  }, import_zod4.z.number().default(50)),
+  outerGeofenceMeters: import_zod4.z.preprocess((val) => {
     if (val == null || val === "") return 300;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(25, Math.min(1e4, Math.round(num))) : 300;
-  }, import_zod3.z.number().default(300)),
-  dwellTimeMinutes: import_zod3.z.preprocess((val) => {
+  }, import_zod4.z.number().default(300)),
+  dwellTimeMinutes: import_zod4.z.preprocess((val) => {
     if (val == null || val === "") return 5;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(1, Math.min(120, Math.round(num))) : 5;
-  }, import_zod3.z.number().default(5)),
-  geofenceEnabled: import_zod3.z.boolean().optional().default(true),
-  updatedBy: import_zod3.z.preprocess(
+  }, import_zod4.z.number().default(5)),
+  geofenceEnabled: import_zod4.z.boolean().optional().default(true),
+  updatedBy: import_zod4.z.preprocess(
     (val) => typeof val === "string" && val.trim().length > 0 ? val.trim() : "Administrator",
-    import_zod3.z.string().max(200).default("Administrator")
+    import_zod4.z.string().max(200).default("Administrator")
   )
 });
 function computeTelemetrySummaryFromEvents(events, includeNamedSignals = true) {
@@ -24239,114 +27336,114 @@ app.delete(
     });
   }
 );
-var SystemSettingsPatchSchema = import_zod3.z.object({
-  churchName: import_zod3.z.string().trim().max(300).optional(),
-  churchLogoUrl: import_zod3.z.string().trim().max(4e4).optional(),
-  campusName: import_zod3.z.string().trim().max(300).optional(),
-  campusAddress: import_zod3.z.string().trim().max(500).optional(),
-  campusLatitude: import_zod3.z.number().min(-90).max(90).nullable().optional(),
-  campusLongitude: import_zod3.z.number().min(-180).max(180).nullable().optional(),
-  campusLocationAccuracyM: import_zod3.z.number().min(0).nullable().optional(),
-  campusLocationUpdatedAt: import_zod3.z.string().max(100).nullable().optional(),
-  seniorPastor: import_zod3.z.string().trim().max(200).optional(),
-  contactEmail: import_zod3.z.string().trim().max(200).optional(),
-  contactPhone: import_zod3.z.string().trim().max(64).optional(),
-  timezone: import_zod3.z.string().trim().max(120).optional(),
-  currency: import_zod3.z.string().trim().max(80).optional(),
-  outerGeofenceMeters: import_zod3.z.number().min(25).max(1e4).optional(),
-  innerGeofenceMeters: import_zod3.z.number().min(10).max(5e3).optional(),
-  dwellTimeMinutes: import_zod3.z.number().min(1).max(120).optional(),
-  geofenceEnabled: import_zod3.z.boolean().optional(),
-  serviceWindowBeforeMinutes: import_zod3.z.number().min(0).max(240).optional(),
-  serviceWindowAfterMinutes: import_zod3.z.number().min(0).max(240).optional(),
-  bleBeaconRssiThreshold: import_zod3.z.number().min(-100).max(-20).optional(),
-  driveByProtection: import_zod3.z.boolean().optional(),
-  absenteeThresholdServices: import_zod3.z.number().min(1).max(12).optional(),
-  firstTimerFollowupHours: import_zod3.z.number().min(1).max(336).optional(),
-  autoAssignCellLeaders: import_zod3.z.boolean().optional(),
-  autoMessageAbsentMembers: import_zod3.z.boolean().optional(),
-  absentMemberMessageChannel: import_zod3.z.enum(["sms", "email", "sms_and_email"]).optional(),
-  absentMemberMessageTemplate: import_zod3.z.string().trim().max(1e3).optional(),
-  autoMessageAttendedMembers: import_zod3.z.boolean().optional(),
-  checkinWelcomeChannel: import_zod3.z.enum(["sms", "email", "sms_and_email"]).optional(),
-  checkinWelcomeMemberTemplate: import_zod3.z.string().trim().max(1e3).optional(),
-  checkinWelcomeVisitorTemplate: import_zod3.z.string().trim().max(1e3).optional(),
-  autoSendLeaderCareReminders: import_zod3.z.boolean().optional(),
-  leaderCareReminderTemplate: import_zod3.z.string().trim().max(1e3).optional(),
-  customMessageTemplates: import_zod3.z.array(
-    import_zod3.z.object({
-      id: import_zod3.z.string().trim().min(1).max(80),
-      name: import_zod3.z.string().trim().min(1).max(80),
-      category: import_zod3.z.enum(["announcement", "service_reminder", "visitor_followup", "pastoral", "event", "giving"]).optional(),
-      channel: import_zod3.z.enum(["all", "push", "sms", "email"]).optional(),
-      audience: import_zod3.z.string().trim().max(120).optional(),
-      subject: import_zod3.z.string().trim().min(1).max(160),
-      body: import_zod3.z.string().trim().min(1).max(1500),
-      updatedAt: import_zod3.z.string().trim().max(40).optional()
+var SystemSettingsPatchSchema = import_zod4.z.object({
+  churchName: import_zod4.z.string().trim().max(300).optional(),
+  churchLogoUrl: import_zod4.z.string().trim().max(4e4).optional(),
+  campusName: import_zod4.z.string().trim().max(300).optional(),
+  campusAddress: import_zod4.z.string().trim().max(500).optional(),
+  campusLatitude: import_zod4.z.number().min(-90).max(90).nullable().optional(),
+  campusLongitude: import_zod4.z.number().min(-180).max(180).nullable().optional(),
+  campusLocationAccuracyM: import_zod4.z.number().min(0).nullable().optional(),
+  campusLocationUpdatedAt: import_zod4.z.string().max(100).nullable().optional(),
+  seniorPastor: import_zod4.z.string().trim().max(200).optional(),
+  contactEmail: import_zod4.z.string().trim().max(200).optional(),
+  contactPhone: import_zod4.z.string().trim().max(64).optional(),
+  timezone: import_zod4.z.string().trim().max(120).optional(),
+  currency: import_zod4.z.string().trim().max(80).optional(),
+  outerGeofenceMeters: import_zod4.z.number().min(25).max(1e4).optional(),
+  innerGeofenceMeters: import_zod4.z.number().min(10).max(5e3).optional(),
+  dwellTimeMinutes: import_zod4.z.number().min(1).max(120).optional(),
+  geofenceEnabled: import_zod4.z.boolean().optional(),
+  serviceWindowBeforeMinutes: import_zod4.z.number().min(0).max(240).optional(),
+  serviceWindowAfterMinutes: import_zod4.z.number().min(0).max(240).optional(),
+  bleBeaconRssiThreshold: import_zod4.z.number().min(-100).max(-20).optional(),
+  driveByProtection: import_zod4.z.boolean().optional(),
+  absenteeThresholdServices: import_zod4.z.number().min(1).max(12).optional(),
+  firstTimerFollowupHours: import_zod4.z.number().min(1).max(336).optional(),
+  autoAssignCellLeaders: import_zod4.z.boolean().optional(),
+  autoMessageAbsentMembers: import_zod4.z.boolean().optional(),
+  absentMemberMessageChannel: import_zod4.z.enum(["sms", "email", "sms_and_email"]).optional(),
+  absentMemberMessageTemplate: import_zod4.z.string().trim().max(1e3).optional(),
+  autoMessageAttendedMembers: import_zod4.z.boolean().optional(),
+  checkinWelcomeChannel: import_zod4.z.enum(["sms", "email", "sms_and_email"]).optional(),
+  checkinWelcomeMemberTemplate: import_zod4.z.string().trim().max(1e3).optional(),
+  checkinWelcomeVisitorTemplate: import_zod4.z.string().trim().max(1e3).optional(),
+  autoSendLeaderCareReminders: import_zod4.z.boolean().optional(),
+  leaderCareReminderTemplate: import_zod4.z.string().trim().max(1e3).optional(),
+  customMessageTemplates: import_zod4.z.array(
+    import_zod4.z.object({
+      id: import_zod4.z.string().trim().min(1).max(80),
+      name: import_zod4.z.string().trim().min(1).max(80),
+      category: import_zod4.z.enum(["announcement", "service_reminder", "visitor_followup", "pastoral", "event", "giving"]).optional(),
+      channel: import_zod4.z.enum(["all", "push", "sms", "email"]).optional(),
+      audience: import_zod4.z.string().trim().max(120).optional(),
+      subject: import_zod4.z.string().trim().min(1).max(160),
+      body: import_zod4.z.string().trim().min(1).max(1500),
+      updatedAt: import_zod4.z.string().trim().max(40).optional()
     })
   ).max(30).optional(),
-  requireExplicitConsent: import_zod3.z.boolean().optional(),
-  auditLogRetentionDays: import_zod3.z.number().min(7).max(3650).optional(),
-  sessionTimeoutMinutes: import_zod3.z.number().min(0).max(480).optional(),
-  smsGatewayProvider: import_zod3.z.string().trim().min(1).max(120).optional(),
-  smsSenderId: import_zod3.z.string().trim().min(1).max(11).optional(),
-  emailGatewayProvider: import_zod3.z.string().trim().min(1).max(120).optional(),
-  emailFromAddress: import_zod3.z.string().trim().max(200).optional(),
-  emailSenderName: import_zod3.z.string().trim().max(160).optional(),
-  enablePushNotifications: import_zod3.z.boolean().optional(),
-  customGroupCategories: import_zod3.z.array(
-    import_zod3.z.object({
-      id: import_zod3.z.string().trim().max(64).optional(),
-      label: import_zod3.z.string().trim().min(1).max(48),
-      pluralLabel: import_zod3.z.string().trim().max(56).optional(),
-      description: import_zod3.z.string().trim().max(100).optional(),
-      color: import_zod3.z.enum(["indigo", "emerald", "sky", "violet", "amber", "rose", "teal"]).optional(),
-      isBuiltIn: import_zod3.z.boolean().optional(),
-      createdAt: import_zod3.z.string().trim().max(40).optional()
+  requireExplicitConsent: import_zod4.z.boolean().optional(),
+  auditLogRetentionDays: import_zod4.z.number().min(7).max(3650).optional(),
+  sessionTimeoutMinutes: import_zod4.z.number().min(0).max(480).optional(),
+  smsGatewayProvider: import_zod4.z.string().trim().min(1).max(120).optional(),
+  smsSenderId: import_zod4.z.string().trim().min(1).max(11).optional(),
+  emailGatewayProvider: import_zod4.z.string().trim().min(1).max(120).optional(),
+  emailFromAddress: import_zod4.z.string().trim().max(200).optional(),
+  emailSenderName: import_zod4.z.string().trim().max(160).optional(),
+  enablePushNotifications: import_zod4.z.boolean().optional(),
+  customGroupCategories: import_zod4.z.array(
+    import_zod4.z.object({
+      id: import_zod4.z.string().trim().max(64).optional(),
+      label: import_zod4.z.string().trim().min(1).max(48),
+      pluralLabel: import_zod4.z.string().trim().max(56).optional(),
+      description: import_zod4.z.string().trim().max(100).optional(),
+      color: import_zod4.z.enum(["indigo", "emerald", "sky", "violet", "amber", "rose", "teal"]).optional(),
+      isBuiltIn: import_zod4.z.boolean().optional(),
+      createdAt: import_zod4.z.string().trim().max(40).optional()
     })
   ).max(50).optional()
 });
-var TestSmsGatewaySchema = import_zod3.z.object({
-  provider: import_zod3.z.string().trim().min(1, "SMS gateway provider is required.").max(120),
-  senderId: import_zod3.z.string().trim().min(1, "SMS Sender ID is required.").max(11, "SMS Sender ID must be 11 characters or fewer."),
-  recipientPhone: import_zod3.z.string().trim().max(40).optional(),
-  message: import_zod3.z.string().trim().max(480).optional()
+var TestSmsGatewaySchema = import_zod4.z.object({
+  provider: import_zod4.z.string().trim().min(1, "SMS gateway provider is required.").max(120),
+  senderId: import_zod4.z.string().trim().min(1, "SMS Sender ID is required.").max(11, "SMS Sender ID must be 11 characters or fewer."),
+  recipientPhone: import_zod4.z.string().trim().max(40).optional(),
+  message: import_zod4.z.string().trim().max(480).optional()
 });
-var TestEmailGatewaySchema = import_zod3.z.object({
-  provider: import_zod3.z.string().trim().min(1).max(120).default("Resend Email"),
-  fromEmail: import_zod3.z.string().trim().email("Valid From email address is required.").optional(),
-  fromName: import_zod3.z.string().trim().max(160).optional(),
-  recipientEmail: import_zod3.z.string().trim().email("Valid test recipient email address is required."),
-  subject: import_zod3.z.string().trim().max(200).optional(),
-  message: import_zod3.z.string().trim().max(2e3).optional()
+var TestEmailGatewaySchema = import_zod4.z.object({
+  provider: import_zod4.z.string().trim().min(1).max(120).default("Resend Email"),
+  fromEmail: import_zod4.z.string().trim().email("Valid From email address is required.").optional(),
+  fromName: import_zod4.z.string().trim().max(160).optional(),
+  recipientEmail: import_zod4.z.string().trim().email("Valid test recipient email address is required."),
+  subject: import_zod4.z.string().trim().max(200).optional(),
+  message: import_zod4.z.string().trim().max(2e3).optional()
 });
-var BroadcastDispatchSchema = import_zod3.z.object({
-  channel: import_zod3.z.enum(["push", "sms", "email"]),
-  audience: import_zod3.z.string().trim().min(1).max(160),
-  subject: import_zod3.z.string().trim().min(1, "Subject is required.").max(200),
-  body: import_zod3.z.string().trim().min(1, "Message body is required.").max(4e3)
+var BroadcastDispatchSchema = import_zod4.z.object({
+  channel: import_zod4.z.enum(["push", "sms", "email"]),
+  audience: import_zod4.z.string().trim().min(1).max(160),
+  subject: import_zod4.z.string().trim().min(1, "Subject is required.").max(200),
+  body: import_zod4.z.string().trim().min(1, "Message body is required.").max(4e3)
 });
-var ChurchGroupCategorySchema = import_zod3.z.string().trim().min(1, "Group category is required.").max(64, "Group category must be 64 characters or fewer.").transform((val) => normalizeIncomingGroupCategory(val) || "").refine((val) => isValidGroupCategorySlug(val), {
+var ChurchGroupCategorySchema = import_zod4.z.string().trim().min(1, "Group category is required.").max(64, "Group category must be 64 characters or fewer.").transform((val) => normalizeIncomingGroupCategory(val) || "").refine((val) => isValidGroupCategorySlug(val), {
   message: "Group category must contain letters, numbers, hyphens, or underscores."
 });
-var ChurchGroupCreateSchema = import_zod3.z.object({
-  name: import_zod3.z.string().trim().min(1, "Group name is required.").max(160),
+var ChurchGroupCreateSchema = import_zod4.z.object({
+  name: import_zod4.z.string().trim().min(1, "Group name is required.").max(160),
   category: ChurchGroupCategorySchema,
-  leaderName: import_zod3.z.string().trim().min(1, "Primary leader name is required.").max(160),
-  leaderMemberId: import_zod3.z.string().trim().max(120).optional().nullable(),
-  leaderPhone: import_zod3.z.string().trim().max(64).optional().nullable(),
-  leaderEmail: import_zod3.z.string().trim().max(160).optional().nullable(),
-  assistantLeader: import_zod3.z.string().trim().max(160).optional().nullable(),
-  assistantLeaderMemberId: import_zod3.z.string().trim().max(120).optional().nullable(),
-  meetingDay: import_zod3.z.string().trim().max(100).optional().nullable(),
-  meetingTime: import_zod3.z.string().trim().max(100).optional().nullable(),
-  meetingLocation: import_zod3.z.string().trim().max(240).optional().nullable(),
-  targetDemographic: import_zod3.z.string().trim().max(160).optional().nullable(),
-  description: import_zod3.z.string().trim().max(1e3).optional().default(""),
-  active: import_zod3.z.boolean().optional().default(true)
+  leaderName: import_zod4.z.string().trim().min(1, "Primary leader name is required.").max(160),
+  leaderMemberId: import_zod4.z.string().trim().max(120).optional().nullable(),
+  leaderPhone: import_zod4.z.string().trim().max(64).optional().nullable(),
+  leaderEmail: import_zod4.z.string().trim().max(160).optional().nullable(),
+  assistantLeader: import_zod4.z.string().trim().max(160).optional().nullable(),
+  assistantLeaderMemberId: import_zod4.z.string().trim().max(120).optional().nullable(),
+  meetingDay: import_zod4.z.string().trim().max(100).optional().nullable(),
+  meetingTime: import_zod4.z.string().trim().max(100).optional().nullable(),
+  meetingLocation: import_zod4.z.string().trim().max(240).optional().nullable(),
+  targetDemographic: import_zod4.z.string().trim().max(160).optional().nullable(),
+  description: import_zod4.z.string().trim().max(1e3).optional().default(""),
+  active: import_zod4.z.boolean().optional().default(true)
 });
 var ChurchGroupUpdateSchema = ChurchGroupCreateSchema.partial().extend({
-  leadershipChangeReason: import_zod3.z.string().trim().max(300).optional().nullable()
+  leadershipChangeReason: import_zod4.z.string().trim().max(300).optional().nullable()
 });
 app.get(
   "/api/system-settings",
@@ -24482,23 +27579,23 @@ app.post(
     }
   }
 );
-var TenantGatewayKeysPatchSchema = import_zod3.z.object({
-  arkeselApiKey: import_zod3.z.string().trim().max(300).optional(),
-  clearArkeselApiKey: import_zod3.z.boolean().optional(),
-  resendApiKey: import_zod3.z.string().trim().max(300).refine(
+var TenantGatewayKeysPatchSchema = import_zod4.z.object({
+  arkeselApiKey: import_zod4.z.string().trim().max(300).optional(),
+  clearArkeselApiKey: import_zod4.z.boolean().optional(),
+  resendApiKey: import_zod4.z.string().trim().max(300).refine(
     (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val),
     "Resend API Key must start with re_ followed by your Resend key characters."
   ).optional(),
-  clearResendApiKey: import_zod3.z.boolean().optional(),
-  paystackPublicKey: import_zod3.z.string().trim().max(300).refine(
+  clearResendApiKey: import_zod4.z.boolean().optional(),
+  paystackPublicKey: import_zod4.z.string().trim().max(300).refine(
     (val) => !val || /^pk_(live|test)_[a-zA-Z0-9]+$/.test(val) || val.length >= 8,
     "Paystack Public Key should start with pk_live_ or pk_test_."
   ).optional(),
-  paystackSecretKey: import_zod3.z.string().trim().max(300).refine(
+  paystackSecretKey: import_zod4.z.string().trim().max(300).refine(
     (val) => !val || /^sk_(live|test)_[a-zA-Z0-9]+$/.test(val) || val.length >= 8,
     "Paystack Secret Key should start with sk_live_ or sk_test_."
   ).optional(),
-  clearPaystackKeys: import_zod3.z.boolean().optional()
+  clearPaystackKeys: import_zod4.z.boolean().optional()
 });
 app.get(
   "/api/system-settings/gateways",
@@ -25225,15 +28322,15 @@ app.post(
     }
   }
 );
-var ArkeselPurchaseSchema = import_zod3.z.object({
-  purchasedAt: import_zod3.z.string().trim().max(64).optional(),
-  packageName: import_zod3.z.string().trim().min(2).max(120),
-  creditsAdded: import_zod3.z.coerce.number().int().min(1).max(1e7),
-  amountPaid: import_zod3.z.coerce.number().min(0).max(1e7),
-  currency: import_zod3.z.string().trim().min(3).max(6).default("GHS"),
-  paymentMethod: import_zod3.z.string().trim().min(2).max(64).default("Mobile Money"),
-  reference: import_zod3.z.string().trim().max(120).optional(),
-  notes: import_zod3.z.string().trim().max(300).optional()
+var ArkeselPurchaseSchema = import_zod4.z.object({
+  purchasedAt: import_zod4.z.string().trim().max(64).optional(),
+  packageName: import_zod4.z.string().trim().min(2).max(120),
+  creditsAdded: import_zod4.z.coerce.number().int().min(1).max(1e7),
+  amountPaid: import_zod4.z.coerce.number().min(0).max(1e7),
+  currency: import_zod4.z.string().trim().min(3).max(6).default("GHS"),
+  paymentMethod: import_zod4.z.string().trim().min(2).max(64).default("Mobile Money"),
+  reference: import_zod4.z.string().trim().max(120).optional(),
+  notes: import_zod4.z.string().trim().max(300).optional()
 });
 app.get(
   "/api/communications/arkesel/overview",
@@ -27407,50 +30504,50 @@ app.post(
     }
   }
 );
-var optionalIsoDateSchema = import_zod3.z.string().trim().refine(
+var optionalIsoDateSchema = import_zod4.z.string().trim().refine(
   (v) => v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v),
   "Date must be formatted as YYYY-MM-DD"
 ).optional();
-var updateOwnProfileSchema = import_zod3.z.object({
-  firstName: import_zod3.z.string().trim().min(1, "First name is required").max(80).optional(),
-  middleName: import_zod3.z.string().trim().max(80).optional(),
-  lastName: import_zod3.z.string().trim().min(1, "Last name is required").max(80).optional(),
-  preferredName: import_zod3.z.string().trim().max(120).optional(),
-  email: import_zod3.z.string().trim().max(160).refine(
+var updateOwnProfileSchema = import_zod4.z.object({
+  firstName: import_zod4.z.string().trim().min(1, "First name is required").max(80).optional(),
+  middleName: import_zod4.z.string().trim().max(80).optional(),
+  lastName: import_zod4.z.string().trim().min(1, "Last name is required").max(80).optional(),
+  preferredName: import_zod4.z.string().trim().max(120).optional(),
+  email: import_zod4.z.string().trim().max(160).refine(
     (v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
     "Please provide a valid email address"
   ).optional(),
-  phoneE164: import_zod3.z.string().trim().max(32).optional(),
-  phoneNumber: import_zod3.z.string().trim().max(32).optional(),
-  gender: import_zod3.z.enum(["male", "female", "other"]).optional(),
+  phoneE164: import_zod4.z.string().trim().max(32).optional(),
+  phoneNumber: import_zod4.z.string().trim().max(32).optional(),
+  gender: import_zod4.z.enum(["male", "female", "other"]).optional(),
   dateOfBirth: optionalIsoDateSchema,
-  monthOfBirth: import_zod3.z.string().trim().max(32).optional(),
-  birthMonthGroup: import_zod3.z.string().trim().max(64).optional(),
-  placeOfResidence: import_zod3.z.string().trim().max(160).optional(),
-  specificLocation: import_zod3.z.string().trim().max(160).optional(),
-  residentialDigitalAddress: import_zod3.z.string().trim().max(64).optional(),
-  hometown: import_zod3.z.string().trim().max(120).optional(),
-  occupation: import_zod3.z.string().trim().max(120).optional(),
-  maritalStatus: import_zod3.z.string().trim().max(40).optional(),
-  spouseName: import_zod3.z.string().trim().max(120).optional(),
-  numberOfChildren: import_zod3.z.coerce.number().int().min(0).max(50).optional(),
-  emergencyContactPerson: import_zod3.z.string().trim().max(120).optional(),
-  emergencyContactPhone: import_zod3.z.string().trim().max(32).optional(),
-  groupName: import_zod3.z.string().trim().max(120).optional(),
-  homeCellGroup: import_zod3.z.string().trim().max(120).optional(),
-  department: import_zod3.z.string().trim().max(500).optional(),
-  departments: import_zod3.z.array(import_zod3.z.string().trim().max(120)).max(25).optional(),
-  squads: import_zod3.z.string().trim().max(240).optional(),
+  monthOfBirth: import_zod4.z.string().trim().max(32).optional(),
+  birthMonthGroup: import_zod4.z.string().trim().max(64).optional(),
+  placeOfResidence: import_zod4.z.string().trim().max(160).optional(),
+  specificLocation: import_zod4.z.string().trim().max(160).optional(),
+  residentialDigitalAddress: import_zod4.z.string().trim().max(64).optional(),
+  hometown: import_zod4.z.string().trim().max(120).optional(),
+  occupation: import_zod4.z.string().trim().max(120).optional(),
+  maritalStatus: import_zod4.z.string().trim().max(40).optional(),
+  spouseName: import_zod4.z.string().trim().max(120).optional(),
+  numberOfChildren: import_zod4.z.coerce.number().int().min(0).max(50).optional(),
+  emergencyContactPerson: import_zod4.z.string().trim().max(120).optional(),
+  emergencyContactPhone: import_zod4.z.string().trim().max(32).optional(),
+  groupName: import_zod4.z.string().trim().max(120).optional(),
+  homeCellGroup: import_zod4.z.string().trim().max(120).optional(),
+  department: import_zod4.z.string().trim().max(500).optional(),
+  departments: import_zod4.z.array(import_zod4.z.string().trim().max(120)).max(25).optional(),
+  squads: import_zod4.z.string().trim().max(240).optional(),
   dateOfSalvation: optionalIsoDateSchema,
   dateOfBaptism: optionalIsoDateSchema,
   dateOfMarriage: optionalIsoDateSchema,
-  remarks: import_zod3.z.string().trim().max(500).optional(),
-  notes: import_zod3.z.string().trim().max(500).optional(),
-  imageUrl: import_zod3.z.string().trim().max(6e5, "Uploaded image is too large (max ~450KB)").refine(
+  remarks: import_zod4.z.string().trim().max(500).optional(),
+  notes: import_zod4.z.string().trim().max(500).optional(),
+  imageUrl: import_zod4.z.string().trim().max(6e5, "Uploaded image is too large (max ~450KB)").refine(
     (v) => v === "" || v.startsWith("data:image/") || v.startsWith("https://") || v.startsWith("http://"),
     "Photo must be a valid uploaded image or http(s) URL"
   ).nullable().optional(),
-  autoCheckinOptedIn: import_zod3.z.boolean().optional()
+  autoCheckinOptedIn: import_zod4.z.boolean().optional()
 });
 app.get(
   "/api/members/me/profile",
@@ -27596,11 +30693,11 @@ app.delete(
     }
   }
 );
-var createWallPostSchema = import_zod3.z.object({
-  message: import_zod3.z.string().trim().min(1, "Please enter a birthday greeting or celebration note").max(600),
-  category: import_zod3.z.enum(["birthday", "testimony", "celebration"]).optional().default("birthday"),
-  targetMemberId: import_zod3.z.string().trim().max(120).optional(),
-  targetMemberName: import_zod3.z.string().trim().max(120).optional()
+var createWallPostSchema = import_zod4.z.object({
+  message: import_zod4.z.string().trim().min(1, "Please enter a birthday greeting or celebration note").max(600),
+  category: import_zod4.z.enum(["birthday", "testimony", "celebration"]).optional().default("birthday"),
+  targetMemberId: import_zod4.z.string().trim().max(120).optional(),
+  targetMemberName: import_zod4.z.string().trim().max(120).optional()
 });
 app.get(
   "/api/church-wall",
@@ -27664,46 +30761,46 @@ app.post(
     }
   }
 );
-var programOutlineItemSchema = import_zod3.z.object({
-  id: import_zod3.z.string().trim().min(1).max(80),
-  type: import_zod3.z.enum(["segment", "divider"]).optional().default("segment"),
-  time: import_zod3.z.string().trim().max(40).optional().default(""),
-  durationMinutes: import_zod3.z.number().finite().min(0).max(600).optional(),
-  title: import_zod3.z.string().trim().min(1).max(160),
-  lead: import_zod3.z.string().trim().max(120).optional(),
-  category: import_zod3.z.string().trim().max(60).optional(),
-  scriptureOrSong: import_zod3.z.string().trim().max(160).optional(),
-  notes: import_zod3.z.string().trim().max(400).optional()
+var programOutlineItemSchema = import_zod4.z.object({
+  id: import_zod4.z.string().trim().min(1).max(80),
+  type: import_zod4.z.enum(["segment", "divider"]).optional().default("segment"),
+  time: import_zod4.z.string().trim().max(40).optional().default(""),
+  durationMinutes: import_zod4.z.number().finite().min(0).max(600).optional(),
+  title: import_zod4.z.string().trim().min(1).max(160),
+  lead: import_zod4.z.string().trim().max(120).optional(),
+  category: import_zod4.z.string().trim().max(60).optional(),
+  scriptureOrSong: import_zod4.z.string().trim().max(160).optional(),
+  notes: import_zod4.z.string().trim().max(400).optional()
 });
-var programOutlineAnnouncementSchema = import_zod3.z.object({
-  id: import_zod3.z.string().trim().min(1).max(80),
-  title: import_zod3.z.string().trim().max(120).optional().default(""),
-  detail: import_zod3.z.string().trim().max(400).optional().default("")
+var programOutlineAnnouncementSchema = import_zod4.z.object({
+  id: import_zod4.z.string().trim().min(1).max(80),
+  title: import_zod4.z.string().trim().max(120).optional().default(""),
+  detail: import_zod4.z.string().trim().max(400).optional().default("")
 });
-var programOutlineDisplayOptionsSchema = import_zod3.z.object({
-  showLogo: import_zod3.z.boolean().optional(),
-  showTimes: import_zod3.z.boolean().optional(),
-  showDurations: import_zod3.z.boolean().optional(),
-  showLeads: import_zod3.z.boolean().optional(),
-  showScriptureOrSong: import_zod3.z.boolean().optional(),
-  showBorderFrame: import_zod3.z.boolean().optional(),
-  showCheckinQr: import_zod3.z.boolean().optional(),
-  showAnnouncements: import_zod3.z.boolean().optional(),
-  showGivingInfo: import_zod3.z.boolean().optional(),
-  showFooterContact: import_zod3.z.boolean().optional()
+var programOutlineDisplayOptionsSchema = import_zod4.z.object({
+  showLogo: import_zod4.z.boolean().optional(),
+  showTimes: import_zod4.z.boolean().optional(),
+  showDurations: import_zod4.z.boolean().optional(),
+  showLeads: import_zod4.z.boolean().optional(),
+  showScriptureOrSong: import_zod4.z.boolean().optional(),
+  showBorderFrame: import_zod4.z.boolean().optional(),
+  showCheckinQr: import_zod4.z.boolean().optional(),
+  showAnnouncements: import_zod4.z.boolean().optional(),
+  showGivingInfo: import_zod4.z.boolean().optional(),
+  showFooterContact: import_zod4.z.boolean().optional()
 }).optional();
-var programOutlineWriteSchema = import_zod3.z.object({
-  serviceId: import_zod3.z.string().trim().max(120).nullable().optional(),
-  title: import_zod3.z.string().trim().min(1, "Program title is required.").max(180),
-  subtitle: import_zod3.z.string().trim().max(160).optional(),
-  theme: import_zod3.z.string().trim().max(200).optional(),
-  scriptureVerse: import_zod3.z.string().trim().max(200).optional(),
-  date: import_zod3.z.string().trim().max(32).optional(),
-  startTime: import_zod3.z.string().trim().max(20).optional(),
-  endTime: import_zod3.z.string().trim().max(20).optional(),
-  venue: import_zod3.z.string().trim().max(180).optional(),
-  officiatingMinister: import_zod3.z.string().trim().max(140).optional(),
-  templateId: import_zod3.z.enum([
+var programOutlineWriteSchema = import_zod4.z.object({
+  serviceId: import_zod4.z.string().trim().max(120).nullable().optional(),
+  title: import_zod4.z.string().trim().min(1, "Program title is required.").max(180),
+  subtitle: import_zod4.z.string().trim().max(160).optional(),
+  theme: import_zod4.z.string().trim().max(200).optional(),
+  scriptureVerse: import_zod4.z.string().trim().max(200).optional(),
+  date: import_zod4.z.string().trim().max(32).optional(),
+  startTime: import_zod4.z.string().trim().max(20).optional(),
+  endTime: import_zod4.z.string().trim().max(20).optional(),
+  venue: import_zod4.z.string().trim().max(180).optional(),
+  officiatingMinister: import_zod4.z.string().trim().max(140).optional(),
+  templateId: import_zod4.z.enum([
     "royal_navy",
     "ivory_classic",
     "ekklesphere_indigo",
@@ -27711,15 +30808,15 @@ var programOutlineWriteSchema = import_zod3.z.object({
     "burgundy_vespers",
     "midnight_worship"
   ]).optional(),
-  format: import_zod3.z.enum(["a4_portrait", "a5_card", "social_square", "story_vertical"]).optional(),
-  fontStyle: import_zod3.z.enum(["editorial_serif", "modern_sans"]).optional(),
-  items: import_zod3.z.array(programOutlineItemSchema).max(80).optional(),
-  announcements: import_zod3.z.array(programOutlineAnnouncementSchema).max(20).optional(),
-  givingNote: import_zod3.z.string().trim().max(400).optional(),
-  footerBlessing: import_zod3.z.string().trim().max(360).optional(),
-  contactLine: import_zod3.z.string().trim().max(220).optional(),
+  format: import_zod4.z.enum(["a4_portrait", "a5_card", "social_square", "story_vertical"]).optional(),
+  fontStyle: import_zod4.z.enum(["editorial_serif", "modern_sans"]).optional(),
+  items: import_zod4.z.array(programOutlineItemSchema).max(80).optional(),
+  announcements: import_zod4.z.array(programOutlineAnnouncementSchema).max(20).optional(),
+  givingNote: import_zod4.z.string().trim().max(400).optional(),
+  footerBlessing: import_zod4.z.string().trim().max(360).optional(),
+  contactLine: import_zod4.z.string().trim().max(220).optional(),
   displayOptions: programOutlineDisplayOptionsSchema,
-  status: import_zod3.z.enum(["draft", "ready", "archived"]).optional()
+  status: import_zod4.z.enum(["draft", "ready", "archived"]).optional()
 });
 app.get(
   "/api/program-outlines",
@@ -27811,18 +30908,18 @@ app.delete(
     }
   }
 );
-var calendarRecurrenceSchema = import_zod3.z.object({
-  frequency: import_zod3.z.enum(["none", "weekly", "monthly", "nth_weekday", "yearly"]).default("none"),
-  interval: import_zod3.z.number().int().min(1).max(52).optional(),
-  weekday: import_zod3.z.number().int().min(0).max(6).optional(),
-  ordinal: import_zod3.z.number().int().refine((v) => v === -1 || v >= 1 && v <= 4, "Ordinal must be 1\u20134 or -1 (Last).").optional(),
-  endDate: import_zod3.z.string().trim().max(16).optional(),
-  excludedDates: import_zod3.z.array(import_zod3.z.string().trim().max(16)).max(100).optional()
+var calendarRecurrenceSchema = import_zod4.z.object({
+  frequency: import_zod4.z.enum(["none", "weekly", "monthly", "nth_weekday", "yearly"]).default("none"),
+  interval: import_zod4.z.number().int().min(1).max(52).optional(),
+  weekday: import_zod4.z.number().int().min(0).max(6).optional(),
+  ordinal: import_zod4.z.number().int().refine((v) => v === -1 || v >= 1 && v <= 4, "Ordinal must be 1\u20134 or -1 (Last).").optional(),
+  endDate: import_zod4.z.string().trim().max(16).optional(),
+  excludedDates: import_zod4.z.array(import_zod4.z.string().trim().max(16)).max(100).optional()
 }).optional();
-var calendarActivityWriteSchema = import_zod3.z.object({
-  title: import_zod3.z.string().trim().min(1, "Activity title is required.").max(180),
-  description: import_zod3.z.string().trim().max(1e3).optional(),
-  category: import_zod3.z.enum([
+var calendarActivityWriteSchema = import_zod4.z.object({
+  title: import_zod4.z.string().trim().min(1, "Activity title is required.").max(180),
+  description: import_zod4.z.string().trim().max(1e3).optional(),
+  category: import_zod4.z.enum([
     "worship_service",
     "conference",
     "ministry_program",
@@ -27833,28 +30930,28 @@ var calendarActivityWriteSchema = import_zod3.z.object({
     "leadership",
     "giving_harvest"
   ]).optional(),
-  groupId: import_zod3.z.string().trim().max(120).nullable().optional(),
-  groupName: import_zod3.z.string().trim().max(120).nullable().optional(),
-  startDate: import_zod3.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD."),
-  endDate: import_zod3.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD.").optional(),
-  allDay: import_zod3.z.boolean().optional(),
-  startTime: import_zod3.z.string().trim().max(16).optional(),
-  endTime: import_zod3.z.string().trim().max(16).optional(),
-  venue: import_zod3.z.string().trim().max(180).optional(),
-  leadPerson: import_zod3.z.string().trim().max(140).optional(),
-  visibility: import_zod3.z.enum(["public", "members", "leaders"]).optional(),
-  status: import_zod3.z.enum(["planned", "confirmed", "cancelled"]).optional(),
+  groupId: import_zod4.z.string().trim().max(120).nullable().optional(),
+  groupName: import_zod4.z.string().trim().max(120).nullable().optional(),
+  startDate: import_zod4.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD."),
+  endDate: import_zod4.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD.").optional(),
+  allDay: import_zod4.z.boolean().optional(),
+  startTime: import_zod4.z.string().trim().max(16).optional(),
+  endTime: import_zod4.z.string().trim().max(16).optional(),
+  venue: import_zod4.z.string().trim().max(180).optional(),
+  leadPerson: import_zod4.z.string().trim().max(140).optional(),
+  visibility: import_zod4.z.enum(["public", "members", "leaders"]).optional(),
+  status: import_zod4.z.enum(["planned", "confirmed", "cancelled"]).optional(),
   recurrence: calendarRecurrenceSchema,
-  linkedServiceId: import_zod3.z.string().trim().max(120).nullable().optional(),
-  linkedOutlineId: import_zod3.z.string().trim().max(120).nullable().optional()
+  linkedServiceId: import_zod4.z.string().trim().max(120).nullable().optional(),
+  linkedOutlineId: import_zod4.z.string().trim().max(120).nullable().optional()
 });
-var calendarBulkWriteSchema = import_zod3.z.object({
-  activities: import_zod3.z.array(calendarActivityWriteSchema).min(1).max(40)
+var calendarBulkWriteSchema = import_zod4.z.object({
+  activities: import_zod4.z.array(calendarActivityWriteSchema).min(1).max(40)
 });
-var calendarYearSettingsSchema = import_zod3.z.object({
-  themeTitle: import_zod3.z.string().trim().max(180).optional().default(""),
-  scriptureVerse: import_zod3.z.string().trim().max(260).optional(),
-  pastoralNote: import_zod3.z.string().trim().max(600).optional()
+var calendarYearSettingsSchema = import_zod4.z.object({
+  themeTitle: import_zod4.z.string().trim().max(180).optional().default(""),
+  scriptureVerse: import_zod4.z.string().trim().max(260).optional(),
+  pastoralNote: import_zod4.z.string().trim().max(600).optional()
 });
 function parseCalendarYear(raw) {
   const n = Number(raw);
@@ -28227,13 +31324,13 @@ app.post(
     });
   }
 );
-var createDonationSchema = import_zod3.z.object({
-  amountGhs: import_zod3.z.number().positive().max(1e6).optional(),
-  amountMinor: import_zod3.z.number().int().positive().max(1e8).optional(),
-  fundName: import_zod3.z.string().trim().min(1).max(100),
-  fundId: import_zod3.z.string().trim().max(100).optional(),
-  provider: import_zod3.z.enum(["MTN MoMo", "Telecel Cash", "Card", "Cash"]).optional().default("MTN MoMo"),
-  method: import_zod3.z.enum(["momo", "card", "cash", "bank"]).optional()
+var createDonationSchema = import_zod4.z.object({
+  amountGhs: import_zod4.z.number().positive().max(1e6).optional(),
+  amountMinor: import_zod4.z.number().int().positive().max(1e8).optional(),
+  fundName: import_zod4.z.string().trim().min(1).max(100),
+  fundId: import_zod4.z.string().trim().max(100).optional(),
+  provider: import_zod4.z.enum(["MTN MoMo", "Telecel Cash", "Card", "Cash"]).optional().default("MTN MoMo"),
+  method: import_zod4.z.enum(["momo", "card", "cash", "bank"]).optional()
 });
 app.get(
   "/api/donations",
@@ -28316,16 +31413,16 @@ app.post(
     }
   }
 );
-var PaystackInitializeSchema = import_zod3.z.object({
-  amountGhs: import_zod3.z.number().positive("Amount must be greater than zero."),
-  fundName: import_zod3.z.string().trim().min(1).max(120).default("Tithe"),
-  fundId: import_zod3.z.string().trim().max(120).optional(),
-  provider: import_zod3.z.enum(["MTN MoMo", "Telecel Cash", "Card"]).default("MTN MoMo"),
-  email: import_zod3.z.string().trim().email().optional(),
-  callbackUrl: import_zod3.z.string().trim().url().optional()
+var PaystackInitializeSchema = import_zod4.z.object({
+  amountGhs: import_zod4.z.number().positive("Amount must be greater than zero."),
+  fundName: import_zod4.z.string().trim().min(1).max(120).default("Tithe"),
+  fundId: import_zod4.z.string().trim().max(120).optional(),
+  provider: import_zod4.z.enum(["MTN MoMo", "Telecel Cash", "Card"]).default("MTN MoMo"),
+  email: import_zod4.z.string().trim().email().optional(),
+  callbackUrl: import_zod4.z.string().trim().url().optional()
 });
-var PaystackVerifySchema = import_zod3.z.object({
-  reference: import_zod3.z.string().trim().min(3, "Transaction reference is required.").max(140)
+var PaystackVerifySchema = import_zod4.z.object({
+  reference: import_zod4.z.string().trim().min(3, "Transaction reference is required.").max(140)
 });
 app.get(
   "/api/giving/paystack/config",
@@ -28414,9 +31511,13 @@ app.post(
         fundName: parsed.data.fundName,
         fundId: parsed.data.fundId,
         amountMinor,
+        currency: currencyCode,
+        fxRateToBase: 1,
+        baseAmountMinor: amountMinor,
         method: parsed.data.provider === "Card" ? "card" : "momo",
         provider: parsed.data.provider,
         status: "pending",
+        source: "paystack",
         reference: initRes.reference,
         gatewayProvider: "paystack"
       });
@@ -28466,12 +31567,14 @@ app.post(
           message: verifyRes.message
         });
       }
+      const receiptNumber = verifyRes.status === "paid" ? await financeStore.allocateNextReceiptNumber(orgId).catch(() => void 0) : void 0;
       const donation = await platformStore.updateDonationStatusByReference(
         orgId,
         verifyRes.reference,
         verifyRes.status,
         {
           paidAt: verifyRes.paidAt || (/* @__PURE__ */ new Date()).toISOString(),
+          receiptNumber,
           gatewayMetadata: {
             channel: verifyRes.channel,
             gatewayResponse: verifyRes.gatewayResponse,
@@ -28526,8 +31629,10 @@ app.post(
       const reference = String(req.body?.data?.reference || "").trim();
       if (reference && (eventType === "charge.success" || eventType === "charge.failed")) {
         const nextStatus = eventType === "charge.success" ? "paid" : "failed";
+        const receiptNumber = nextStatus === "paid" ? await financeStore.allocateNextReceiptNumber(orgId).catch(() => void 0) : void 0;
         await platformStore.updateDonationStatusByReference(orgId, reference, nextStatus, {
           paidAt: req.body?.data?.paid_at || (/* @__PURE__ */ new Date()).toISOString(),
+          receiptNumber,
           gatewayMetadata: {
             webhookEvent: eventType,
             channel: req.body?.data?.channel
@@ -28543,40 +31648,40 @@ app.post(
     }
   }
 );
-var createFollowupSchema = import_zod3.z.object({
-  personId: import_zod3.z.string().trim().min(1, "Member ID is required"),
-  personName: import_zod3.z.string().trim().max(150).optional(),
-  personPhone: import_zod3.z.string().trim().max(40).optional(),
-  personEmail: import_zod3.z.string().trim().max(160).optional(),
-  groupName: import_zod3.z.string().trim().max(150).optional(),
-  reason: import_zod3.z.enum(["absent_2", "absent_3", "first_timer", "manual"]).default("manual"),
-  assignedToName: import_zod3.z.string().trim().max(150).optional(),
-  assignedToMemberId: import_zod3.z.string().trim().max(120).optional(),
-  assignedToRole: import_zod3.z.string().trim().max(120).optional(),
-  assignedToPhone: import_zod3.z.string().trim().max(40).optional(),
-  assignedToEmail: import_zod3.z.string().trim().max(160).optional(),
-  autoAssigned: import_zod3.z.boolean().optional(),
-  serviceEventId: import_zod3.z.string().trim().max(120).optional(),
-  serviceName: import_zod3.z.string().trim().max(200).optional(),
-  dueOn: import_zod3.z.string().trim().max(100).optional(),
-  notes: import_zod3.z.string().trim().max(1e3).optional()
+var createFollowupSchema = import_zod4.z.object({
+  personId: import_zod4.z.string().trim().min(1, "Member ID is required"),
+  personName: import_zod4.z.string().trim().max(150).optional(),
+  personPhone: import_zod4.z.string().trim().max(40).optional(),
+  personEmail: import_zod4.z.string().trim().max(160).optional(),
+  groupName: import_zod4.z.string().trim().max(150).optional(),
+  reason: import_zod4.z.enum(["absent_2", "absent_3", "first_timer", "manual"]).default("manual"),
+  assignedToName: import_zod4.z.string().trim().max(150).optional(),
+  assignedToMemberId: import_zod4.z.string().trim().max(120).optional(),
+  assignedToRole: import_zod4.z.string().trim().max(120).optional(),
+  assignedToPhone: import_zod4.z.string().trim().max(40).optional(),
+  assignedToEmail: import_zod4.z.string().trim().max(160).optional(),
+  autoAssigned: import_zod4.z.boolean().optional(),
+  serviceEventId: import_zod4.z.string().trim().max(120).optional(),
+  serviceName: import_zod4.z.string().trim().max(200).optional(),
+  dueOn: import_zod4.z.string().trim().max(100).optional(),
+  notes: import_zod4.z.string().trim().max(1e3).optional()
 });
-var autoAssignAbsenteesSchema = import_zod3.z.object({
-  unarrivedMemberIds: import_zod3.z.array(import_zod3.z.string().trim().min(1)).max(500).optional()
+var autoAssignAbsenteesSchema = import_zod4.z.object({
+  unarrivedMemberIds: import_zod4.z.array(import_zod4.z.string().trim().min(1)).max(500).optional()
 });
-var updateFollowupSchema = import_zod3.z.object({
-  status: import_zod3.z.enum(["open", "contacted", "resolved", "dismissed"]).optional(),
-  outcome: import_zod3.z.string().trim().max(500).optional(),
-  assignedToName: import_zod3.z.string().trim().max(150).optional(),
-  notes: import_zod3.z.string().trim().max(1e3).optional()
+var updateFollowupSchema = import_zod4.z.object({
+  status: import_zod4.z.enum(["open", "contacted", "resolved", "dismissed"]).optional(),
+  outcome: import_zod4.z.string().trim().max(500).optional(),
+  assignedToName: import_zod4.z.string().trim().max(150).optional(),
+  notes: import_zod4.z.string().trim().max(1e3).optional()
 });
-var runAbsenceSweepSchema = import_zod3.z.object({
-  eventId: import_zod3.z.string().trim().max(120).optional(),
-  force: import_zod3.z.boolean().optional()
+var runAbsenceSweepSchema = import_zod4.z.object({
+  eventId: import_zod4.z.string().trim().max(120).optional(),
+  force: import_zod4.z.boolean().optional()
 });
-var sendLeaderRemindersSchema = import_zod3.z.object({
-  taskId: import_zod3.z.string().trim().max(120).optional(),
-  leaderName: import_zod3.z.string().trim().max(160).optional()
+var sendLeaderRemindersSchema = import_zod4.z.object({
+  taskId: import_zod4.z.string().trim().max(120).optional(),
+  leaderName: import_zod4.z.string().trim().max(160).optional()
 });
 app.get(
   "/api/followup-tasks",
@@ -28887,11 +31992,11 @@ app.get(
     }
   }
 );
-var updateConsentsSchema = import_zod3.z.object({
-  autoCheckin: import_zod3.z.boolean(),
-  push: import_zod3.z.boolean(),
-  sms: import_zod3.z.boolean(),
-  email: import_zod3.z.boolean()
+var updateConsentsSchema = import_zod4.z.object({
+  autoCheckin: import_zod4.z.boolean(),
+  push: import_zod4.z.boolean(),
+  sms: import_zod4.z.boolean(),
+  email: import_zod4.z.boolean()
 });
 app.get(
   "/api/consents/me",
@@ -28943,10 +32048,10 @@ app.put(
     }
   }
 );
-var updateRsvpSchema = import_zod3.z.object({
-  eventTitle: import_zod3.z.string().trim().min(1, "Event title is required").max(200),
-  eventId: import_zod3.z.string().trim().max(120).optional(),
-  attending: import_zod3.z.boolean()
+var updateRsvpSchema = import_zod4.z.object({
+  eventTitle: import_zod4.z.string().trim().min(1, "Event title is required").max(200),
+  eventId: import_zod4.z.string().trim().max(120).optional(),
+  attending: import_zod4.z.boolean()
 });
 app.get(
   "/api/rsvps/me",
@@ -28993,9 +32098,9 @@ app.put(
     }
   }
 );
-var memberDataRequestSchema = import_zod3.z.object({
-  requestType: import_zod3.z.enum(["export", "deletion"]),
-  reason: import_zod3.z.string().trim().max(500).optional()
+var memberDataRequestSchema = import_zod4.z.object({
+  requestType: import_zod4.z.enum(["export", "deletion"]),
+  reason: import_zod4.z.string().trim().max(500).optional()
 });
 app.post(
   "/api/data-requests/me",
@@ -29026,13 +32131,13 @@ app.post(
     }
   }
 );
-var createStaffSchema = import_zod3.z.object({
-  fullName: import_zod3.z.string().trim().min(2, "Full name is required").max(150),
-  email: import_zod3.z.string().trim().email("Valid email address is required"),
-  phone: import_zod3.z.string().trim().max(40).optional(),
-  role: import_zod3.z.enum(["admin", "pastor", "usher", "group_leader", "finance", "super_admin"]),
-  designation: import_zod3.z.string().trim().max(120).optional(),
-  password: import_zod3.z.string().min(8, "Password must be at least 8 characters").optional()
+var createStaffSchema = import_zod4.z.object({
+  fullName: import_zod4.z.string().trim().min(2, "Full name is required").max(150),
+  email: import_zod4.z.string().trim().email("Valid email address is required"),
+  phone: import_zod4.z.string().trim().max(40).optional(),
+  role: import_zod4.z.enum(["admin", "pastor", "usher", "group_leader", "finance", "super_admin"]),
+  designation: import_zod4.z.string().trim().max(120).optional(),
+  password: import_zod4.z.string().min(8, "Password must be at least 8 characters").optional()
 });
 app.get(
   "/api/staff",
@@ -29088,17 +32193,17 @@ app.post(
     }
   }
 );
-var optionalTrimmedText = (maxLen) => import_zod3.z.preprocess(
+var optionalTrimmedText = (maxLen) => import_zod4.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod3.z.string().trim().max(maxLen).optional()
+  import_zod4.z.string().trim().max(maxLen).optional()
 );
-var optionalEmailField = import_zod3.z.preprocess(
+var optionalEmailField = import_zod4.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod3.z.string().trim().email("Valid email address is required").optional()
+  import_zod4.z.string().trim().email("Valid email address is required").optional()
 );
-var optionalPasswordField = import_zod3.z.preprocess(
+var optionalPasswordField = import_zod4.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod3.z.string().min(8, "Password must be at least 8 characters").optional()
+  import_zod4.z.string().min(8, "Password must be at least 8 characters").optional()
 );
 var USER_ROLES_ENUM = [
   "member",
@@ -29109,29 +32214,29 @@ var USER_ROLES_ENUM = [
   "admin",
   "super_admin"
 ];
-var optionalClearableEmailField = import_zod3.z.preprocess(
+var optionalClearableEmailField = import_zod4.z.preprocess(
   (val) => typeof val === "string" ? val.trim() : val,
-  import_zod3.z.union([import_zod3.z.literal(""), import_zod3.z.string().email("Valid email address is required")]).optional()
+  import_zod4.z.union([import_zod4.z.literal(""), import_zod4.z.string().email("Valid email address is required")]).optional()
 );
-var manageUserCredentialsSchema = import_zod3.z.object({
+var manageUserCredentialsSchema = import_zod4.z.object({
   credentialId: optionalTrimmedText(120),
   memberId: optionalTrimmedText(120),
   fullName: optionalTrimmedText(150),
   email: optionalEmailField,
   phone: optionalTrimmedText(40),
-  role: import_zod3.z.enum(USER_ROLES_ENUM).default("member"),
+  role: import_zod4.z.enum(USER_ROLES_ENUM).default("member"),
   designation: optionalTrimmedText(120),
   password: optionalPasswordField,
-  requirePasswordChange: import_zod3.z.boolean().optional()
+  requirePasswordChange: import_zod4.z.boolean().optional()
 }).refine((data) => Boolean(data.credentialId || data.memberId || data.email || data.phone), {
   message: "Select an enrolled member/user or provide an email address or phone number."
 });
-var updateUserAccountSchema = import_zod3.z.object({
+var updateUserAccountSchema = import_zod4.z.object({
   fullName: optionalTrimmedText(150),
   email: optionalClearableEmailField,
-  phone: import_zod3.z.string().trim().max(40).optional(),
-  role: import_zod3.z.enum(USER_ROLES_ENUM).optional(),
-  status: import_zod3.z.enum(["active", "suspended"]).optional(),
+  phone: import_zod4.z.string().trim().max(40).optional(),
+  role: import_zod4.z.enum(USER_ROLES_ENUM).optional(),
+  status: import_zod4.z.enum(["active", "suspended"]).optional(),
   designation: optionalTrimmedText(120)
 }).refine(
   (data) => Boolean(
@@ -29204,13 +32309,13 @@ app.post(
   }
 );
 var DEFAULT_PILOT_SMS_TEMPLATE = "Hello {{firstName}}, welcome to the {{churchName}} app pilot! Sign in at {{appUrl}} with Username/Phone: {{username}} and Temp Password: {{password}}. Please change your password after signing in.";
-var PilotCredentialSmsSchema = import_zod3.z.object({
-  audience: import_zod3.z.enum(["all_temp_password", "temp_and_unprovisioned", "selected"]).optional().default("all_temp_password"),
-  userIds: import_zod3.z.array(import_zod3.z.string().trim().min(1).max(120)).max(500).optional(),
-  autoProvisionMissing: import_zod3.z.boolean().optional().default(true),
-  resetActivePasswords: import_zod3.z.boolean().optional().default(false),
-  messageTemplate: import_zod3.z.string().trim().min(10).max(480).optional(),
-  appUrl: import_zod3.z.string().trim().max(300).refine(
+var PilotCredentialSmsSchema = import_zod4.z.object({
+  audience: import_zod4.z.enum(["all_temp_password", "temp_and_unprovisioned", "selected"]).optional().default("all_temp_password"),
+  userIds: import_zod4.z.array(import_zod4.z.string().trim().min(1).max(120)).max(500).optional(),
+  autoProvisionMissing: import_zod4.z.boolean().optional().default(true),
+  resetActivePasswords: import_zod4.z.boolean().optional().default(false),
+  messageTemplate: import_zod4.z.string().trim().min(10).max(480).optional(),
+  appUrl: import_zod4.z.string().trim().max(300).refine(
     (v) => v === "" || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v),
     "App URL must be a valid http:// or https:// web address."
   ).optional()
@@ -29657,7 +32762,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(import_express3.default.static(import_path.default.join(__dirname, "dist")));
+    app.use(import_express4.default.static(import_path.default.join(__dirname, "dist")));
     app.get("*", (_req, res) => {
       res.sendFile(import_path.default.join(__dirname, "dist", "index.html"));
     });

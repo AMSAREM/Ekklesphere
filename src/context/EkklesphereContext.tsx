@@ -366,8 +366,8 @@ interface EkklesphereContextType {
   toggleSidebar: () => void;
   isMobileNavOpen: boolean;
   setIsMobileNavOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  adminSubTab: 'dashboard' | 'history' | 'insights' | 'analytics' | 'workflows' | 'programs' | 'calendar' | 'users' | 'pastoral' | 'integrations' | 'proximity' | 'sms_credits' | 'settings';
-  setAdminSubTab: (tab: 'dashboard' | 'history' | 'insights' | 'analytics' | 'workflows' | 'programs' | 'calendar' | 'users' | 'pastoral' | 'integrations' | 'proximity' | 'sms_credits' | 'settings') => void;
+  adminSubTab: 'dashboard' | 'history' | 'insights' | 'analytics' | 'workflows' | 'programs' | 'calendar' | 'users' | 'pastoral' | 'integrations' | 'proximity' | 'sms_credits' | 'finance' | 'settings';
+  setAdminSubTab: (tab: 'dashboard' | 'history' | 'insights' | 'analytics' | 'workflows' | 'programs' | 'calendar' | 'users' | 'pastoral' | 'integrations' | 'proximity' | 'sms_credits' | 'finance' | 'settings') => void;
   requestedSettingsTab: { tab: SettingsTabId; groupIntent?: SettingsGroupIntent; nonce: number } | null;
   requestOpenSettings: (tab: SettingsTabId, groupIntent?: SettingsGroupIntent) => void;
   requestedUserTarget: {
@@ -899,7 +899,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return false;
   });
   const [isMobileNavOpen, setIsMobileNavOpen] = useState<boolean>(false);
-  const [adminSubTab, setAdminSubTab] = useState<'dashboard' | 'history' | 'insights' | 'analytics' | 'workflows' | 'programs' | 'calendar' | 'users' | 'pastoral' | 'integrations' | 'proximity' | 'sms_credits' | 'settings'>('dashboard');
+  const [adminSubTab, setAdminSubTab] = useState<'dashboard' | 'history' | 'insights' | 'analytics' | 'workflows' | 'programs' | 'calendar' | 'users' | 'pastoral' | 'integrations' | 'proximity' | 'sms_credits' | 'finance' | 'settings'>('dashboard');
   const [requestedSettingsTab, setRequestedSettingsTab] = useState<{
     tab: SettingsTabId;
     groupIntent?: SettingsGroupIntent;

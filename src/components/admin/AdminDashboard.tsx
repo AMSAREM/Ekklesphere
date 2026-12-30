@@ -38,6 +38,7 @@ import {
   BarChart3,
   FileText,
   MoreHorizontal,
+  Landmark,
 } from 'lucide-react';
 import { UserManagement } from '../UserManagement';
 import { AddMemberModal } from './AddMemberModal';
@@ -68,6 +69,8 @@ import { PastoralCareMonitorPanel } from './PastoralCareMonitorPanel';
 import { ProgramOutlinesPanel } from './ProgramOutlinesPanel';
 import { AnnualCalendarPanel } from './AnnualCalendarPanel';
 import { SmsCreditsWalletPanel } from '../sms/SmsCreditsWalletPanel';
+import { FinanceWorkspace } from '../finance/FinanceWorkspace';
+import { canManageFinanceRole } from '../../shared/finance';
 import type { SmsPoolSummary } from '../../shared/smsCredits';
 import { buildEventReminderMessage } from '../../shared/annualCalendar';
 import { computeDashboardAnalytics } from '../../utils/dashboardAnalytics';
@@ -107,6 +110,7 @@ type AdminNavTab =
   | 'integrations'
   | 'proximity'
   | 'sms_credits'
+  | 'finance'
   | 'settings';
 
 type DashboardSectionFilter = 'all' | 'analytics' | 'operations';
@@ -353,10 +357,13 @@ export const AdminDashboard: React.FC = () => {
   const hideNavTooltip = useCallback(() => setHoveredNavTooltip(null), []);
   usePageSeo(
     getAdminTabSeo(
-      activeTab === 'sms_credits' ? 'settings' : activeTab,
+      activeTab === 'sms_credits' || activeTab === 'finance' ? 'settings' : activeTab,
       systemSettings.churchName
     ),
-    activeTab !== 'settings' && activeTab !== 'proximity' && activeTab !== 'sms_credits'
+    activeTab !== 'settings' &&
+      activeTab !== 'proximity' &&
+      activeTab !== 'sms_credits' &&
+      activeTab !== 'finance'
   );
   const [sectionFilter, setSectionFilter] = useState<DashboardSectionFilter>('all');
   const [insightsInitialTab, setInsightsInitialTab] = useState<
@@ -565,6 +572,7 @@ export const AdminDashboard: React.FC = () => {
         | 'integrations'
         | 'proximity'
         | 'sms_credits'
+        | 'finance'
         | 'settings'
     ) => {
       setIsQuickActionsOpen(false);
@@ -1219,6 +1227,30 @@ export const AdminDashboard: React.FC = () => {
             <Wallet className="w-4.5 h-4.5 shrink-0" />
           </button>
         </div>
+
+        {/* Desktop #5e: Church Finance & Stewardship */}
+        {canManageFinanceRole(currentUser?.role) && (
+          <div className="relative group w-full min-w-0 hidden lg:flex justify-center shrink-0">
+            <button
+              type="button"
+              onClick={() => navigateTab('finance')}
+              onMouseEnter={(e) => showNavTooltip('Finance & Stewardship', e.currentTarget)}
+              onMouseLeave={hideNavTooltip}
+              onFocus={(e) => showNavTooltip('Finance & Stewardship', e.currentTarget)}
+              onBlur={hideNavTooltip}
+              aria-label="Finance & Stewardship"
+              title="Finance & Stewardship"
+              aria-current={activeTab === 'finance' ? 'page' : undefined}
+              className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
+                activeTab === 'finance'
+                  ? 'bg-white text-[#6D5CF2] font-bold shadow-xs'
+                  : 'text-white/85 hover:text-white hover:bg-white/15'
+              }`}
+            >
+              <Landmark className="w-4.5 h-4.5 shrink-0" />
+            </button>
+          </div>
+        )}
 
         {/* 5. System Settings (Mobile #5, Desktop #6) */}
         <div className="relative group w-full min-w-0 flex justify-center shrink-0">
@@ -3360,6 +3392,12 @@ export const AdminDashboard: React.FC = () => {
           </div>
         )}
 
+        {activeTab === 'finance' && (
+          <div className="mt-4">
+            <FinanceWorkspace />
+          </div>
+        )}
+
         {(activeTab === 'settings' || activeTab === 'proximity') && (
           <div className="mt-4">
             <SystemSettingsPanel />
@@ -3825,6 +3863,34 @@ export const AdminDashboard: React.FC = () => {
                   </span>
                 </span>
               </button>
+
+              {canManageFinanceRole(currentUser?.role) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsQuickActionsOpen(false);
+                    navigateTab('finance');
+                  }}
+                  aria-current={activeTab === 'finance' ? 'page' : undefined}
+                  className={`min-h-[56px] flex items-center gap-3 p-3 rounded-2xl border text-left transition-colors cursor-pointer ${
+                    activeTab === 'finance'
+                      ? 'bg-[#EFEDFF] dark:bg-[#2B295F] border-[#6D5CF2] text-[#6D5CF2] dark:text-white'
+                      : 'bg-[#F6F7FC] dark:bg-[#14142E] hover:bg-[#EFEDFF] dark:hover:bg-[#262650] border-[#E9EBF5] dark:border-[#2D2D55]'
+                  }`}
+                >
+                  <span className="w-9 h-9 rounded-xl bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] flex items-center justify-center shrink-0">
+                    <Landmark className="w-4.5 h-4.5" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] leading-tight whitespace-nowrap truncate">
+                      Finance
+                    </span>
+                    <span className="block text-[11px] text-[#666A86] dark:text-[#A9ACC8] leading-tight truncate mt-0.5">
+                      Ledger, vouchers &amp; reports
+                    </span>
+                  </span>
+                </button>
+              )}
             </div>
 
             <p className="text-[11px] font-bold uppercase tracking-wider text-[#666A86] dark:text-[#A9ACC8] pt-4 pb-2">

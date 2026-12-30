@@ -13704,16 +13704,41 @@ class PlatformStore {
     const fundId = String(row.fund_key || row.fund_id || fundName.toLowerCase().replace(/\s+/g, '-'));
     const rawProvider = String(row.provider || 'MTN MoMo');
     const provider: Donation['provider'] =
-      rawProvider === 'Telecel Cash' || rawProvider === 'Card' || rawProvider === 'Cash'
+      rawProvider === 'Telecel Cash' ||
+      rawProvider === 'Card' ||
+      rawProvider === 'Cash' ||
+      rawProvider === 'Bank Transfer' ||
+      rawProvider === 'Cheque'
         ? rawProvider
         : 'MTN MoMo';
     const rawMethod = String(row.method || 'momo');
     const method: Donation['method'] =
-      rawMethod === 'card' || rawMethod === 'cash' || rawMethod === 'bank' ? rawMethod : 'momo';
+      rawMethod === 'card' ||
+      rawMethod === 'cash' ||
+      rawMethod === 'bank' ||
+      rawMethod === 'cheque'
+        ? rawMethod
+        : 'momo';
     const rawStatus = String(row.status || 'paid');
     const status: Donation['status'] =
-      rawStatus === 'pending' || rawStatus === 'failed' ? rawStatus : 'paid';
+      rawStatus === 'pending' || rawStatus === 'failed' || rawStatus === 'voided'
+        ? rawStatus
+        : 'paid';
     const paidIso = String(row.paid_at || row.created_at || new Date().toISOString());
+    const amountMinor = Number(row.amount_minor || 0);
+    const currency = String(row.currency || 'GHS').trim().toUpperCase() || 'GHS';
+    const fxRateToBase =
+      row.fx_rate_to_base !== null && row.fx_rate_to_base !== undefined
+        ? Number(row.fx_rate_to_base) || 1
+        : 1;
+    const baseAmountMinor =
+      row.base_amount_minor !== null && row.base_amount_minor !== undefined
+        ? Number(row.base_amount_minor)
+        : Math.round(amountMinor * fxRateToBase);
+    const source: Donation['source'] =
+      row.source === 'paystack' || String(row.gateway_provider || '').toLowerCase() === 'paystack'
+        ? 'paystack'
+        : 'manual';
 
     return {
       id: String(row.id),
@@ -13725,13 +13750,25 @@ class PlatformStore {
       personName: row.person_name ? String(row.person_name) : undefined,
       fundId,
       fundName,
-      amountMinor: Number(row.amount_minor || 0),
-      currency: 'GHS',
+      amountMinor,
+      currency,
+      fxRateToBase,
+      baseAmountMinor,
       method,
       provider,
       status,
+      source,
       paidAt: paidIso.slice(0, 10),
+      ...(row.receipt_number ? { receiptNumber: String(row.receipt_number) } : {}),
+      ...(row.service_id ? { serviceId: String(row.service_id) } : {}),
+      ...(row.account_id ? { accountId: String(row.account_id) } : {}),
+      ...(row.notes ? { notes: String(row.notes) } : {}),
+      ...(row.recorded_by ? { recordedBy: String(row.recorded_by) } : {}),
       ...(row.reference ? { reference: String(row.reference) } : {}),
+      ...(row.voided_at ? { voidedAt: String(row.voided_at) } : {}),
+      ...(row.voided_by ? { voidedBy: String(row.voided_by) } : {}),
+      ...(row.void_reason ? { voidReason: String(row.void_reason) } : {}),
+      ...(row.reconciliation_line_id ? { reconciliationLineId: String(row.reconciliation_line_id) } : {}),
     };
   }
 
@@ -13750,7 +13787,7 @@ class PlatformStore {
         .select('*')
         .or(`organization_id.eq.${orgId},tenant_id.eq.${orgId}`)
         .order('paid_at', { ascending: false })
-        .limit(250);
+        .limit(1000);
 
       if (error) {
         if (/does not exist|schema cache|42P01|PGRST205/i.test(error.message || '')) {
@@ -13781,9 +13818,18 @@ class PlatformStore {
       fundName: string;
       fundId?: string;
       amountMinor: number;
-      method: 'momo' | 'card' | 'cash' | 'bank';
-      provider: 'MTN MoMo' | 'Telecel Cash' | 'Card' | 'Cash';
-      status?: 'pending' | 'paid' | 'failed';
+      currency?: string;
+      fxRateToBase?: number;
+      baseAmountMinor?: number;
+      method: 'momo' | 'card' | 'cash' | 'bank' | 'cheque';
+      provider: 'MTN MoMo' | 'Telecel Cash' | 'Card' | 'Cash' | 'Bank Transfer' | 'Cheque';
+      status?: 'pending' | 'paid' | 'failed' | 'voided';
+      source?: 'manual' | 'paystack';
+      receiptNumber?: string;
+      serviceId?: string;
+      accountId?: string;
+      notes?: string;
+      recordedBy?: string;
       paidAt?: string;
       reference?: string;
       gatewayProvider?: string;
@@ -13796,6 +13842,17 @@ class PlatformStore {
     const nowIso = new Date().toISOString();
     const paidAtIso = input.paidAt ? new Date(input.paidAt).toISOString() : nowIso;
     const amountMinor = Math.max(1, Math.round(Number(input.amountMinor || 0)));
+    const currency = (input.currency || 'GHS').trim().toUpperCase() || 'GHS';
+    const fxRateToBase =
+      input.fxRateToBase && Number.isFinite(input.fxRateToBase) && input.fxRateToBase > 0
+        ? input.fxRateToBase
+        : 1;
+    const baseAmountMinor =
+      input.baseAmountMinor && input.baseAmountMinor > 0
+        ? Math.round(input.baseAmountMinor)
+        : Math.round(amountMinor * fxRateToBase);
+    const source: 'manual' | 'paystack' =
+      input.source || (input.gatewayProvider === 'paystack' ? 'paystack' : 'manual');
     const reference = input.reference ? String(input.reference).trim() : undefined;
 
     if (this.supabase) {
@@ -13811,11 +13868,19 @@ class PlatformStore {
         fund_key: cleanFundKey,
         fund_name: cleanFundName,
         amount_minor: amountMinor,
-        currency: 'GHS',
+        currency,
+        fx_rate_to_base: fxRateToBase,
+        base_amount_minor: baseAmountMinor,
         method: input.method,
         provider: input.provider,
         status: input.status || 'paid',
+        source,
         paid_at: paidAtIso,
+        ...(input.receiptNumber ? { receipt_number: input.receiptNumber } : {}),
+        ...(input.serviceId ? { service_id: input.serviceId } : {}),
+        ...(input.accountId && UUID_REGEX.test(input.accountId) ? { account_id: input.accountId } : {}),
+        ...(input.notes ? { notes: input.notes } : {}),
+        ...(input.recordedBy ? { recorded_by: input.recordedBy } : {}),
         ...(reference ? { reference } : {}),
         ...(input.gatewayProvider ? { gateway_provider: input.gatewayProvider } : {}),
       };
@@ -13826,7 +13891,7 @@ class PlatformStore {
         .select('*')
         .single();
 
-      for (let attempt = 0; attempt < 2 && error; attempt++) {
+      for (let attempt = 0; attempt < 12 && error; attempt++) {
         const msg = error.message || '';
         const colMatch =
           msg.match(/Could not find the '([^']+)' column/i) ||
@@ -13854,10 +13919,18 @@ class PlatformStore {
       fundId: cleanFundKey,
       fundName: cleanFundName,
       amountMinor,
-      currency: 'GHS',
+      currency,
+      fxRateToBase,
+      baseAmountMinor,
       method: input.method,
       provider: input.provider,
       status: input.status || 'paid',
+      source,
+      ...(input.receiptNumber ? { receiptNumber: input.receiptNumber } : {}),
+      ...(input.serviceId ? { serviceId: input.serviceId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+      ...(input.notes ? { notes: input.notes } : {}),
+      ...(input.recordedBy ? { recordedBy: input.recordedBy } : {}),
       paidAt: paidAtIso.slice(0, 10),
       ...(reference ? { reference } : {}),
     };
@@ -13866,12 +13939,101 @@ class PlatformStore {
     return created;
   }
 
+  public async updateDonationById(
+    organizationId: string,
+    donationId: string,
+    patch: {
+      status?: 'pending' | 'paid' | 'failed' | 'voided';
+      receiptNumber?: string;
+      voidedAt?: string;
+      voidedBy?: string;
+      voidReason?: string;
+      reconciliationLineId?: string | null;
+      notes?: string;
+    }
+  ): Promise<Donation | null> {
+    this.assertDatabaseAvailable();
+    const orgId = (organizationId || '').trim().toLowerCase();
+    const cleanId = (donationId || '').trim();
+    if (!orgId || !cleanId) return null;
+
+    if (this.supabase) {
+      if (!UUID_REGEX.test(orgId) || !UUID_REGEX.test(cleanId)) return null;
+      const updatePayload: Record<string, unknown> = {
+        ...(patch.status !== undefined ? { status: patch.status } : {}),
+        ...(patch.receiptNumber !== undefined ? { receipt_number: patch.receiptNumber } : {}),
+        ...(patch.voidedAt !== undefined ? { voided_at: patch.voidedAt } : {}),
+        ...(patch.voidedBy !== undefined ? { voided_by: patch.voidedBy } : {}),
+        ...(patch.voidReason !== undefined ? { void_reason: patch.voidReason } : {}),
+        ...(patch.reconciliationLineId !== undefined
+          ? { reconciliation_line_id: patch.reconciliationLineId }
+          : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+      };
+
+      let { data, error } = await this.supabase
+        .from('donations')
+        .update(updatePayload)
+        .eq('organization_id', orgId)
+        .eq('id', cleanId)
+        .select('*')
+        .maybeSingle();
+
+      for (let attempt = 0; attempt < 8 && error; attempt++) {
+        const msg = error.message || '';
+        const colMatch =
+          msg.match(/Could not find the '([^']+)' column/i) ||
+          msg.match(/column "([^"]+)"(?: of relation "[^"]+")? does not exist/i);
+        if (colMatch && colMatch[1] && Object.prototype.hasOwnProperty.call(updatePayload, colMatch[1])) {
+          delete updatePayload[colMatch[1]];
+          if (Object.keys(updatePayload).length === 0) break;
+          const retry = await this.supabase
+            .from('donations')
+            .update(updatePayload)
+            .eq('organization_id', orgId)
+            .eq('id', cleanId)
+            .select('*')
+            .maybeSingle();
+          data = retry.data;
+          error = retry.error;
+          continue;
+        }
+        break;
+      }
+
+      if (error || !data) return null;
+      return this.mapSupabaseDonationRow(data);
+    }
+
+    const existing = this.donationsByOrg.get(orgId) || [];
+    const idx = existing.findIndex((d) => d.id === cleanId);
+    if (idx < 0) return null;
+    const prev = existing[idx];
+    const updated: Donation = {
+      ...prev,
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.receiptNumber !== undefined ? { receiptNumber: patch.receiptNumber } : {}),
+      ...(patch.voidedAt !== undefined ? { voidedAt: patch.voidedAt } : {}),
+      ...(patch.voidedBy !== undefined ? { voidedBy: patch.voidedBy } : {}),
+      ...(patch.voidReason !== undefined ? { voidReason: patch.voidReason } : {}),
+      ...(patch.reconciliationLineId !== undefined
+        ? { reconciliationLineId: patch.reconciliationLineId ?? undefined }
+        : {}),
+      ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
+    };
+    const next = [...existing];
+    next[idx] = updated;
+    this.donationsByOrg.set(orgId, next);
+    return updated;
+  }
+
   public async updateDonationStatusByReference(
     organizationId: string,
     reference: string,
-    status: 'pending' | 'paid' | 'failed',
+    status: 'pending' | 'paid' | 'failed' | 'voided',
     meta?: {
       paidAt?: string;
+      receiptNumber?: string;
       gatewayMetadata?: Record<string, unknown>;
     }
   ): Promise<Donation | null> {
@@ -13885,15 +14047,37 @@ class PlatformStore {
       const updatePayload: Record<string, unknown> = {
         status,
         ...(meta?.paidAt ? { paid_at: meta.paidAt } : {}),
+        ...(meta?.receiptNumber ? { receipt_number: meta.receiptNumber } : {}),
         ...(meta?.gatewayMetadata ? { gateway_metadata: meta.gatewayMetadata } : {}),
       };
-      const { data, error } = await this.supabase
+      let { data, error } = await this.supabase
         .from('donations')
         .update(updatePayload)
         .eq('organization_id', orgId)
         .eq('reference', cleanRef)
         .select('*')
         .maybeSingle();
+
+      for (let attempt = 0; attempt < 4 && error; attempt++) {
+        const msg = error.message || '';
+        const colMatch =
+          msg.match(/Could not find the '([^']+)' column/i) ||
+          msg.match(/column "([^"]+)"(?: of relation "[^"]+")? does not exist/i);
+        if (colMatch && colMatch[1] && Object.prototype.hasOwnProperty.call(updatePayload, colMatch[1])) {
+          delete updatePayload[colMatch[1]];
+          const retry = await this.supabase
+            .from('donations')
+            .update(updatePayload)
+            .eq('organization_id', orgId)
+            .eq('reference', cleanRef)
+            .select('*')
+            .maybeSingle();
+          data = retry.data;
+          error = retry.error;
+          continue;
+        }
+        break;
+      }
 
       if (error || !data) {
         return null;
@@ -13907,6 +14091,10 @@ class PlatformStore {
     const updated: Donation = {
       ...existing[idx],
       status,
+      source: existing[idx].source || 'paystack',
+      ...(meta?.receiptNumber && !existing[idx].receiptNumber
+        ? { receiptNumber: meta.receiptNumber }
+        : {}),
       ...(meta?.paidAt ? { paidAt: meta.paidAt.slice(0, 10) } : {}),
     };
     const next = [...existing];

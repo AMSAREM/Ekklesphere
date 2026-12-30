@@ -84,6 +84,15 @@ import { ContactCallButton } from '../common/ContactCallButton';
 import { VisitationCaptureModal } from '../common/VisitationCaptureModal';
 import { VisitorConnectQrModal } from '../common/VisitorConnectQrModal';
 import { canCollectVisitorDataPortfolio } from '../../constants/portfolios';
+import {
+  formatFinanceMoney,
+  type FinanceIncomeEntry,
+  type MemberGivingStatementResponse,
+} from '../../shared/finance';
+import {
+  downloadIncomeReceiptPdf,
+  downloadMemberStatementPdf,
+} from '../../utils/financeExports';
 
 const PRIMARY_CAMPUS_SITE_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -164,6 +173,77 @@ export const MemberApp: React.FC = () => {
   const [memberCalendarSettings, setMemberCalendarSettings] =
     useState<AnnualCalendarYearSettings | null>(null);
   const [isLoadingMemberCalendar, setIsLoadingMemberCalendar] = useState(false);
+
+  // Member Giving History & PDF Statements
+  const [myGivingEntries, setMyGivingEntries] = useState<FinanceIncomeEntry[]>([]);
+  const [isLoadingMyGiving, setIsLoadingMyGiving] = useState(false);
+  const [isDownloadingStatement, setIsDownloadingStatement] = useState(false);
+
+  useEffect(() => {
+    if (activeTab !== 'give') return;
+    const token =
+      currentUser?.token ||
+      (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
+    if (!token) return;
+    let active = true;
+    setIsLoadingMyGiving(true);
+    fetch('/api/finance/me/giving-history', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (Array.isArray(data.entries)) {
+          setMyGivingEntries(data.entries);
+        }
+      })
+      .catch(() => {
+        // Silent fallback keeps giving form responsive
+      })
+      .finally(() => {
+        if (active) setIsLoadingMyGiving(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTab, currentUser?.token]);
+
+  const handleDownloadMyStatement = useCallback(async () => {
+    const token =
+      currentUser?.token ||
+      (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
+    if (!token) {
+      showToast('Please sign in to download your giving statement.');
+      return;
+    }
+    setIsDownloadingStatement(true);
+    try {
+      const year = new Date().getFullYear();
+      const res = await fetch(`/api/finance/me/statement?year=${year}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error('Unable to load your giving statement.');
+      const statement = (await res.json()) as MemberGivingStatementResponse;
+      downloadMemberStatementPdf(statement, {
+        churchName: systemSettings.churchName,
+        email: systemSettings.contactEmail || undefined,
+        phone: systemSettings.contactPhone || undefined,
+        address: systemSettings.campusAddress || undefined,
+      });
+      showToast(`Downloaded your ${year} giving statement PDF.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to download giving statement.');
+    } finally {
+      setIsDownloadingStatement(false);
+    }
+  }, [
+    currentUser?.token,
+    showToast,
+    systemSettings.campusAddress,
+    systemSettings.churchName,
+    systemSettings.contactEmail,
+    systemSettings.contactPhone,
+  ]);
 
   useEffect(() => {
     if (activeTab !== 'events' || eventsViewMode !== 'calendar') return;
@@ -2774,16 +2854,67 @@ export const MemberApp: React.FC = () => {
               Giving Receipt & Statement
             </h3>
             <p className="text-xs text-[#5B5F7A] dark:text-[#A9ACC8] leading-relaxed">
-              Receipts are sent automatically to <span className="font-semibold">{memberEmail}</span>. You can request a consolidated statement at any time.
+              Download your official itemized giving statement or individual contribution receipts directly from the church ledger.
             </p>
 
             <button
-              onClick={() => showToast(`Giving statement PDF emailed to ${memberEmail}.`)}
-              className="mt-4 w-full py-2.5 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] text-xs font-bold bg-slate-50 dark:bg-black/20 hover:bg-slate-100 dark:hover:bg-black/30 flex items-center justify-center gap-2 transition-colors"
+              type="button"
+              onClick={() => void handleDownloadMyStatement()}
+              disabled={isDownloadingStatement}
+              className="mt-4 w-full py-2.5 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] text-xs font-bold bg-slate-50 dark:bg-black/20 hover:bg-slate-100 dark:hover:bg-black/30 flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
             >
               <Download className="w-3.5 h-3.5 text-[#6C5CE7]" />
-              <span>Download Statement (PDF)</span>
+              <span>{isDownloadingStatement ? 'Preparing PDF...' : 'Download Statement (PDF)'}</span>
             </button>
+
+            <div className="mt-4 pt-4 border-t border-[#E3E5F2] dark:border-[#2D2D55] space-y-2">
+              <div className="text-[11px] font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                Recent Verified Receipts
+              </div>
+              {isLoadingMyGiving ? (
+                <p className="text-[11px] text-[#5B5F7A] dark:text-[#A9ACC8]">Loading your giving history...</p>
+              ) : myGivingEntries.length === 0 ? (
+                <p className="text-[11px] text-[#5B5F7A] dark:text-[#A9ACC8]">
+                  No recorded contributions linked to your profile yet.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#E3E5F2] dark:divide-[#2D2D55] max-h-60 overflow-y-auto">
+                  {myGivingEntries.slice(0, 8).map((entry) => (
+                    <div key={entry.id} className="py-2 flex items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                          {entry.fundName}
+                        </div>
+                        <div className="text-[10px] text-[#5B5F7A] dark:text-[#A9ACC8] tabular-nums">
+                          {entry.paidAt} · {entry.status === 'paid' ? 'Verified' : 'Pending'}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA] tabular-nums">
+                          {formatFinanceMoney(entry.amountMinor, entry.currency)}
+                        </div>
+                        {entry.status === 'paid' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              downloadIncomeReceiptPdf(entry, {
+                                churchName: systemSettings.churchName,
+                                email: systemSettings.contactEmail || undefined,
+                                phone: systemSettings.contactPhone || undefined,
+                                address: systemSettings.campusAddress || undefined,
+                              })
+                            }
+                            className="text-[10px] font-bold text-[#6C5CE7] dark:text-[#9D90FF] hover:underline cursor-pointer"
+                          >
+                            Receipt PDF
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="bg-[#EEEBFF] dark:bg-[#2A2A55] rounded-3xl p-5 text-xs text-[#1D1B3A] dark:text-[#F2F2FA]">

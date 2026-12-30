@@ -476,13 +476,25 @@ export interface Donation {
   personName?: string;
   fundId: string;
   fundName: string;
-  amountMinor: number; // in pesewas (100 = 1 GHS)
-  currency: 'GHS';
-  method: 'momo' | 'card' | 'cash' | 'bank';
-  provider: 'MTN MoMo' | 'Telecel Cash' | 'Card' | 'Cash';
-  status: 'pending' | 'paid' | 'failed';
+  amountMinor: number; // in minor units (100 = 1.00)
+  currency: string;
+  fxRateToBase?: number;
+  baseAmountMinor?: number;
+  method: 'momo' | 'card' | 'cash' | 'bank' | 'cheque';
+  provider: 'MTN MoMo' | 'Telecel Cash' | 'Card' | 'Cash' | 'Bank Transfer' | 'Cheque';
+  status: 'pending' | 'paid' | 'failed' | 'voided';
+  source?: 'manual' | 'paystack';
+  receiptNumber?: string;
+  serviceId?: string;
+  accountId?: string;
+  notes?: string;
+  recordedBy?: string;
   paidAt: string;
   reference?: string;
+  voidedAt?: string;
+  voidedBy?: string;
+  voidReason?: string;
+  reconciliationLineId?: string;
 }
 
 export interface AuditLogItem {
