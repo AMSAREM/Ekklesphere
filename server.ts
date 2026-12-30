@@ -247,6 +247,8 @@ const loginRequestSchema = z
     identifier: z.string().trim().min(1).max(160).optional(),
     email: z.string().trim().min(1).max(160).optional(),
     password: z.string().min(1, 'Password is required.').max(256),
+    organizationId: z.string().trim().uuid().optional(),
+    organizationSlug: z.string().trim().max(80).optional(),
   })
   .refine((data) => Boolean((data.identifier || data.email || '').trim()), {
     message: 'Email, phone, or username is required.',
@@ -501,7 +503,11 @@ app.post(
       const result = await platformStore.authenticateWithCredentials(
         identifier,
         parsed.data.password,
-        ipAddress
+        ipAddress,
+        {
+          organizationId: parsed.data.organizationId,
+          organizationSlug: parsed.data.organizationSlug,
+        }
       );
       return res.status(200).json({
         token: result.token,
@@ -531,6 +537,8 @@ app.post(
       const errorType =
         status === 429
           ? 'rate_limit_exceeded'
+          : err?.code === 'MULTIPLE_ORGANIZATIONS'
+          ? 'multiple_organizations'
           : err?.code === 'ACCOUNT_INACTIVE'
           ? 'forbidden'
           : status >= 500
@@ -540,6 +548,7 @@ app.post(
         error: errorType,
         code: err?.code || (status >= 500 ? 'AUTH_SERVICE_UNAVAILABLE' : 'INVALID_CREDENTIALS'),
         message: err?.message || 'Authentication failed.',
+        ...(Array.isArray(err?.organizations) ? { organizations: err.organizations } : {}),
         retryAfterSeconds: err?.retryAfterSeconds,
       });
     }

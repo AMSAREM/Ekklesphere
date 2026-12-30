@@ -37,6 +37,7 @@ import {
   Zap,
   BarChart3,
   FileText,
+  MoreHorizontal,
 } from 'lucide-react';
 import { UserManagement } from '../UserManagement';
 import { AddMemberModal } from './AddMemberModal';
@@ -83,7 +84,12 @@ import { VisitationCaptureModal } from '../common/VisitationCaptureModal';
 import { VisitorConnectQrModal } from '../common/VisitorConnectQrModal';
 import { getImageFallbackUrls } from '../../utils/imageUrl';
 import { useTransparentLogoUrl } from '../../utils/transparentLogo';
-import { computeServiceBinaryStatus, isPlaceholderServiceId } from '../../utils/serviceStatus';
+import {
+  computeServiceBinaryStatus,
+  formatServiceActivityOptionLabel,
+  isPlaceholderServiceId,
+  orderServicesByCurrentOrRecent,
+} from '../../utils/serviceStatus';
 import { getAdminTabSeo } from '../../shared/seoConfig';
 import { usePageSeo } from '../../utils/seoManager';
 
@@ -317,6 +323,34 @@ export const AdminDashboard: React.FC = () => {
   } = useEkklesphere();
 
   const [activeTab, setActiveTab] = useState<AdminNavTab>('dashboard');
+  const [isNavRailCollapsed, setIsNavRailCollapsed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('ekkle_admin_nav_collapsed') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [hoveredNavTooltip, setHoveredNavTooltip] = useState<{
+    label: string;
+    top: number;
+  } | null>(null);
+  const toggleNavRail = useCallback(() => {
+    setHoveredNavTooltip(null);
+    setIsNavRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('ekkle_admin_nav_collapsed', String(next));
+      } catch {
+        // Ignore storage write failures (private mode / quota)
+      }
+      return next;
+    });
+  }, []);
+  const showNavTooltip = useCallback((label: string, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect();
+    setHoveredNavTooltip({ label, top: rect.top + rect.height / 2 });
+  }, []);
+  const hideNavTooltip = useCallback(() => setHoveredNavTooltip(null), []);
   usePageSeo(
     getAdminTabSeo(
       activeTab === 'sms_credits' ? 'settings' : activeTab,
@@ -351,6 +385,34 @@ export const AdminDashboard: React.FC = () => {
   const [isVisitationCaptureOpen, setIsVisitationCaptureOpen] = useState(false);
   const [isVisitorQrOpen, setIsVisitorQrOpen] = useState(false);
   const [isQuickActionsOpen, setIsQuickActionsOpen] = useState(false);
+  const [isHeroMoreOpen, setIsHeroMoreOpen] = useState(false);
+  const heroMoreMenuRef = useRef<HTMLDivElement>(null);
+  const hasManuallySelectedServiceRef = useRef(false);
+  const orderedServices = useMemo(
+    () =>
+      orderServicesByCurrentOrRecent(services, {
+        defaultAllowanceMinutes: systemSettings.dwellTimeMinutes,
+      }),
+    [services, systemSettings.dwellTimeMinutes]
+  );
+  const preferredServiceId = orderedServices[0]?.service.id || '';
+  useEffect(() => {
+    if (!isHeroMoreOpen) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (heroMoreMenuRef.current && !heroMoreMenuRef.current.contains(event.target as Node)) {
+        setIsHeroMoreOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setIsHeroMoreOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isHeroMoreOpen]);
   const [programOutlineServiceId, setProgramOutlineServiceId] = useState<string | null>(null);
   const [broadcastInitialDraft, setBroadcastInitialDraft] = useState<{
     subject: string;
@@ -556,6 +618,14 @@ export const AdminDashboard: React.FC = () => {
 
   const [weekOffset, setWeekOffset] = useState<number>(0);
   const [selectedDateIso, setSelectedDateIso] = useState<string>(() => getLocalIsoDate());
+  useEffect(() => {
+    if (!preferredServiceId || hasManuallySelectedServiceRef.current) return;
+    if (activeServiceId !== preferredServiceId) {
+      setActiveServiceId(preferredServiceId);
+      const topSvc = orderedServices[0]?.service;
+      if (topSvc?.date) setSelectedDateIso(topSvc.date);
+    }
+  }, [preferredServiceId, activeServiceId, orderedServices, setActiveServiceId]);
 
   const [isMessageModalOpen, setIsMessageModalOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -846,18 +916,62 @@ export const AdminDashboard: React.FC = () => {
   }, [photoPreviewMember]);
 
   return (
-    <main className="relative max-w-[1440px] w-[calc(100%-10px)] sm:w-[calc(100%-20px)] lg:w-[calc(100%-24px)] mx-auto my-1.5 sm:my-2.5 lg:my-3 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl pt-3 sm:pt-4 pb-28 sm:pb-28 lg:pb-6 px-3 sm:px-5 lg:pl-[80px] lg:pr-5 shadow-xs border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-colors duration-200">
-      {/* Left Navigation Rail (Desktop) & 5-Item Bottom Dock (Small Screens) */}
+    <main
+      className={`relative max-w-[1440px] w-[calc(100%-10px)] sm:w-[calc(100%-20px)] lg:w-[calc(100%-24px)] mx-auto my-1.5 sm:my-2.5 lg:my-3 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl pt-3 sm:pt-4 pb-28 sm:pb-28 lg:pb-6 px-3 sm:px-5 lg:pr-5 shadow-xs border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-[color,background-color,border-color,padding] duration-200 ${
+        isNavRailCollapsed ? 'lg:pl-10' : 'lg:pl-[80px]'
+      }`}
+    >
+      {/* Collapsed Left Rail Expand Handle (Desktop only) */}
+      {isNavRailCollapsed && (
+        <button
+          type="button"
+          onClick={toggleNavRail}
+          aria-label="Expand navigation menu"
+          aria-expanded={false}
+          title="Expand navigation menu"
+          className="hidden lg:flex fixed z-50 top-24 left-0 w-7 h-14 bg-[#6D5CF2] hover:bg-[#5E4EE0] dark:bg-[#5E4EE0] dark:hover:bg-[#6D5CF2] text-white rounded-r-2xl items-center justify-center shadow-md cursor-pointer transition-colors"
+        >
+          <ChevronRight className="w-4 h-4 shrink-0" />
+        </button>
+      )}
+
+      {/* Left Navigation Rail (Desktop: Scrollable & Collapsible) & 5-Item Bottom Dock (Small Screens) */}
       <aside
         aria-label="Admin Module Navigation"
-        className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-end lg:items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-3 px-2 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] sm:px-3 sm:pt-2 sm:pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:py-6 lg:px-0 lg:pb-6 shadow-[0_12px_30px_-8px_rgba(29,27,58,0.4)] lg:shadow-md border border-white/15 lg:border-none overflow-visible select-none touch-manipulation"
+        className={`fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] lg:max-h-[calc(100dvh-6rem)] bg-[#6D5CF2] dark:bg-[#5E4EE0] rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-end lg:items-center justify-items-center lg:justify-start gap-1 sm:gap-1.5 lg:gap-0 px-2 pt-1.5 pb-[max(0.4rem,env(safe-area-inset-bottom))] sm:px-3 sm:pt-2 sm:pb-[max(0.5rem,env(safe-area-inset-bottom))] lg:py-3 lg:px-0 lg:pb-3 shadow-[0_12px_30px_-8px_rgba(29,27,58,0.4)] lg:shadow-md border border-white/15 lg:border-none overflow-visible lg:overflow-hidden select-none touch-manipulation lg:transition-transform lg:duration-200 ${
+          isNavRailCollapsed ? 'lg:-translate-x-full lg:pointer-events-none' : 'lg:translate-x-0'
+        }`}
       >
+        {/* Collapse Toggle (Desktop only) */}
+        <div className="hidden lg:flex flex-col items-center gap-2 shrink-0 w-full pb-2 border-b border-white/15">
+          <button
+            type="button"
+            onClick={toggleNavRail}
+            aria-label="Collapse navigation menu"
+            aria-expanded={!isNavRailCollapsed}
+            title="Collapse navigation menu"
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-white/85 hover:text-white hover:bg-white/15 transition-colors cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+
+        {/* Scrollable Rail Items on Desktop; CSS contents preserves 5-col grid on Mobile */}
+        <div
+          onScroll={hideNavTooltip}
+          className="contents lg:flex lg:flex-col lg:items-center lg:gap-2.5 lg:flex-1 lg:min-h-0 lg:w-full lg:overflow-y-auto lg:overflow-x-hidden lg:overscroll-contain lg:py-2.5 lg:px-0 [scrollbar-width:thin] [scrollbar-color:rgba(255,255,255,0.35)_transparent] [&::-webkit-scrollbar]:w-1 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-white/30"
+        >
         {/* 1. Dashboard Overview (Mobile #1, Desktop #1) */}
-        <div className="relative group w-full min-w-0 flex justify-center">
+        <div className="relative group w-full min-w-0 flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => navigateTab('dashboard')}
+            onMouseEnter={(e) => showNavTooltip('Dashboard', e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip('Dashboard', e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Dashboard Overview"
+            title="Dashboard"
             aria-current={activeTab === 'dashboard' && !isQuickActionsOpen ? 'page' : undefined}
             className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               activeTab === 'dashboard' && !isQuickActionsOpen
@@ -870,17 +984,19 @@ export const AdminDashboard: React.FC = () => {
               Dash
             </span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            Dashboard
-          </span>
         </div>
 
         {/* 2. Live Attendance Insights (Mobile #2, Desktop #2) */}
-        <div className="relative group w-full min-w-0 flex justify-center">
+        <div className="relative group w-full min-w-0 flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => navigateTab('insights')}
+            onMouseEnter={(e) => showNavTooltip(`Live Insights (${attendancePercentage}%)`, e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip(`Live Insights (${attendancePercentage}%)`, e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Live Attendance Insights"
+            title={`Live Insights (${attendancePercentage}%)`}
             aria-current={activeTab === 'insights' && !isQuickActionsOpen ? 'page' : undefined}
             className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               activeTab === 'insights' && !isQuickActionsOpen
@@ -893,9 +1009,6 @@ export const AdminDashboard: React.FC = () => {
               Insights
             </span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50 tabular-nums">
-            Live Insights ({attendancePercentage}%)
-          </span>
         </div>
 
         {/* Mobile #3: Standout Center Action Button (Opens Hidden Menus & Quick Actions) */}
@@ -939,11 +1052,16 @@ export const AdminDashboard: React.FC = () => {
         </div>
 
         {/* 3. Congregation & Ministry Analytics (Desktop #3; on mobile, inside center Actions menu) */}
-        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => navigateTab('analytics')}
+            onMouseEnter={(e) => showNavTooltip('Congregation & Ministry Analytics', e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip('Congregation & Ministry Analytics', e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Congregation and Ministry Analytics"
+            title="Congregation & Ministry Analytics"
             aria-current={activeTab === 'analytics' && !isQuickActionsOpen ? 'page' : undefined}
             className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               activeTab === 'analytics' && !isQuickActionsOpen
@@ -956,19 +1074,21 @@ export const AdminDashboard: React.FC = () => {
               Analytics
             </span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            Congregation &amp; Ministry Analytics
-          </span>
         </div>
 
         {/* 4. Members Directory & Uploaded Photos (Mobile #4, Desktop #4) */}
-        <div className="relative group w-full min-w-0 flex justify-center">
+        <div className="relative group w-full min-w-0 flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => {
               openFilteredDirectory({ department: 'all', group: 'all', displayMode: 'table' });
             }}
+            onMouseEnter={(e) => showNavTooltip(`Members & Roster (${members.length})`, e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip(`Members & Roster (${members.length})`, e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Members Directory"
+            title={`Members & Roster (${members.length})`}
             aria-current={
               (activeTab === 'workflows' || activeTab === 'members') && !isQuickActionsOpen
                 ? 'page'
@@ -985,17 +1105,19 @@ export const AdminDashboard: React.FC = () => {
               Members
             </span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50 tabular-nums">
-            <span>Members &amp; Roster ({members.length})</span>
-          </span>
         </div>
 
         {/* Desktop #4: Pastoral Care Monitor (On mobile, reached via Quick Actions) */}
-        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => navigateTab('pastoral')}
+            onMouseEnter={(e) => showNavTooltip(`Pastoral Care (${openFollowupCount})`, e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip(`Pastoral Care (${openFollowupCount})`, e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Pastoral Care Monitor"
+            title={`Pastoral Care (${openFollowupCount})`}
             aria-current={activeTab === 'pastoral' ? 'page' : undefined}
             className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
               activeTab === 'pastoral'
@@ -1005,17 +1127,19 @@ export const AdminDashboard: React.FC = () => {
           >
             <HeartHandshake className="w-4.5 h-4.5 shrink-0" />
           </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50 tabular-nums">
-            <span>Pastoral Care ({openFollowupCount})</span>
-          </span>
         </div>
 
         {/* Desktop #5: Broadcast Message (On mobile, reached via Quick Actions) */}
-        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => setIsMessageModalOpen(true)}
+            onMouseEnter={(e) => showNavTooltip('Broadcast Message', e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip('Broadcast Message', e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Broadcast Message"
+            title="Broadcast Message"
             aria-expanded={isMessageModalOpen}
             className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
               isMessageModalOpen
@@ -1025,20 +1149,22 @@ export const AdminDashboard: React.FC = () => {
           >
             <MessageCircle className="w-4.5 h-4.5 shrink-0" />
           </button>
-          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            Broadcast Message
-          </span>
         </div>
 
         {/* Desktop #5b: Programs & Service Outlines */}
-        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => {
               setProgramOutlineServiceId(null);
               navigateTab('programs');
             }}
+            onMouseEnter={(e) => showNavTooltip('Programs & Outlines', e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip('Programs & Outlines', e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Programs and Service Outlines"
+            title="Programs & Outlines"
             aria-current={activeTab === 'programs' ? 'page' : undefined}
             className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
               activeTab === 'programs'
@@ -1048,17 +1174,19 @@ export const AdminDashboard: React.FC = () => {
           >
             <FileText className="w-4.5 h-4.5 shrink-0" />
           </button>
-          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            Programs &amp; Outlines
-          </span>
         </div>
 
         {/* Desktop #5c: Year Calendar of Activities */}
-        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => navigateTab('calendar')}
+            onMouseEnter={(e) => showNavTooltip('Year Calendar', e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip('Year Calendar', e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="Year Calendar of Activities"
+            title="Year Calendar"
             aria-current={activeTab === 'calendar' ? 'page' : undefined}
             className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
               activeTab === 'calendar'
@@ -1068,17 +1196,19 @@ export const AdminDashboard: React.FC = () => {
           >
             <CalendarIcon className="w-4.5 h-4.5 shrink-0" />
           </button>
-          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            Year Calendar
-          </span>
         </div>
 
         {/* Desktop #5d: SMS Credits & Bundles */}
-        <div className="relative group w-full min-w-0 hidden lg:flex justify-center">
+        <div className="relative group w-full min-w-0 hidden lg:flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => navigateTab('sms_credits')}
+            onMouseEnter={(e) => showNavTooltip('SMS Credits', e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip('SMS Credits', e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="SMS Credits & Reselling"
+            title="SMS Credits"
             aria-current={activeTab === 'sms_credits' ? 'page' : undefined}
             className={`w-11 h-11 rounded-[14px] flex items-center justify-center transition-colors cursor-pointer ${
               activeTab === 'sms_credits'
@@ -1088,17 +1218,19 @@ export const AdminDashboard: React.FC = () => {
           >
             <Wallet className="w-4.5 h-4.5 shrink-0" />
           </button>
-          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            SMS Credits
-          </span>
         </div>
 
         {/* 5. System Settings (Mobile #5, Desktop #6) */}
-        <div className="relative group w-full min-w-0 flex justify-center">
+        <div className="relative group w-full min-w-0 flex justify-center shrink-0">
           <button
             type="button"
             onClick={() => navigateTab('settings')}
+            onMouseEnter={(e) => showNavTooltip('System Settings', e.currentTarget)}
+            onMouseLeave={hideNavTooltip}
+            onFocus={(e) => showNavTooltip('System Settings', e.currentTarget)}
+            onBlur={hideNavTooltip}
             aria-label="System Settings"
+            title="System Settings"
             aria-current={activeTab === 'settings' && !isQuickActionsOpen ? 'page' : undefined}
             className={`w-full max-w-[58px] min-w-0 min-h-[44px] lg:w-11 lg:h-11 px-0.5 py-1 lg:px-0 rounded-xl lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-colors cursor-pointer ${
               activeTab === 'settings' && !isQuickActionsOpen
@@ -1111,11 +1243,20 @@ export const AdminDashboard: React.FC = () => {
               Settings
             </span>
           </button>
-          <span className="hidden lg:group-hover:flex items-center absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-50">
-            System Settings
-          </span>
+        </div>
         </div>
       </aside>
+
+      {/* Unclipped Floating Tooltip for Desktop Navigation Rail */}
+      {!isNavRailCollapsed && hoveredNavTooltip && (
+        <div
+          role="tooltip"
+          style={{ top: hoveredNavTooltip.top }}
+          className="hidden lg:flex items-center fixed left-[72px] -translate-y-1/2 px-2.5 py-1.5 bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] border border-[#E9EBF5] dark:border-[#2D2D55] text-xs font-bold rounded-xl shadow-md pointer-events-none whitespace-nowrap z-[60] tabular-nums"
+        >
+          {hoveredNavTooltip.label}
+        </div>
+      )}
 
       {/* Main Content */}
       <div key={activeTab} className="flex-1 min-w-0 w-full ekkle-panel-enter">
@@ -1204,23 +1345,24 @@ export const AdminDashboard: React.FC = () => {
                   })()}
                 </div>
 
-                {/* Operational Hero Controls */}
-                <div className="flex flex-wrap items-center gap-2 shrink-0 xl:max-w-[54%] xl:justify-end">
-                  {services.length > 0 && (
+                {/* Operational Hero Controls — keep main actions visible, group secondary tools */}
+                <div className="flex flex-wrap items-center gap-2 shrink-0 xl:justify-end">
+                  {orderedServices.length > 0 && (
                     <select
                       aria-label="Switch active service or event"
-                      value={activeServiceId}
+                      value={activeServiceId || preferredServiceId}
                       onChange={(e) => {
+                        hasManuallySelectedServiceRef.current = true;
                         const nextId = e.target.value;
                         setActiveServiceId(nextId);
-                        const target = services.find((s) => s.id === nextId);
+                        const target = orderedServices.find((entry) => entry.service.id === nextId)?.service;
                         if (target?.date) setSelectedDateIso(target.date);
                       }}
-                      className="w-full sm:w-auto sm:max-w-[220px] min-h-[36px] bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-lg px-2.5 text-[11px] font-semibold outline-none focus:ring-2 focus:ring-[#8C7DFF] cursor-pointer truncate"
+                      className="w-full sm:w-auto sm:max-w-[260px] min-h-[36px] bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-lg px-2.5 text-[11px] font-semibold outline-none focus:ring-2 focus:ring-[#8C7DFF] cursor-pointer truncate"
                     >
-                      {services.map((svc) => (
-                        <option key={svc.id} value={svc.id} className="bg-[#1D1B3A] text-white">
-                          {svc.name} {svc.date ? `(${svc.date})` : ''}
+                      {orderedServices.map((entry) => (
+                        <option key={entry.service.id} value={entry.service.id} className="bg-[#1D1B3A] text-white">
+                          {formatServiceActivityOptionLabel(entry)}
                         </option>
                       ))}
                     </select>
@@ -1228,140 +1370,10 @@ export const AdminDashboard: React.FC = () => {
 
                   <button
                     type="button"
-                    onClick={() => navigateTab('history')}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <History className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
-                    <span>History</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={!currentService?.id || isPlaceholderServiceId(currentService.id)}
-                    title={
-                      currentService?.id && !isPlaceholderServiceId(currentService.id)
-                        ? `Show Check-In QR for ${currentService.name}`
-                        : 'Schedule a service first to generate a QR code'
-                    }
-                    onClick={() => {
-                      if (!currentService?.id || isPlaceholderServiceId(currentService.id)) return;
-                      setQrServiceTarget({
-                        id: currentService.id,
-                        name: currentService.name,
-                        date: currentService.date,
-                        startsAt: currentService.startsAt,
-                        endsAt: currentService.endsAt,
-                        dwellMinutes:
-                          currentService.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5,
-                        status: currentService.status,
-                      });
-                    }}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 disabled:opacity-45 disabled:cursor-not-allowed border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <QrCode className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
-                    <span>Service QR</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    title={
-                      currentService?.id && !isPlaceholderServiceId(currentService.id)
-                        ? `Create or edit program outline for ${currentService.name}`
-                        : 'Open Programs & Service Outlines Studio'
-                    }
-                    onClick={() => {
-                      setProgramOutlineServiceId(
-                        currentService?.id && !isPlaceholderServiceId(currentService.id)
-                          ? currentService.id
-                          : null
-                      );
-                      navigateTab('programs');
-                    }}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
-                    <span>Programs</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    title="Open Year Calendar of Activities"
-                    onClick={() => navigateTab('calendar')}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <CalendarIcon className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
-                    <span>Year Calendar</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={!currentService?.id || isPlaceholderServiceId(currentService.id)}
-                    title={
-                      currentService?.id && !isPlaceholderServiceId(currentService.id)
-                        ? `Edit ${currentService.name}`
-                        : 'Schedule a service first'
-                    }
-                    onClick={() => {
-                      if (!currentService?.id || isPlaceholderServiceId(currentService.id)) return;
-                      const allowance =
-                        currentService.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
-                      const rawStatus =
-                        currentService.status === 'closed' || currentService.manualClosed
-                          ? 'closed'
-                          : 'active';
-                      setEditingServiceTarget({
-                        id: currentService.id,
-                        name: currentService.name,
-                        date: currentService.date || getLocalIsoDate(),
-                        startsAt: currentService.startsAt,
-                        endsAt: currentService.endsAt,
-                        expectedAttendance: currentService.expectedAttendance,
-                        dwellMinutes: allowance,
-                        status: computeServiceBinaryStatus({
-                          date: currentService.date,
-                          startsAt: currentService.startsAt,
-                          endsAt: currentService.endsAt,
-                          startTimeIso: currentService.startTimeIso,
-                          endTimeIso: currentService.endTimeIso,
-                          allowanceMinutes: allowance,
-                          rawStatus,
-                        }),
-                      });
-                    }}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 disabled:opacity-45 disabled:cursor-not-allowed border border-white/15 text-white rounded-lg px-2.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Edit3 className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
-                    <span className="hidden sm:inline">Edit</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setIsAdminQrScannerOpen(true)}
-                    title="Scan Member Pass or Service Check-In QR"
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <Scan className="w-3.5 h-3.5 text-[#8C7DFF]" aria-hidden="true" />
-                    <span>Scan QR</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setInsightsInitialTab('checked_in');
-                      navigateTab('insights');
-                    }}
-                    className="h-8 inline-flex items-center gap-1.5 bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                  >
-                    <PieChart className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Live Insights</span>
-                  </button>
-
-                  <button
-                    type="button"
                     disabled={!hasScheduledService}
                     title={hasScheduledService ? 'Check members in' : checkInEligibility.message}
                     onClick={handleQuickArrivalCheckin}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white text-[#1D1B3A] hover:bg-white/90 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg px-3.5 text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="h-9 inline-flex items-center gap-1.5 bg-white text-[#1D1B3A] hover:bg-white/90 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg px-3.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Check className="w-3.5 h-3.5 text-[#6D5CF2]" aria-hidden="true" />
                     <span>Check People In</span>
@@ -1370,21 +1382,184 @@ export const AdminDashboard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setIsAddServiceOpen(true)}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-3 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="h-9 inline-flex items-center gap-1.5 bg-[#6D5CF2] hover:bg-[#5B4BE0] text-white rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Plus className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Add Service</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setIsExportModalOpen(true)}
-                    className="h-8 inline-flex items-center gap-1.5 bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg px-2.5 text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0"
-                    title="Export Attendance CSV"
-                  >
-                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">Export</span>
-                  </button>
+                  {/* Overflow menu for secondary service tools & quick jumps */}
+                  <div ref={heroMoreMenuRef} className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setIsHeroMoreOpen((prev) => !prev)}
+                      aria-label="More service actions"
+                      aria-haspopup="menu"
+                      aria-expanded={isHeroMoreOpen}
+                      title="More service actions"
+                      className="h-9 w-9 inline-flex items-center justify-center bg-white/10 hover:bg-white/15 border border-white/15 text-white rounded-lg transition-colors cursor-pointer"
+                    >
+                      <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                    </button>
+
+                    {isHeroMoreOpen && (
+                      <div
+                        role="menu"
+                        aria-label="More service actions"
+                        className="absolute right-0 mt-2 w-56 rounded-2xl bg-[#1F1D42] dark:bg-[#19193A] border border-white/15 shadow-xl py-1.5 z-50 text-left"
+                      >
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsHeroMoreOpen(false);
+                            setIsAdminQrScannerOpen(true);
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <Scan className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Scan QR</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={!currentService?.id || isPlaceholderServiceId(currentService.id)}
+                          onClick={() => {
+                            if (!currentService?.id || isPlaceholderServiceId(currentService.id)) return;
+                            setIsHeroMoreOpen(false);
+                            setQrServiceTarget({
+                              id: currentService.id,
+                              name: currentService.name,
+                              date: currentService.date,
+                              startsAt: currentService.startsAt,
+                              endsAt: currentService.endsAt,
+                              dwellMinutes:
+                                currentService.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5,
+                              status: currentService.status,
+                            });
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          <QrCode className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Service QR</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          disabled={!currentService?.id || isPlaceholderServiceId(currentService.id)}
+                          onClick={() => {
+                            if (!currentService?.id || isPlaceholderServiceId(currentService.id)) return;
+                            setIsHeroMoreOpen(false);
+                            const allowance =
+                              currentService.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5;
+                            const rawStatus =
+                              currentService.status === 'closed' || currentService.manualClosed
+                                ? 'closed'
+                                : 'active';
+                            setEditingServiceTarget({
+                              id: currentService.id,
+                              name: currentService.name,
+                              date: currentService.date || getLocalIsoDate(),
+                              startsAt: currentService.startsAt,
+                              endsAt: currentService.endsAt,
+                              expectedAttendance: currentService.expectedAttendance,
+                              dwellMinutes: allowance,
+                              status: computeServiceBinaryStatus({
+                                date: currentService.date,
+                                startsAt: currentService.startsAt,
+                                endsAt: currentService.endsAt,
+                                startTimeIso: currentService.startTimeIso,
+                                endTimeIso: currentService.endTimeIso,
+                                allowanceMinutes: allowance,
+                                rawStatus,
+                              }),
+                            });
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Edit Service</span>
+                        </button>
+
+                        <div className="my-1.5 border-t border-white/10" />
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsHeroMoreOpen(false);
+                            setInsightsInitialTab('checked_in');
+                            navigateTab('insights');
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <PieChart className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Live Insights</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsHeroMoreOpen(false);
+                            navigateTab('history');
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <History className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Service History</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsHeroMoreOpen(false);
+                            setProgramOutlineServiceId(
+                              currentService?.id && !isPlaceholderServiceId(currentService.id)
+                                ? currentService.id
+                                : null
+                            );
+                            navigateTab('programs');
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Programs &amp; Outlines</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsHeroMoreOpen(false);
+                            navigateTab('calendar');
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <CalendarIcon className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Year Calendar</span>
+                        </button>
+
+                        <div className="my-1.5 border-t border-white/10" />
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setIsHeroMoreOpen(false);
+                            setIsExportModalOpen(true);
+                          }}
+                          className="w-full px-3.5 py-2 flex items-center gap-2.5 text-xs font-semibold text-white hover:bg-white/10 transition-colors cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5 text-[#8C7DFF] shrink-0" aria-hidden="true" />
+                          <span>Export Attendance CSV</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 

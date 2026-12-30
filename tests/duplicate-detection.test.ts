@@ -222,4 +222,122 @@ describe('Duplicate Detection for Membership & Visitation Registration', () => {
     expect(repeatVis.status).toBe(409);
     expect(repeatVis.body.code).toBe('DUPLICATE_VISITOR');
   });
+
+  it('blocks duplicate phone accounts in the same church, allows them across different churches, and disambiguates login safely', async () => {
+    const sharedPhone = '+233245550011';
+    const localSharedPhone = '0245 550 011';
+
+    // Create Church A and Church B with the SAME founder phone number (distinct emails)
+    const churchARes = await request(app).post('/api/auth/register-organisation').send({
+      organizationName: 'Grace Chapel Alpha',
+      orgType: 'church',
+      adminFirstName: 'Daniel',
+      adminLastName: 'Mensah',
+      email: 'pastor.alpha@example.com',
+      phone: sharedPhone,
+      password: 'SharedPassword!1',
+    });
+    expect(churchARes.status).toBe(201);
+    const churchA = churchARes.body.organization;
+    expect(churchA?.id).toBeTruthy();
+
+    const churchBRes = await request(app).post('/api/auth/register-organisation').send({
+      organizationName: 'Hope Assembly Beta',
+      orgType: 'church',
+      adminFirstName: 'Daniel',
+      adminLastName: 'Mensah',
+      email: 'pastor.beta@example.com',
+      phone: localSharedPhone,
+      password: 'SharedPassword!1',
+    });
+    expect(churchBRes.status).toBe(201);
+    const churchB = churchBRes.body.organization;
+    expect(churchB?.id).toBeTruthy();
+    expect(churchB.id).not.toBe(churchA.id);
+
+    // Same phone inside Church A MUST be blocked (409)
+    const dupInChurchA = await request(app).post('/api/auth/register').send({
+      firstName: 'Duplicate',
+      lastName: 'Member',
+      email: 'dup.alpha@example.com',
+      phone: localSharedPhone,
+      password: 'MemberPassword!1',
+      organizationId: churchA.id,
+    });
+    expect(dupInChurchA.status).toBe(409);
+    expect(dupInChurchA.body.code).toBe('DUPLICATE_CREDENTIAL');
+
+    // Member self-registration with a shared member phone across Church A and Church B succeeds
+    const memberPhone = '+233207778899';
+    const memARes = await request(app).post('/api/auth/register').send({
+      firstName: 'Akosua',
+      lastName: 'Boateng',
+      email: 'akosua.a@example.com',
+      phone: memberPhone,
+      password: 'AlphaOnlyPassword!1',
+      organizationId: churchA.id,
+    });
+    expect(memARes.status).toBe(201);
+
+    const memBRes = await request(app).post('/api/auth/register').send({
+      firstName: 'Akosua',
+      lastName: 'Boateng',
+      email: 'akosua.b@example.com',
+      phone: memberPhone,
+      password: 'BetaOnlyPassword!2',
+      organizationId: churchB.id,
+    });
+    expect(memBRes.status).toBe(201);
+
+    // Wrong password on shared founder phone MUST return 401 and MUST NOT leak churches list
+    const wrongPassLogin = await request(app).post('/api/auth/login').send({
+      identifier: sharedPhone,
+      password: 'WrongPassword!9',
+    });
+    expect(wrongPassLogin.status).toBe(401);
+    expect(wrongPassLogin.body.organizations).toBeUndefined();
+
+    // Matching password on BOTH churches without org scope returns 409 MULTIPLE_ORGANIZATIONS
+    const ambiguousLogin = await request(app).post('/api/auth/login').send({
+      identifier: sharedPhone,
+      password: 'SharedPassword!1',
+    });
+    expect(ambiguousLogin.status).toBe(409);
+    expect(ambiguousLogin.body.code).toBe('MULTIPLE_ORGANIZATIONS');
+    expect(Array.isArray(ambiguousLogin.body.organizations)).toBe(true);
+    const returnedOrgIds = ambiguousLogin.body.organizations.map((o: any) => o.id);
+    expect(returnedOrgIds).toContain(churchA.id);
+    expect(returnedOrgIds).toContain(churchB.id);
+    // Ensure only safe minimal org metadata is returned
+    for (const orgSummary of ambiguousLogin.body.organizations) {
+      expect(Object.keys(orgSummary).sort()).toEqual(['id', 'name', 'slug']);
+    }
+
+    // Specifying organizationId signs directly into Church A
+    const loginChurchA = await request(app).post('/api/auth/login').send({
+      identifier: localSharedPhone,
+      password: 'SharedPassword!1',
+      organizationId: churchA.id,
+    });
+    expect(loginChurchA.status).toBe(200);
+    expect(loginChurchA.body.organizationId.toLowerCase()).toBe(churchA.id.toLowerCase());
+
+    // Specifying organizationSlug signs directly into Church B
+    const loginChurchB = await request(app).post('/api/auth/login').send({
+      identifier: sharedPhone,
+      password: 'SharedPassword!1',
+      organizationSlug: churchB.slug,
+    });
+    expect(loginChurchB.status).toBe(200);
+    expect(loginChurchB.body.organizationId.toLowerCase()).toBe(churchB.id.toLowerCase());
+
+    // Distinct password on shared member phone signs straight into the matching church without prompt
+    const uniquePassLogin = await request(app).post('/api/auth/login').send({
+      identifier: memberPhone,
+      password: 'BetaOnlyPassword!2',
+    });
+    expect(uniquePassLogin.status).toBe(200);
+    expect(uniquePassLogin.body.organizationId.toLowerCase()).toBe(churchB.id.toLowerCase());
+  });
 });
+

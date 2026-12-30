@@ -4297,7 +4297,8 @@ var PlatformStore = class {
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : "";
     const cleanPhone = params.phoneE164 ? normalizePhone(params.phoneE164) : "";
     const digitsOnly = cleanPhone.replace(/\D/g, "");
-    const authEmail = cleanEmail || (digitsOnly ? `phone-${digitsOnly}@members.ekklesphere.local` : "");
+    const orgToken = params.organizationId ? params.organizationId.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) : "";
+    const authEmail = cleanEmail || (digitsOnly ? orgToken ? `phone-${digitsOnly}-${orgToken}@members.ekklesphere.local` : `phone-${digitsOnly}@members.ekklesphere.local` : "");
     if (!authEmail) return null;
     const userMetadata = {
       full_name: params.fullName,
@@ -4399,7 +4400,9 @@ var PlatformStore = class {
     const cleanEmail = cred.email ? cred.email.trim().toLowerCase() : "";
     if (cleanEmail) return cleanEmail;
     const digitsOnly = (cred.phoneE164 || "").replace(/\D/g, "");
-    return digitsOnly ? `phone-${digitsOnly}@members.ekklesphere.local` : "";
+    if (!digitsOnly) return "";
+    const orgToken = cred.organizationId ? cred.organizationId.toLowerCase().replace(/[^a-z0-9]/g, "").slice(0, 12) : "";
+    return orgToken ? `phone-${digitsOnly}-${orgToken}@members.ekklesphere.local` : `phone-${digitsOnly}@members.ekklesphere.local`;
   }
   async verifyPasswordViaSupabaseAuth(authEmail, password) {
     const cleanEmail = (authEmail || "").trim().toLowerCase();
@@ -4501,7 +4504,13 @@ var PlatformStore = class {
       const lookupFilters = [`id.eq.${resolvedId}`];
       if (normalizedEmail) lookupFilters.push(`email.ilike.${normalizedEmail}`);
       if (normalizedUsername) lookupFilters.push(`username.ilike.${normalizedUsername}`);
-      if (normalizedPhone) lookupFilters.push(`phone_e164.eq.${normalizedPhone}`);
+      if (normalizedPhone) {
+        if (cleanOrgId && UUID_REGEX2.test(cleanOrgId)) {
+          lookupFilters.push(`and(organization_id.eq.${cleanOrgId},phone_e164.eq.${normalizedPhone})`);
+        } else {
+          lookupFilters.push(`and(organization_id.is.null,phone_e164.eq.${normalizedPhone})`);
+        }
+      }
       const { data: existingRow } = await sb.from("account_credentials").select("id, auth_user_id").or(lookupFilters.join(",")).limit(1).maybeSingle();
       if (existingRow?.id) {
         resolvedId = String(existingRow.id);
@@ -4596,7 +4605,9 @@ var PlatformStore = class {
       const sameUsername = Boolean(
         record.username && existing.username && existing.username.toLowerCase() === record.username
       );
-      const samePhone = Boolean(record.phoneE164 && existing.phoneE164 && existing.phoneE164 === record.phoneE164);
+      const samePhone = Boolean(
+        record.phoneE164 && existing.phoneE164 && existing.phoneE164 === record.phoneE164 && (existing.organizationId || "").toLowerCase() === cleanOrgId
+      );
       if (existingKey === record.id || sameEmail || sameUsername || samePhone) {
         this.userCredentials.delete(existingKey);
         this.tempPasswordByCredId.delete(existingKey);
@@ -4615,6 +4626,7 @@ var PlatformStore = class {
     const cleanEmail = params.email ? params.email.trim().toLowerCase() : "";
     const cleanPhone = params.phoneE164 ? normalizePhone(params.phoneE164) : "";
     const cleanMemberId = params.memberId ? params.memberId.trim() : "";
+    const cleanOrgId = params.organizationId ? params.organizationId.trim().toLowerCase() : "";
     const sb = this.activeSupabase;
     if (sb) {
       const orFilters = [];
@@ -4629,7 +4641,11 @@ var PlatformStore = class {
         orFilters.push(`email.ilike.${cleanEmail}`);
       }
       if (cleanPhone) {
-        orFilters.push(`phone_e164.eq.${cleanPhone}`);
+        if (cleanOrgId && UUID_REGEX2.test(cleanOrgId)) {
+          orFilters.push(`and(organization_id.eq.${cleanOrgId},phone_e164.eq.${cleanPhone})`);
+        } else {
+          orFilters.push(`phone_e164.eq.${cleanPhone}`);
+        }
       }
       if (orFilters.length > 0) {
         const { data: row, error } = await sb.from("account_credentials").select("*").or(orFilters.join(",")).limit(1).maybeSingle();
@@ -4671,7 +4687,8 @@ var PlatformStore = class {
       if (cleanEmail && cred.email && cred.email.toLowerCase() === cleanEmail) {
         return cred;
       }
-      if (cleanPhone && cred.phoneE164 && cred.phoneE164 === cleanPhone) {
+      const phoneOrgMatches = !cleanOrgId || (cred.organizationId || "").toLowerCase() === cleanOrgId;
+      if (cleanPhone && cred.phoneE164 && cred.phoneE164 === cleanPhone && phoneOrgMatches) {
         return cred;
       }
     }
@@ -4691,6 +4708,7 @@ var PlatformStore = class {
     }
     const existing = await this.findCredentialByContactOrMember({
       memberId: params.memberId,
+      organizationId: params.organizationId,
       email: cleanEmail || void 0,
       phoneE164: cleanPhone || void 0
     });
@@ -4989,7 +5007,13 @@ var PlatformStore = class {
       const orFilters = [];
       if (email) orFilters.push(`email.ilike.${email}`);
       if (username) orFilters.push(`username.ilike.${username}`);
-      if (phoneE164) orFilters.push(`phone_e164.eq.${phoneE164}`);
+      if (phoneE164) {
+        if (cleanOrgId && UUID_REGEX2.test(cleanOrgId)) {
+          orFilters.push(`and(organization_id.eq.${cleanOrgId},phone_e164.eq.${phoneE164})`);
+        } else {
+          orFilters.push(`phone_e164.eq.${phoneE164}`);
+        }
+      }
       if (orFilters.length > 0) {
         const { data: rows, error } = await this.supabase.from("account_credentials").select("*").or(orFilters.join(",")).limit(5);
         if (error) {
@@ -5026,7 +5050,7 @@ var PlatformStore = class {
       }
     } else {
       for (const c of this.userCredentials.values()) {
-        const matches = email && c.email && c.email.toLowerCase() === email || username && c.username && c.username.toLowerCase() === username || phoneE164 && c.phoneE164 && c.phoneE164 === phoneE164;
+        const matches = email && c.email && c.email.toLowerCase() === email || username && c.username && c.username.toLowerCase() === username || phoneE164 && c.phoneE164 && c.phoneE164 === phoneE164 && (c.organizationId || "").toLowerCase() === cleanOrgId;
         if (matches) {
           if (c.isCreator || c.organizationId && c.organizationId.toLowerCase() !== cleanOrgId) {
             const err = new Error(
@@ -5331,7 +5355,7 @@ var PlatformStore = class {
       }
     };
   }
-  async authenticateWithCredentials(rawIdentifier, rawPassword, ipAddress) {
+  async authenticateWithCredentials(rawIdentifier, rawPassword, ipAddress, options) {
     this.assertDatabaseAvailable();
     const identifier = (rawIdentifier || "").trim();
     const password = (rawPassword || "").trim();
@@ -5343,8 +5367,32 @@ var PlatformStore = class {
     }
     const lowerId = identifier.toLowerCase();
     const normalizedPhone = normalizePhone(identifier);
+    let scopedOrgId = "";
+    const requestedOrgId = (options?.organizationId || "").trim().toLowerCase();
+    const requestedOrgSlug = (options?.organizationSlug || "").trim().toLowerCase();
+    if (requestedOrgId && UUID_REGEX2.test(requestedOrgId)) {
+      scopedOrgId = requestedOrgId;
+    } else if (requestedOrgSlug) {
+      const orgs = await this.listOrganisations();
+      const matchedOrg = orgs.find((o) => o.slug.toLowerCase() === requestedOrgSlug);
+      if (matchedOrg) {
+        scopedOrgId = matchedOrg.id.toLowerCase();
+      } else {
+        await this.recordAuthAuditEvent({
+          identifier,
+          eventType: "login_failed",
+          ipAddress,
+          success: false,
+          reason: "organization_not_found"
+        });
+        const err = new Error("Invalid email/username or password.");
+        err.code = "INVALID_CREDENTIALS";
+        err.status = 401;
+        throw err;
+      }
+    }
     const sb = this.activeSupabase;
-    let foundCred;
+    let candidates = [];
     if (sb) {
       const hasPostgrestDelimiters = /[,():]/.test(lowerId);
       const safeId = lowerId.replace(/"/g, "");
@@ -5352,7 +5400,11 @@ var PlatformStore = class {
       if (normalizedPhone) {
         orFilters.push(`phone_e164.eq.${normalizedPhone}`);
       }
-      const { data: credRow, error: credQueryErr } = await sb.from("account_credentials").select("*").or(orFilters.join(",")).limit(1).maybeSingle();
+      let credQuery = sb.from("account_credentials").select("*").or(orFilters.join(","));
+      if (scopedOrgId) {
+        credQuery = credQuery.eq("organization_id", scopedOrgId);
+      }
+      const { data: credRows, error: credQueryErr } = await credQuery.limit(25);
       if (credQueryErr) {
         const queryErr = new Error(
           `Failed to verify credentials against Supabase: ${credQueryErr.message}`
@@ -5361,31 +5413,36 @@ var PlatformStore = class {
         queryErr.code = "SUPABASE_QUERY_ERROR";
         throw queryErr;
       }
-      if (credRow && (credRow.auth_user_id || credRow.password_hash && credRow.password_salt)) {
-        const isCreator = Boolean(
-          credRow.is_creator || credRow.role === "creator" || credRow.role === "super_admin"
-        );
-        foundCred = {
-          id: String(credRow.id),
-          memberId: credRow.member_id ? String(credRow.member_id) : void 0,
-          authUserId: credRow.auth_user_id ? String(credRow.auth_user_id) : void 0,
-          email: credRow.email ? String(credRow.email).toLowerCase() : void 0,
-          username: credRow.username ? String(credRow.username).toLowerCase() : void 0,
-          phoneE164: credRow.phone_e164 ? String(credRow.phone_e164) : void 0,
-          passwordHash: credRow.password_hash ? String(credRow.password_hash) : "",
-          passwordSalt: credRow.password_salt ? String(credRow.password_salt) : "",
-          role: mapCredentialRoleToChurchRole(credRow.role, isCreator),
-          organizationId: String(credRow.organization_id || "").toLowerCase(),
-          name: String(credRow.full_name || "Member"),
-          isCreator,
-          status: credRow.status || "active",
-          mustChangePassword: Boolean(credRow.must_change_password),
-          passwordUpdatedAt: credRow.password_updated_at ? String(credRow.password_updated_at) : null,
-          failedAttempts: Number(credRow.failed_attempts || 0),
-          lockedUntil: credRow.locked_until ? String(credRow.locked_until) : null,
-          createdAt: credRow.created_at ? String(credRow.created_at) : void 0
-        };
-      } else {
+      if (Array.isArray(credRows)) {
+        for (const credRow of credRows) {
+          if (credRow && (credRow.auth_user_id || credRow.password_hash && credRow.password_salt)) {
+            const isCreator = Boolean(
+              credRow.is_creator || credRow.role === "creator" || credRow.role === "super_admin"
+            );
+            candidates.push({
+              id: String(credRow.id),
+              memberId: credRow.member_id ? String(credRow.member_id) : void 0,
+              authUserId: credRow.auth_user_id ? String(credRow.auth_user_id) : void 0,
+              email: credRow.email ? String(credRow.email).toLowerCase() : void 0,
+              username: credRow.username ? String(credRow.username).toLowerCase() : void 0,
+              phoneE164: credRow.phone_e164 ? String(credRow.phone_e164) : void 0,
+              passwordHash: credRow.password_hash ? String(credRow.password_hash) : "",
+              passwordSalt: credRow.password_salt ? String(credRow.password_salt) : "",
+              role: mapCredentialRoleToChurchRole(credRow.role, isCreator),
+              organizationId: String(credRow.organization_id || "").toLowerCase(),
+              name: String(credRow.full_name || "Member"),
+              isCreator,
+              status: credRow.status || "active",
+              mustChangePassword: Boolean(credRow.must_change_password),
+              passwordUpdatedAt: credRow.password_updated_at ? String(credRow.password_updated_at) : null,
+              failedAttempts: Number(credRow.failed_attempts || 0),
+              lockedUntil: credRow.locked_until ? String(credRow.locked_until) : null,
+              createdAt: credRow.created_at ? String(credRow.created_at) : void 0
+            });
+          }
+        }
+      }
+      if (candidates.length === 0) {
         const envEmail = (process.env.CREATOR_EMAIL || "").trim().toLowerCase();
         const envPass = (process.env.CREATOR_PASSWORD || "").trim();
         const envUsername = (process.env.CREATOR_USERNAME || "").trim().toLowerCase();
@@ -5400,7 +5457,7 @@ var PlatformStore = class {
             password: envPass,
             organizationId: process.env.CREATOR_ORGANIZATION_ID && UUID_REGEX2.test(process.env.CREATOR_ORGANIZATION_ID.trim()) ? process.env.CREATOR_ORGANIZATION_ID.trim().toLowerCase() : ""
           });
-          foundCred = {
+          candidates.push({
             id: bootstrapped.user.id,
             organizationId: bootstrapped.user.organizationId,
             email: bootstrapped.user.email,
@@ -5415,7 +5472,7 @@ var PlatformStore = class {
             mustChangePassword: false,
             failedAttempts: 0,
             lockedUntil: null
-          };
+          });
         }
       }
     } else {
@@ -5424,12 +5481,14 @@ var PlatformStore = class {
         const matchUsername = cred.username && cred.username.toLowerCase() === lowerId;
         const matchPhone = cred.phoneE164 && (cred.phoneE164 === normalizedPhone || cred.phoneE164 === identifier);
         if (matchEmail || matchUsername || matchPhone) {
-          foundCred = cred;
-          break;
+          candidates.push(cred);
         }
       }
     }
-    if (!foundCred) {
+    if (scopedOrgId) {
+      candidates = candidates.filter((c) => (c.organizationId || "").toLowerCase() === scopedOrgId);
+    }
+    if (candidates.length === 0) {
       await this.recordAuthAuditEvent({
         identifier,
         eventType: "login_failed",
@@ -5442,77 +5501,163 @@ var PlatformStore = class {
       err.status = 401;
       throw err;
     }
-    if (foundCred.lockedUntil) {
-      const lockedUntilMs = new Date(foundCred.lockedUntil).getTime();
-      if (!Number.isNaN(lockedUntilMs) && lockedUntilMs > Date.now()) {
-        const retryAfterSeconds = Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 1e3));
+    const verifyCandidatePassword = async (candidate) => {
+      let matched = false;
+      let verifiedAuthUserId2 = candidate.authUserId;
+      if (sb) {
+        const authEmail = await this.resolveAuthEmailForCredential(candidate);
+        if (authEmail) {
+          const sbAuthRes = await this.verifyPasswordViaSupabaseAuth(authEmail, password);
+          if (sbAuthRes.matched) {
+            matched = true;
+            verifiedAuthUserId2 = sbAuthRes.authUserId || verifiedAuthUserId2;
+            if (candidate.passwordHash || candidate.passwordSalt || !candidate.authUserId) {
+              await this.scrubLegacyPasswordHashes(candidate.id, verifiedAuthUserId2);
+            }
+          }
+        }
+        if (!matched && candidate.passwordHash && candidate.passwordSalt) {
+          const legacyValid = verifyPassword(password, candidate.passwordHash, candidate.passwordSalt);
+          if (legacyValid) {
+            matched = true;
+            try {
+              const syncedId = await this.syncUserToSupabaseAuth({
+                existingAuthUserId: candidate.authUserId,
+                email: candidate.email,
+                phoneE164: candidate.phoneE164,
+                password,
+                fullName: candidate.name,
+                organizationId: candidate.organizationId || void 0,
+                role: candidate.role,
+                isCreator: candidate.isCreator,
+                memberId: candidate.memberId
+              });
+              if (syncedId) {
+                verifiedAuthUserId2 = syncedId;
+                await this.scrubLegacyPasswordHashes(candidate.id, syncedId);
+              }
+            } catch (syncErr) {
+              console.warn("[Ekklesphere Auth Migration] Deferred Auth sync warning:", syncErr?.message);
+            }
+          }
+        }
+      } else {
+        matched = verifyPassword(password, candidate.passwordHash, candidate.passwordSalt);
+      }
+      return { matched, authUserId: verifiedAuthUserId2 };
+    };
+    let foundCred;
+    let passwordMatches = false;
+    let verifiedAuthUserId;
+    if (candidates.length > 1) {
+      const passwordMatchedCandidates = [];
+      for (const candidate of candidates) {
+        if (candidate.status !== "active") continue;
+        if (candidate.lockedUntil) {
+          const lockedUntilMs = new Date(candidate.lockedUntil).getTime();
+          if (!Number.isNaN(lockedUntilMs) && lockedUntilMs > Date.now()) {
+            continue;
+          }
+          candidate.failedAttempts = 0;
+          candidate.lockedUntil = null;
+        }
+        const check = await verifyCandidatePassword(candidate);
+        if (check.matched) {
+          passwordMatchedCandidates.push({ cred: candidate, authUserId: check.authUserId });
+        }
+      }
+      if (passwordMatchedCandidates.length === 0) {
         await this.recordAuthAuditEvent({
-          organizationId: foundCred.organizationId,
-          accountId: foundCred.id,
           identifier,
-          eventType: "login_locked",
+          eventType: "login_failed",
           ipAddress,
           success: false,
-          reason: `locked_for_${retryAfterSeconds}s`
+          reason: "password_mismatch_multi_org"
         });
-        const err = new Error(
-          `Too many failed login attempts. Account is temporarily locked. Try again in ${Math.ceil(retryAfterSeconds / 60)} minute(s).`
-        );
-        err.code = "ACCOUNT_LOCKED";
-        err.status = 429;
-        err.retryAfterSeconds = retryAfterSeconds;
+        const err = new Error("Invalid email/username or password.");
+        err.code = "INVALID_CREDENTIALS";
+        err.status = 401;
         throw err;
       }
-      foundCred.failedAttempts = 0;
-      foundCred.lockedUntil = null;
-    }
-    if (foundCred.status !== "active") {
-      const err = new Error("Account is inactive or suspended. Contact your church administrator.");
-      err.code = "ACCOUNT_INACTIVE";
-      err.status = 403;
-      throw err;
-    }
-    let passwordMatches = false;
-    let verifiedAuthUserId = foundCred.authUserId;
-    if (sb) {
-      const authEmail = await this.resolveAuthEmailForCredential(foundCred);
-      if (authEmail) {
-        const sbAuthRes = await this.verifyPasswordViaSupabaseAuth(authEmail, password);
-        if (sbAuthRes.matched) {
-          passwordMatches = true;
-          verifiedAuthUserId = sbAuthRes.authUserId || verifiedAuthUserId;
-          if (foundCred.passwordHash || foundCred.passwordSalt || !foundCred.authUserId) {
-            await this.scrubLegacyPasswordHashes(foundCred.id, verifiedAuthUserId);
-          }
-        }
-      }
-      if (!passwordMatches && foundCred.passwordHash && foundCred.passwordSalt) {
-        const legacyValid = verifyPassword(password, foundCred.passwordHash, foundCred.passwordSalt);
-        if (legacyValid) {
-          passwordMatches = true;
-          try {
-            const syncedId = await this.syncUserToSupabaseAuth({
-              existingAuthUserId: foundCred.authUserId,
-              email: foundCred.email,
-              phoneE164: foundCred.phoneE164,
-              password,
-              fullName: foundCred.name,
-              organizationId: foundCred.organizationId || void 0,
-              role: foundCred.role,
-              isCreator: foundCred.isCreator,
-              memberId: foundCred.memberId
+      if (passwordMatchedCandidates.length > 1) {
+        const allOrgs = await this.listOrganisations();
+        const orgMap = new Map(allOrgs.map((o) => [o.id.toLowerCase(), o]));
+        const seenOrgIds = /* @__PURE__ */ new Set();
+        const matchingOrgs = [];
+        for (const item of passwordMatchedCandidates) {
+          const oid = (item.cred.organizationId || "").toLowerCase();
+          if (!oid || seenOrgIds.has(oid)) continue;
+          seenOrgIds.add(oid);
+          const org = orgMap.get(oid);
+          if (org && org.status !== "suspended" && org.status !== "archived") {
+            matchingOrgs.push({
+              id: org.id,
+              name: org.name,
+              slug: org.slug
             });
-            if (syncedId) {
-              verifiedAuthUserId = syncedId;
-              await this.scrubLegacyPasswordHashes(foundCred.id, syncedId);
-            }
-          } catch (syncErr) {
-            console.warn("[Ekklesphere Auth Migration] Deferred Auth sync warning:", syncErr?.message);
           }
         }
+        if (matchingOrgs.length > 1) {
+          const err = new Error(
+            "This phone number is linked to multiple churches. Please select which church to sign in to."
+          );
+          err.code = "MULTIPLE_ORGANIZATIONS";
+          err.status = 409;
+          err.organizations = matchingOrgs;
+          throw err;
+        }
+        if (matchingOrgs.length === 1) {
+          const onlyMatch = passwordMatchedCandidates.find(
+            (item) => (item.cred.organizationId || "").toLowerCase() === matchingOrgs[0].id.toLowerCase()
+          ) || passwordMatchedCandidates[0];
+          foundCred = onlyMatch.cred;
+          verifiedAuthUserId = onlyMatch.authUserId;
+          passwordMatches = true;
+        } else {
+          foundCred = passwordMatchedCandidates[0].cred;
+          verifiedAuthUserId = passwordMatchedCandidates[0].authUserId;
+          passwordMatches = true;
+        }
+      } else {
+        foundCred = passwordMatchedCandidates[0].cred;
+        verifiedAuthUserId = passwordMatchedCandidates[0].authUserId;
+        passwordMatches = true;
       }
     } else {
-      passwordMatches = verifyPassword(password, foundCred.passwordHash, foundCred.passwordSalt);
+      foundCred = candidates[0];
+      if (foundCred.lockedUntil) {
+        const lockedUntilMs = new Date(foundCred.lockedUntil).getTime();
+        if (!Number.isNaN(lockedUntilMs) && lockedUntilMs > Date.now()) {
+          const retryAfterSeconds = Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 1e3));
+          await this.recordAuthAuditEvent({
+            organizationId: foundCred.organizationId,
+            accountId: foundCred.id,
+            identifier,
+            eventType: "login_locked",
+            ipAddress,
+            success: false,
+            reason: `locked_for_${retryAfterSeconds}s`
+          });
+          const err = new Error(
+            `Too many failed login attempts. Account is temporarily locked. Try again in ${Math.ceil(retryAfterSeconds / 60)} minute(s).`
+          );
+          err.code = "ACCOUNT_LOCKED";
+          err.status = 429;
+          err.retryAfterSeconds = retryAfterSeconds;
+          throw err;
+        }
+        foundCred.failedAttempts = 0;
+        foundCred.lockedUntil = null;
+      }
+      if (foundCred.status !== "active") {
+        const err = new Error("Account is inactive or suspended. Contact your church administrator.");
+        err.code = "ACCOUNT_INACTIVE";
+        err.status = 403;
+        throw err;
+      }
+      const check = await verifyCandidatePassword(foundCred);
+      passwordMatches = check.matched;
+      verifiedAuthUserId = check.authUserId;
     }
     const distributedRateKey = `login:${foundCred.id}`;
     if (!passwordMatches) {
@@ -5671,38 +5816,6 @@ var PlatformStore = class {
       throw err;
     }
     const normalizedPhone = normalizePhone(phone);
-    if (this.supabase) {
-      const orFilters = [];
-      if (email) orFilters.push(`email.ilike.${email}`);
-      if (normalizedPhone) orFilters.push(`phone_e164.eq.${normalizedPhone}`);
-      if (orFilters.length > 0) {
-        const { data: existingCred, error } = await this.supabase.from("account_credentials").select("id").or(orFilters.join(",")).limit(1).maybeSingle();
-        if (error) {
-          throw new Error(`Failed to verify existing credentials in Supabase: ${error.message}`);
-        }
-        if (existingCred) {
-          const err = new Error("An account with this email or phone already exists. Please log in.");
-          err.code = "DUPLICATE_CREDENTIAL";
-          err.status = 409;
-          throw err;
-        }
-      }
-    } else {
-      for (const cred of this.userCredentials.values()) {
-        if (email && cred.email && cred.email.toLowerCase() === email) {
-          const err = new Error("An account with this email address already exists. Please log in.");
-          err.code = "DUPLICATE_CREDENTIAL";
-          err.status = 409;
-          throw err;
-        }
-        if (normalizedPhone && cred.phoneE164 && cred.phoneE164 === normalizedPhone) {
-          const err = new Error("An account with this phone number already exists. Please log in.");
-          err.code = "DUPLICATE_CREDENTIAL";
-          err.status = 409;
-          throw err;
-        }
-      }
-    }
     const orgs = await this.listOrganisations();
     let targetOrgId = "";
     if (params.organizationId && UUID_REGEX2.test(params.organizationId.trim())) {
@@ -5724,6 +5837,44 @@ var PlatformStore = class {
       err.code = "NO_TENANT_AVAILABLE";
       err.status = 400;
       throw err;
+    }
+    const cleanTargetOrgId = targetOrgId.toLowerCase();
+    if (this.supabase) {
+      const orFilters = [];
+      if (email) orFilters.push(`email.ilike.${email}`);
+      if (normalizedPhone) {
+        orFilters.push(`and(organization_id.eq.${cleanTargetOrgId},phone_e164.eq.${normalizedPhone})`);
+      }
+      if (orFilters.length > 0) {
+        const { data: existingCred, error } = await this.supabase.from("account_credentials").select("id, email, phone_e164").or(orFilters.join(",")).limit(1).maybeSingle();
+        if (error) {
+          throw new Error(`Failed to verify existing credentials in Supabase: ${error.message}`);
+        }
+        if (existingCred) {
+          const emailMatched = Boolean(email && existingCred.email && String(existingCred.email).toLowerCase() === email);
+          const err = new Error(
+            emailMatched ? "An account with this email address already exists. Please log in." : "An account with this phone number already exists in this church. Please log in."
+          );
+          err.code = "DUPLICATE_CREDENTIAL";
+          err.status = 409;
+          throw err;
+        }
+      }
+    } else {
+      for (const cred of this.userCredentials.values()) {
+        if (email && cred.email && cred.email.toLowerCase() === email) {
+          const err = new Error("An account with this email address already exists. Please log in.");
+          err.code = "DUPLICATE_CREDENTIAL";
+          err.status = 409;
+          throw err;
+        }
+        if (normalizedPhone && cred.phoneE164 && cred.phoneE164 === normalizedPhone && (cred.organizationId || "").toLowerCase() === cleanTargetOrgId) {
+          const err = new Error("An account with this phone number already exists in this church. Please log in.");
+          err.code = "DUPLICATE_CREDENTIAL";
+          err.status = 409;
+          throw err;
+        }
+      }
     }
     const member = await this.createMember(
       targetOrgId,
@@ -5827,14 +5978,12 @@ var PlatformStore = class {
     }
     const normalizedPhone = normalizePhone(rawPhone);
     if (this.supabase) {
-      const orFilters = [`email.ilike.${email}`];
-      if (normalizedPhone) orFilters.push(`phone_e164.eq.${normalizedPhone}`);
-      const { data: existingCred, error } = await this.supabase.from("account_credentials").select("id").or(orFilters.join(",")).limit(1).maybeSingle();
+      const { data: existingCred, error } = await this.supabase.from("account_credentials").select("id").ilike("email", email).limit(1).maybeSingle();
       if (error) {
         throw new Error(`Failed to verify existing credentials in Supabase: ${error.message}`);
       }
       if (existingCred) {
-        const err = new Error("An account with this email or phone already exists. Please sign in instead.");
+        const err = new Error("An account with this email address already exists. Please sign in instead.");
         err.code = "DUPLICATE_CREDENTIAL";
         err.status = 409;
         throw err;
@@ -5843,12 +5992,6 @@ var PlatformStore = class {
       for (const cred of this.userCredentials.values()) {
         if (cred.email && cred.email.toLowerCase() === email) {
           const err = new Error("An account with this email address already exists. Please sign in instead.");
-          err.code = "DUPLICATE_CREDENTIAL";
-          err.status = 409;
-          throw err;
-        }
-        if (normalizedPhone && cred.phoneE164 && cred.phoneE164 === normalizedPhone) {
-          const err = new Error("An account with this phone number already exists. Please sign in instead.");
           err.code = "DUPLICATE_CREDENTIAL";
           err.status = 409;
           throw err;
@@ -9852,9 +9995,12 @@ var PlatformStore = class {
         }
       }
       if (nextPhone) {
-        const existingPhoneCred = await this.findCredentialByContactOrMember({ phoneE164: nextPhone });
+        const existingPhoneCred = await this.findCredentialByContactOrMember({
+          organizationId: orgId,
+          phoneE164: nextPhone
+        });
         if (existingPhoneCred && existingPhoneCred.id !== cred?.id && existingPhoneCred.id !== userId) {
-          const err = new Error("That phone number is already linked to another account.");
+          const err = new Error("That phone number is already linked to another account in this church.");
           err.code = "CONTACT_ALREADY_IN_USE";
           err.status = 409;
           throw err;
@@ -15161,7 +15307,9 @@ var PlatformStore = class {
     const sb = this.activeSupabase;
     if (sb) {
       const orFilters = [`email.ilike.${email}`];
-      if (phoneE164) orFilters.push(`phone_e164.eq.${phoneE164}`);
+      if (phoneE164) {
+        orFilters.push(`and(organization_id.eq.${cleanOrgId},phone_e164.eq.${phoneE164})`);
+      }
       const { data: rows, error } = await sb.from("account_credentials").select("*").or(orFilters.join(",")).limit(5);
       if (error) {
         throw new Error(`Failed querying staff credentials in Supabase: ${error.message}`);
@@ -15171,7 +15319,7 @@ var PlatformStore = class {
           const rowOrgId = String(row.organization_id || "").toLowerCase();
           if (row.is_creator || rowOrgId && rowOrgId !== cleanOrgId) {
             const err = new Error(
-              "This email or phone already belongs to another organisation or platform creator."
+              "This email already belongs to another organisation or platform creator."
             );
             err.code = "DUPLICATE_CREDENTIAL";
             err.status = 409;
@@ -15196,7 +15344,7 @@ var PlatformStore = class {
       }
     } else {
       for (const c of this.userCredentials.values()) {
-        const matches = c.email && c.email.toLowerCase() === email || phoneE164 && c.phoneE164 && c.phoneE164 === phoneE164;
+        const matches = c.email && c.email.toLowerCase() === email || phoneE164 && c.phoneE164 && c.phoneE164 === phoneE164 && (c.organizationId || "").toLowerCase() === cleanOrgId;
         if (matches) {
           if (c.isCreator || c.organizationId && c.organizationId.toLowerCase() !== cleanOrgId) {
             const err = new Error(
@@ -15521,7 +15669,9 @@ var PlatformStore = class {
         orFilters.push(`member_id.eq.${targetMember.id}`, `id.eq.${targetMember.id}`);
       }
       if (email) orFilters.push(`email.ilike.${email}`);
-      if (phoneE164) orFilters.push(`phone_e164.eq.${phoneE164}`);
+      if (phoneE164) {
+        orFilters.push(`and(organization_id.eq.${cleanOrgId},phone_e164.eq.${phoneE164})`);
+      }
       if (orFilters.length > 0) {
         const { data: rows, error } = await sb.from("account_credentials").select("*").or(orFilters.join(",")).limit(10);
         if (error) {
@@ -15532,7 +15682,7 @@ var PlatformStore = class {
             const rowOrgId = String(row.organization_id || "").toLowerCase();
             if (row.is_creator || rowOrgId && rowOrgId !== cleanOrgId) {
               const err = new Error(
-                "This email or phone already belongs to another organisation or platform creator."
+                "This email already belongs to another organisation or platform creator."
               );
               err.code = "DUPLICATE_CREDENTIAL";
               err.status = 409;
@@ -15559,7 +15709,7 @@ var PlatformStore = class {
     } else {
       for (const c of this.userCredentials.values()) {
         const sameTargetMember = targetMember && (c.memberId === String(targetMember.id) || c.id === String(targetMember.id));
-        const sameContact = email && c.email && c.email.toLowerCase() === email || phoneE164 && c.phoneE164 && c.phoneE164 === phoneE164;
+        const sameContact = email && c.email && c.email.toLowerCase() === email || phoneE164 && c.phoneE164 && c.phoneE164 === phoneE164 && (c.organizationId || "").toLowerCase() === cleanOrgId;
         if (sameTargetMember || sameContact) {
           if (c.isCreator || c.organizationId && c.organizationId.toLowerCase() !== cleanOrgId) {
             const err = new Error(
@@ -22537,7 +22687,9 @@ var authSessionLimiter = (0, import_express_rate_limit3.default)({
 var loginRequestSchema = import_zod3.z.object({
   identifier: import_zod3.z.string().trim().min(1).max(160).optional(),
   email: import_zod3.z.string().trim().min(1).max(160).optional(),
-  password: import_zod3.z.string().min(1, "Password is required.").max(256)
+  password: import_zod3.z.string().min(1, "Password is required.").max(256),
+  organizationId: import_zod3.z.string().trim().uuid().optional(),
+  organizationSlug: import_zod3.z.string().trim().max(80).optional()
 }).refine((data) => Boolean((data.identifier || data.email || "").trim()), {
   message: "Email, phone, or username is required."
 });
@@ -22729,7 +22881,11 @@ app.post(
       const result = await platformStore.authenticateWithCredentials(
         identifier,
         parsed.data.password,
-        ipAddress
+        ipAddress,
+        {
+          organizationId: parsed.data.organizationId,
+          organizationSlug: parsed.data.organizationSlug
+        }
       );
       return res.status(200).json({
         token: result.token,
@@ -22756,11 +22912,12 @@ app.post(
       if (status === 429 && err?.retryAfterSeconds) {
         res.setHeader("Retry-After", String(err.retryAfterSeconds));
       }
-      const errorType = status === 429 ? "rate_limit_exceeded" : err?.code === "ACCOUNT_INACTIVE" ? "forbidden" : status >= 500 ? "service_unavailable" : "unauthorized";
+      const errorType = status === 429 ? "rate_limit_exceeded" : err?.code === "MULTIPLE_ORGANIZATIONS" ? "multiple_organizations" : err?.code === "ACCOUNT_INACTIVE" ? "forbidden" : status >= 500 ? "service_unavailable" : "unauthorized";
       return res.status(status).json({
         error: errorType,
         code: err?.code || (status >= 500 ? "AUTH_SERVICE_UNAVAILABLE" : "INVALID_CREDENTIALS"),
         message: err?.message || "Authentication failed.",
+        ...Array.isArray(err?.organizations) ? { organizations: err.organizations } : {},
         retryAfterSeconds: err?.retryAfterSeconds
       });
     }

@@ -991,6 +991,8 @@ export interface LandingLeadRecord {
   updatedAt: string;
 }
 
+export type PublicChurchDisplayStatus = 'active' | 'trial' | 'grace_period' | 'expired';
+
 export interface PublicEnrolledChurch {
   id: string;
   name: string;
@@ -998,6 +1000,7 @@ export interface PublicEnrolledChurch {
   logoUrl?: string;
   city?: string;
   country?: string;
+  displayStatus?: PublicChurchDisplayStatus;
 }
 
 export interface PublicLandingOverview {

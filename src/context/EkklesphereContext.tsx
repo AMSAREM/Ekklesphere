@@ -55,6 +55,7 @@ import {
   computeServiceBinaryStatus,
   evaluateServiceCheckInEligibility,
   isPlaceholderServiceId,
+  orderServicesByCurrentOrRecent,
   type ServiceCheckInEligibility,
 } from '../utils/serviceStatus';
 import {
@@ -2747,7 +2748,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const services = React.useMemo<ServiceInstance[]>(() => {
-    return rawServices.map((svc) => {
+    const normalized: ServiceInstance[] = rawServices.map((svc) => {
       if (svc.status === 'cancelled' || svc.status === 'closed') {
         return {
           ...svc,
@@ -2771,6 +2772,10 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         manualClosed: false,
       };
     });
+    return orderServicesByCurrentOrRecent(normalized, {
+      nowMs: serviceClockMs,
+      defaultAllowanceMinutes: systemSettings.dwellTimeMinutes,
+    }).map((entry) => entry.service);
   }, [rawServices, serviceClockMs, systemSettings.dwellTimeMinutes]);
 
   const currentService = React.useMemo(
@@ -4547,23 +4552,16 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const pickDefaultServiceId = (list: ServiceInstance[], prev: string): string => {
       if (list.length === 0) return '';
-      if (list.some((s) => s.id === prev)) return prev;
-      const nowMs = Date.now();
-      const firstLive = list.find(
-        (s) =>
-          computeServiceBinaryStatus({
-            date: s.date,
-            startsAt: s.startsAt,
-            endsAt: s.endsAt,
-            startTimeIso: s.startTimeIso,
-            endTimeIso: s.endTimeIso,
-            allowanceMinutes: s.dwellMinutes ?? systemSettings.dwellTimeMinutes ?? 5,
-            rawStatus:
-              s.status === 'closed' || s.status === 'cancelled' ? s.status : 'active',
-            nowMs,
-          }) === 'live'
-      );
-      return firstLive?.id || list[0].id;
+      const ordered = orderServicesByCurrentOrRecent(list, {
+        nowMs: Date.now(),
+        defaultAllowanceMinutes: systemSettings.dwellTimeMinutes,
+      });
+      const prevEntry = ordered.find((entry) => entry.service.id === prev);
+      // Keep the user's current choice only if it is still live or matches the top recent activity
+      if (prevEntry && (prevEntry.isLive || ordered[0]?.service.id === prev)) {
+        return prev;
+      }
+      return ordered[0]?.service.id || list[0].id;
     };
 
     try {

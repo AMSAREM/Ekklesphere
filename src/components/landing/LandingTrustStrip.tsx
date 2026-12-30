@@ -100,7 +100,7 @@ export const LandingTrustStrip: React.FC<LandingTrustStripProps> = ({
 
   return (
     <section
-      aria-label="Active churches enrolled on Ekklesphere"
+      aria-label="Churches enrolled on Ekklesphere"
       className="border-t border-b border-[#dfd8cc] bg-[#f7f3ec]"
     >
       <div
@@ -132,16 +132,16 @@ export const LandingTrustStrip: React.FC<LandingTrustStripProps> = ({
           <p className="text-sm font-medium text-[#4f5c66]">
             {isLoading ? (
               <>
-                Active churches on <strong className="font-semibold text-[#0b1f33]">Ekklesphere</strong>
+                Churches on <strong className="font-semibold text-[#0b1f33]">Ekklesphere</strong>
               </>
             ) : activeChurches.length > 0 ? (
               <>
-                Active {activeChurches.length === 1 ? 'church' : 'churches'} enrolled on{' '}
+                {activeChurches.length === 1 ? 'Church' : 'Churches'} enrolled on{' '}
                 <strong className="font-semibold text-[#0b1f33]">Ekklesphere</strong>
               </>
             ) : (
               <>
-                Serving active churches on <strong className="font-semibold text-[#0b1f33]">Ekklesphere</strong>
+                Serving churches on <strong className="font-semibold text-[#0b1f33]">Ekklesphere</strong>
               </>
             )}
           </p>

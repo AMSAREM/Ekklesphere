@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import {
   QrCode,
@@ -30,7 +30,11 @@ import { ServiceQrModal } from '../admin/ServiceQrModal';
 import { VisitationCaptureModal } from '../common/VisitationCaptureModal';
 import { VisitorConnectQrModal } from '../common/VisitorConnectQrModal';
 import { parseServiceQrPayload } from '../../utils/serviceQr';
-import { isPlaceholderServiceId } from '../../utils/serviceStatus';
+import {
+  formatServiceActivityOptionLabel,
+  isPlaceholderServiceId,
+  orderServicesByCurrentOrRecent,
+} from '../../utils/serviceStatus';
 import { resolveMemberDepartments } from '../../utils/memberDepartments';
 import { getUsherSeo } from '../../shared/seoConfig';
 import { usePageSeo } from '../../utils/seoManager';
@@ -81,6 +85,24 @@ export const UsherTool: React.FC = () => {
   const [scannedIdInput, setScannedIdInput] = useState('');
   const [isCameraActive, setIsCameraActive] = useState(false);
   const [isServiceQrModalOpen, setIsServiceQrModalOpen] = useState(false);
+  const hasManuallySelectedServiceRef = useRef(false);
+
+  const orderedServices = useMemo(
+    () =>
+      orderServicesByCurrentOrRecent(services, {
+        defaultAllowanceMinutes: systemSettings.dwellTimeMinutes,
+      }),
+    [services, systemSettings.dwellTimeMinutes]
+  );
+
+  const preferredServiceId = orderedServices[0]?.service.id || '';
+
+  useEffect(() => {
+    if (!preferredServiceId || hasManuallySelectedServiceRef.current) return;
+    if (activeServiceId !== preferredServiceId) {
+      setActiveServiceId(preferredServiceId);
+    }
+  }, [preferredServiceId, activeServiceId, setActiveServiceId]);
 
   const isMemberCheckedInForService = (personId: string) =>
     Boolean(currentService.id) &&
@@ -346,16 +368,20 @@ export const UsherTool: React.FC = () => {
         {/* Controls: Service Selector & Network Toggle */}
         <div className="flex flex-wrap items-center gap-2 self-stretch sm:self-auto">
           {/* Service Selector */}
-          {services.length > 0 ? (
+          {orderedServices.length > 0 ? (
             <select
               id="svc-select"
-              value={activeServiceId}
-              onChange={(e) => setActiveServiceId(e.target.value)}
-              className="w-full sm:w-auto sm:max-w-[240px] min-h-[40px] bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] rounded-2xl px-3.5 py-2 text-xs font-bold outline-none focus:ring-2 focus:ring-[#6C5CE7]"
+              aria-label="Select current or recent service activity"
+              value={activeServiceId || preferredServiceId}
+              onChange={(e) => {
+                hasManuallySelectedServiceRef.current = true;
+                setActiveServiceId(e.target.value);
+              }}
+              className="w-full sm:w-auto sm:max-w-[260px] min-h-[40px] bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] rounded-2xl px-3.5 py-2 text-xs font-bold outline-none focus:ring-2 focus:ring-[#6C5CE7]"
             >
-              {services.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}{s.date ? ` (${s.date} · ${s.startsAt})` : ` (${s.startsAt})`}
+              {orderedServices.map((entry) => (
+                <option key={entry.service.id} value={entry.service.id}>
+                  {formatServiceActivityOptionLabel(entry)}
                 </option>
               ))}
             </select>

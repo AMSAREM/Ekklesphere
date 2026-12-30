@@ -238,3 +238,79 @@ export function formatAllowanceDeadline(closesAtIso?: string | null): string | n
   if (Number.isNaN(dt.getTime())) return null;
   return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
+
+export type ServiceActivityBadge = 'LIVE' | 'RECENT' | 'UPCOMING' | '';
+
+export interface OrderedServiceEntry {
+  service: ServiceInstance;
+  isLive: boolean;
+  isUpcoming: boolean;
+  sortMs: number;
+  badge: ServiceActivityBadge;
+}
+
+/**
+ * Orders services so the current live activity always comes first,
+ * followed by the most recent past/today activity (newest first),
+ * then upcoming scheduled activities (soonest first).
+ */
+export function orderServicesByCurrentOrRecent(
+  services: ServiceInstance[],
+  options?: { nowMs?: number; defaultAllowanceMinutes?: number }
+): OrderedServiceEntry[] {
+  const nowMs =
+    typeof options?.nowMs === 'number' && Number.isFinite(options.nowMs)
+      ? options.nowMs
+      : Date.now();
+  const defaultAllowance = options?.defaultAllowanceMinutes ?? 5;
+
+  const enriched = services.map((svc) => {
+    const win = resolveServiceWindow({
+      date: svc.date,
+      startsAt: svc.startsAt,
+      endsAt: svc.endsAt,
+      startTimeIso: svc.startTimeIso,
+      endTimeIso: svc.endTimeIso,
+      allowanceMinutes: svc.dwellMinutes ?? defaultAllowance,
+      rawStatus:
+        svc.status === 'closed' || svc.status === 'cancelled' ? svc.status : 'active',
+      nowMs,
+    });
+    const fallbackDateMs = svc.date ? Date.parse(`${svc.date}T00:00:00`) : 0;
+    const sortMs =
+      win.startMs ?? (Number.isNaN(fallbackDateMs) ? 0 : fallbackDateMs);
+    const isLive = win.status === 'live';
+    const isUpcoming = !isLive && sortMs > nowMs;
+    return { service: svc, isLive, isUpcoming, sortMs };
+  });
+
+  enriched.sort((a, b) => {
+    // 1. Current live activity first
+    if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+    if (a.isLive && b.isLive) return b.sortMs - a.sortMs;
+    // 2. Most recent activity (past/today) next, newest first
+    if (a.isUpcoming !== b.isUpcoming) return a.isUpcoming ? 1 : -1;
+    if (!a.isUpcoming && !b.isUpcoming) return b.sortMs - a.sortMs;
+    // 3. Upcoming activities after, soonest first
+    return a.sortMs - b.sortMs;
+  });
+
+  return enriched.map((entry, idx) => ({
+    ...entry,
+    badge: entry.isLive
+      ? 'LIVE'
+      : idx === 0 && !entry.isUpcoming
+      ? 'RECENT'
+      : entry.isUpcoming
+      ? 'UPCOMING'
+      : '',
+  }));
+}
+
+export function formatServiceActivityOptionLabel(entry: OrderedServiceEntry): string {
+  const { service: s, badge } = entry;
+  const prefix = badge ? `${badge} · ` : '';
+  const when = s.date ? `${s.date} · ${s.startsAt}` : s.startsAt;
+  return `${prefix}${s.name} (${when})`;
+}
+

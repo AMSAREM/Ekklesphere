@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
+import { orderServicesByCurrentOrRecent } from '../../utils/serviceStatus';
 import {
   Home,
   Calendar,
@@ -1166,7 +1167,15 @@ export const MemberApp: React.FC = () => {
     stopAutoProximityRadar,
   ]);
 
-  const eventsList = services.map((svc) => {
+  const orderedServices = useMemo(
+    () =>
+      orderServicesByCurrentOrRecent(services, {
+        defaultAllowanceMinutes: systemSettings.dwellTimeMinutes,
+      }),
+    [services, systemSettings.dwellTimeMinutes]
+  );
+
+  const eventsList = orderedServices.map(({ service: svc, isLive, isUpcoming, badge }) => {
     let parsedDate: Date | null = null;
     if (svc.date && /^\d{4}-\d{2}-\d{2}$/.test(svc.date)) {
       const [y, m, d] = svc.date.split('-').map(Number);
@@ -1203,8 +1212,14 @@ export const MemberApp: React.FC = () => {
       dateDay,
       dateNum,
       title: svc.name,
-      timeVenue: `${ parsedDate ? `${dateNum} · ` : '' }${startTimeStr} – ${endTimeStr}, ${systemSettings.campusName}`,
-      category: svc.status === 'open' ? 'Open Check-In' : 'Scheduled Service',
+      timeVenue: `${parsedDate ? `${dateNum} · ` : ''}${startTimeStr} – ${endTimeStr}, ${systemSettings.campusName}`,
+      category: isLive
+        ? 'Live Now'
+        : badge === 'RECENT'
+        ? 'Most Recent'
+        : isUpcoming
+        ? 'Upcoming Service'
+        : 'Recent Service',
       desc: `${systemSettings.churchName} gathering at ${systemSettings.campusName}.`,
     };
   });

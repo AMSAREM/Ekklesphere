@@ -65,7 +65,7 @@ describe('Landing Page <-> Supabase <-> Creator Console Bridge', () => {
     expect(legacyRes.body.landingConfig?.heroTitle).toBe(res.body.landingConfig.heroTitle);
   });
 
-  it('excludes non-active (trial/suspended/archived) organisations from activeChurches on /api/public/landing-overview', async () => {
+  it('includes trial churches with displayStatus on /api/public/landing-overview, maps license statuses safely, and excludes suspended/archived/revoked orgs', async () => {
     const signupRes = await request(app).post('/api/auth/register-organisation').send({
       organizationName: 'Trial Only Chapel',
       orgType: 'church',
@@ -81,45 +81,112 @@ describe('Landing Page <-> Supabase <-> Creator Console Bridge', () => {
     const trialOrgId = signupRes.body.organization?.id as string;
     expect(trialOrgId).toBeTruthy();
 
-    const beforeRes = await request(app).get('/api/public/landing-overview');
-    expect(beforeRes.status).toBe(200);
-    const beforeNames = (beforeRes.body.activeChurches as Array<{ name: string }>).map((c) => c.name);
-    expect(beforeNames).not.toContain('Trial Only Chapel');
-
-    const activateRes = await request(app)
-      .patch(`/api/console/organisations/${trialOrgId}`)
-      .set('Authorization', `Bearer ${creatorToken}`)
-      .send({ status: 'active' });
-    expect(activateRes.status).toBe(200);
-
-    const afterRes = await request(app).get('/api/public/landing-overview');
-    expect(afterRes.status).toBe(200);
-    const activeChurches = afterRes.body.activeChurches as Array<{
+    type PublicChurchRow = {
       id: string;
       name: string;
       slug: string;
       city?: string;
       country?: string;
+      displayStatus?: string;
       contactEmail?: string;
-    }>;
-    const activated = activeChurches.find((c) => c.id === trialOrgId);
-    expect(activated).toBeDefined();
-    expect(activated?.name).toBe('Trial Only Chapel');
-    expect(activated?.city).toBe('Takoradi');
-    expect(activated?.contactEmail).toBeUndefined();
+      contactPhone?: string;
+      licenseKey?: string;
+      renewalDate?: string;
+      expiresDate?: string;
+    };
 
+    const getChurch = async (): Promise<{ row?: PublicChurchRow; body: any }> => {
+      const res = await request(app).get('/api/public/landing-overview');
+      expect(res.status).toBe(200);
+      const list = res.body.activeChurches as PublicChurchRow[];
+      expect(list.length).toBe(res.body.liveStats.activeChurchesCount);
+      return { row: list.find((c) => c.id === trialOrgId), body: res.body };
+    };
+
+    // Newly signed-up trial church appears with Trial status and zero sensitive fields
+    const initial = await getChurch();
+    expect(initial.row).toBeDefined();
+    expect(initial.row?.name).toBe('Trial Only Chapel');
+    expect(initial.row?.city).toBe('Takoradi');
+    expect(initial.row?.displayStatus).toBe('trial');
+    expect(initial.row?.contactEmail).toBeUndefined();
+    expect(initial.row?.contactPhone).toBeUndefined();
+    expect(initial.row?.licenseKey).toBeUndefined();
+    expect(initial.row?.renewalDate).toBeUndefined();
+    expect(initial.row?.expiresDate).toBeUndefined();
+    expect(JSON.stringify(initial.row)).not.toContain('trial-chapel@example.org');
+
+    // Activating the org while its license is still trial keeps displayStatus as 'trial'
+    const activateRes = await request(app)
+      .patch(`/api/console/organisations/${trialOrgId}`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ status: 'active' });
+    expect(activateRes.status).toBe(200);
+    expect((await getChurch()).row?.displayStatus).toBe('trial');
+
+    // Issuing an active license promotes displayStatus to 'active'
+    const activeLicRes = await request(app)
+      .post('/api/console/licenses/issue')
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({
+        organizationId: trialOrgId,
+        tier: 'grace_starter',
+        billingCycle: 'annual',
+        status: 'active',
+      });
+    expect(activeLicRes.status).toBe(201);
+    expect((await getChurch()).row?.displayStatus).toBe('active');
+
+    // Grace period license maps to 'grace_period'
+    const graceLicRes = await request(app)
+      .post('/api/console/licenses/issue')
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({
+        organizationId: trialOrgId,
+        tier: 'grace_starter',
+        billingCycle: 'annual',
+        status: 'grace_period',
+      });
+    expect(graceLicRes.status).toBe(201);
+    expect((await getChurch()).row?.displayStatus).toBe('grace_period');
+
+    // Expired license maps to 'expired'
+    await platformStore.issueLicense({
+      organizationId: trialOrgId,
+      tier: 'grace_starter',
+      billingCycle: 'annual',
+      status: 'expired',
+    });
+    expect((await getChurch()).row?.displayStatus).toBe('expired');
+
+    // Suspended organisation is excluded
     const suspendRes = await request(app)
       .patch(`/api/console/organisations/${trialOrgId}`)
       .set('Authorization', `Bearer ${creatorToken}`)
       .send({ status: 'suspended' });
     expect(suspendRes.status).toBe(200);
+    expect((await getChurch()).row).toBeUndefined();
 
-    const afterSuspendRes = await request(app).get('/api/public/landing-overview');
-    expect(afterSuspendRes.status).toBe(200);
-    const afterSuspendNames = (afterSuspendRes.body.activeChurches as Array<{ name: string }>).map(
-      (c) => c.name
-    );
-    expect(afterSuspendNames).not.toContain('Trial Only Chapel');
+    // Archived organisation is excluded
+    const archiveRes = await request(app)
+      .patch(`/api/console/organisations/${trialOrgId}`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ status: 'archived' });
+    expect(archiveRes.status).toBe(200);
+    expect((await getChurch()).row).toBeUndefined();
+
+    // Revoked license excludes even an active organisation
+    await request(app)
+      .patch(`/api/console/organisations/${trialOrgId}`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ status: 'active' });
+    await platformStore.issueLicense({
+      organizationId: trialOrgId,
+      tier: 'grace_starter',
+      billingCycle: 'annual',
+      status: 'revoked',
+    });
+    expect((await getChurch()).row).toBeUndefined();
   });
 
   it('reflects Creator Console CMS edits immediately on /api/public/landing-overview', async () => {
