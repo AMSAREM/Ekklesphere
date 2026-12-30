@@ -551,7 +551,18 @@ export function createSmsCreditsRouter(options?: {
       try {
         const orgId = getOrgId(req);
         const userId = getUserId(req);
-        const overview = await smsCreditsStore.getUserOverview(orgId, userId, { orgWide: true });
+        const [overview, settingsRes] = await Promise.all([
+          smsCreditsStore.getUserOverview(orgId, userId, { orgWide: true }),
+          platformStore.getSystemSettings(orgId).catch(() => null),
+        ]);
+        const customSettingsSender =
+          settingsRes?.settings?.smsSenderId &&
+          settingsRes.settings.smsSenderId.trim().toUpperCase() !== 'EKKLESPHERE'
+            ? settingsRes.settings.smsSenderId.trim().toUpperCase().slice(0, 11)
+            : null;
+        if (overview.pool && !overview.pool.defaultSenderId && customSettingsSender) {
+          overview.pool = { ...overview.pool, defaultSenderId: customSettingsSender };
+        }
         return res.status(200).json(overview);
       } catch (err) {
         return handleError(res, err);
@@ -567,8 +578,20 @@ export function createSmsCreditsRouter(options?: {
     async (req: Request, res: Response) => {
       try {
         const orgId = getOrgId(req);
-        const pool = await smsCreditsStore.getPoolSummary(orgId);
-        return res.status(200).json({ pool });
+        const [pool, settingsRes] = await Promise.all([
+          smsCreditsStore.getPoolSummary(orgId),
+          platformStore.getSystemSettings(orgId).catch(() => null),
+        ]);
+        const customSettingsSender =
+          settingsRes?.settings?.smsSenderId &&
+          settingsRes.settings.smsSenderId.trim().toUpperCase() !== 'EKKLESPHERE'
+            ? settingsRes.settings.smsSenderId.trim().toUpperCase().slice(0, 11)
+            : null;
+        const effectivePool =
+          !pool.defaultSenderId && customSettingsSender
+            ? { ...pool, defaultSenderId: customSettingsSender }
+            : pool;
+        return res.status(200).json({ pool: effectivePool });
       } catch (err) {
         return handleError(res, err);
       }

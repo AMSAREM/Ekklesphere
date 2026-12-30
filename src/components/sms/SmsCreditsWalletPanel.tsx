@@ -51,7 +51,7 @@ function makeRequestKey(prefix: string): string {
 }
 
 export const SmsCreditsWalletPanel: React.FC = () => {
-  const { currentUser, showToast } = useEkklesphere();
+  const { currentUser, showToast, refreshSystemSettings } = useEkklesphere();
   const [data, setData] = useState<UserOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -98,6 +98,7 @@ export const SmsCreditsWalletPanel: React.FC = () => {
     text: string;
   } | null>(null);
   const draftSendKeyRef = useRef<string>(makeRequestKey('send'));
+  const senderIdTouchedRef = useRef<boolean>(false);
 
   const token = currentUser?.token || '';
   const headers = useMemo(
@@ -128,7 +129,9 @@ export const SmsCreditsWalletPanel: React.FC = () => {
       const typed = payload as UserOverviewResponse;
       setData(typed);
       const savedSender = typed.pool?.defaultSenderId || '';
-      setSenderId((prev) => prev || savedSender);
+      if (!senderIdTouchedRef.current) {
+        setSenderId(savedSender);
+      }
       setSenderIdDraft(savedSender);
       setSelectedMomoBundleId((prev) =>
         prev && typed.bundles.some((b) => b.id === prev) ? prev : typed.bundles[0]?.id || ''
@@ -189,6 +192,7 @@ export const SmsCreditsWalletPanel: React.FC = () => {
         );
       }
       const nextSender = json.defaultSenderId || '';
+      senderIdTouchedRef.current = false;
       setSenderIdDraft(nextSender);
       setSenderId(nextSender);
       setEditingSenderId(false);
@@ -208,7 +212,7 @@ export const SmsCreditsWalletPanel: React.FC = () => {
             : 'Reverted to platform default Sender ID.'
         );
       }
-      await loadOverview();
+      await Promise.all([loadOverview(), refreshSystemSettings().catch(() => {})]);
     } catch (err: any) {
       showToast(err?.message || 'Unable to save Sender ID.');
     } finally {
@@ -604,12 +608,12 @@ export const SmsCreditsWalletPanel: React.FC = () => {
                         {senderIdStatus?.status === 'approved'
                           ? 'Approved on Arkesel'
                           : senderIdStatus?.status === 'pending'
-                          ? 'Pending Arkesel review'
+                          ? 'Pending Arkesel approval (sends as EKKLESPHERE meanwhile)'
                           : senderIdStatus?.status === 'rejected'
-                          ? 'Rejected by Arkesel'
+                          ? 'Rejected by Arkesel (sends as EKKLESPHERE meanwhile)'
                           : senderIdStatus?.status === 'requires_portal'
-                          ? 'Register on Arkesel dashboard'
-                          : 'Fallback uses platform ID until approved'}
+                          ? 'Needs approval on Arkesel dashboard (sends as EKKLESPHERE meanwhile)'
+                          : 'Uses EKKLESPHERE until approved on Arkesel'}
                       </span>
                       <button
                         type="button"
@@ -736,6 +740,7 @@ export const SmsCreditsWalletPanel: React.FC = () => {
                 maxLength={11}
                 value={senderId}
                 onChange={(e) => {
+                  senderIdTouchedRef.current = true;
                   setSenderId(e.target.value);
                   draftSendKeyRef.current = makeRequestKey('send');
                 }}

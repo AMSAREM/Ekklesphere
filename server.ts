@@ -1953,6 +1953,19 @@ app.put(
         name: req.user?.name,
         ipAddress: getClientIpKey(req),
       });
+      if (sanitizedPatch.smsSenderId !== undefined) {
+        const cleanedSender = String(sanitizedPatch.smsSenderId || '')
+          .replace(/[^A-Za-z0-9 ]/g, '')
+          .trim()
+          .toUpperCase()
+          .slice(0, 11);
+        await smsCreditsStore
+          .updatePoolSettings(req.organizationId!, {
+            defaultSenderId:
+              cleanedSender && cleanedSender !== 'EKKLESPHERE' ? cleanedSender : null,
+          })
+          .catch(() => {});
+      }
       return res.status(200).json({
         success: true,
         ...result,
@@ -2002,6 +2015,19 @@ app.patch(
         name: req.user?.name,
         ipAddress: getClientIpKey(req),
       });
+      if (sanitizedPatch.smsSenderId !== undefined) {
+        const cleanedSender = String(sanitizedPatch.smsSenderId || '')
+          .replace(/[^A-Za-z0-9 ]/g, '')
+          .trim()
+          .toUpperCase()
+          .slice(0, 11);
+        await smsCreditsStore
+          .updatePoolSettings(req.organizationId!, {
+            defaultSenderId:
+              cleanedSender && cleanedSender !== 'EKKLESPHERE' ? cleanedSender : null,
+          })
+          .catch(() => {});
+      }
       return res.status(200).json({
         success: true,
         ...result,
@@ -2206,7 +2232,24 @@ app.post(
       });
     }
 
-    const senderId = parsed.data.senderId.toUpperCase();
+    const requestedTestSender = parsed.data.senderId.trim().toUpperCase();
+    const [orgSmsPoolForTest, testSettingsRes] = await Promise.all([
+      smsCreditsStore.getPoolSummary(req.organizationId!).catch(() => null),
+      platformStore.getSystemSettings(req.organizationId!).catch(() => null),
+    ]);
+    const savedChurchSender = (
+      orgSmsPoolForTest?.defaultSenderId ||
+      (testSettingsRes?.settings?.smsSenderId &&
+      testSettingsRes.settings.smsSenderId.toUpperCase() !== 'EKKLESPHERE'
+        ? testSettingsRes.settings.smsSenderId
+        : '')
+    )
+      .trim()
+      .toUpperCase();
+    const senderId =
+      requestedTestSender && requestedTestSender !== 'EKKLESPHERE'
+        ? requestedTestSender
+        : savedChurchSender || requestedTestSender || 'EKKLESPHERE';
     const dispatchedAt = new Date().toISOString();
     const resolvedArkesel = await platformStore.getResolvedArkeselApiKey(req.organizationId!);
     const arkeselConfigured = Boolean(resolvedArkesel.apiKey);
@@ -2502,19 +2545,30 @@ app.get(
   requireActiveLicense,
   async (req: Request, res: Response) => {
     const baseStatus = getCommunicationGatewayStatus();
-    const [tenantSummary, platformArkesel] = await Promise.all([
+    const [tenantSummary, platformArkesel, orgSmsPool, orgSettingsRes] = await Promise.all([
       platformStore.getTenantGatewayConfigSummary(req.organizationId!),
       platformStore.getResolvedPlatformArkeselConfig().catch(() => null),
+      smsCreditsStore.getPoolSummary(req.organizationId!).catch(() => null),
+      platformStore.getSystemSettings(req.organizationId!).catch(() => null),
     ]);
     const isAdminOrFinance = ['admin', 'finance', 'super_admin', 'creator'].includes(req.user!.role);
     const hasPlatformResellerArkesel = Boolean(
       platformArkesel?.apiKey &&
         (platformArkesel.source === 'platform_saved' || platformArkesel.source === 'platform_env')
     );
+    const effectiveDefaultSmsSenderId = (
+      orgSmsPool?.defaultSenderId ||
+      orgSettingsRes?.settings?.smsSenderId ||
+      baseStatus.defaultSmsSenderId ||
+      'EKKLESPHERE'
+    )
+      .trim()
+      .toUpperCase();
 
     return res.status(200).json({
       success: true,
       ...baseStatus,
+      defaultSmsSenderId: effectiveDefaultSmsSenderId,
       arkeselConfigured: hasPlatformResellerArkesel || tenantSummary.arkeselConfigured,
       arkeselSource: hasPlatformResellerArkesel ? platformArkesel!.source : tenantSummary.arkeselSource,
       arkeselKeyMasked: isAdminOrFinance ? tenantSummary.arkeselKeyMasked : null,
@@ -2683,6 +2737,7 @@ app.post(
           let firstFailureConfigured = true;
           let firstFailureMsg = '';
           let effectiveSenderId = broadcastSenderId;
+          let usedFallbackSenderId = false;
 
           for (const { member, phone } of recipientsWithPhones) {
             const firstName =
@@ -2715,6 +2770,7 @@ app.post(
               message: smsText,
             });
             effectiveSenderId = smsResult.senderId || effectiveSenderId;
+            if (smsResult.usedFallbackSenderId) usedFallbackSenderId = true;
             if (smsResult.ok) {
               anyOk = true;
               totalSent += smsResult.sentCount;
@@ -2763,6 +2819,8 @@ app.post(
             metadata: {
               provider: 'Arkesel SMS',
               senderId: effectiveSenderId,
+              requestedSenderId: broadcastSenderId,
+              usedFallbackSenderId,
               keySource: resolvedArkesel.source,
               audience,
               subject: orgSubject,
@@ -2774,16 +2832,22 @@ app.post(
             ipAddress: getClientIpKey(req),
           });
 
+          const personalizedFallbackNote = usedFallbackSenderId
+            ? ` Sent using approved Sender ID ${effectiveSenderId} (${broadcastSenderId} is pending Arkesel approval).`
+            : '';
           return res.status(200).json({
             success: true,
             channel: 'sms',
             provider: 'Arkesel SMS',
+            senderId: effectiveSenderId,
+            requestedSenderId: broadcastSenderId,
+            usedFallbackSenderId,
             keySource: resolvedArkesel.source,
             creditsUsed: totalCredits,
             pool: poolSummaryAfter,
             sentCount: totalSent,
             matchedMembersCount: targetMembers.length,
-            message: lastMessage || `Sent personalized SMS to ${totalSent} recipient(s).`,
+            message: `${lastMessage || `Sent personalized SMS to ${totalSent} recipient(s).`}${usedFallbackSenderId && !(lastMessage || '').includes('approved Sender ID') ? personalizedFallbackNote : ''}`,
           });
         }
 
@@ -2838,6 +2902,8 @@ app.post(
           metadata: {
             provider: 'Arkesel SMS',
             senderId: smsResult.senderId,
+            requestedSenderId: smsResult.requestedSenderId || broadcastSenderId,
+            usedFallbackSenderId: Boolean(smsResult.usedFallbackSenderId),
             keySource: resolvedArkesel.source,
             audience,
             subject: orgSubject,
@@ -2853,6 +2919,9 @@ app.post(
           success: true,
           channel: 'sms',
           provider: 'Arkesel SMS',
+          senderId: smsResult.senderId,
+          requestedSenderId: smsResult.requestedSenderId || broadcastSenderId,
+          usedFallbackSenderId: Boolean(smsResult.usedFallbackSenderId),
           keySource: resolvedArkesel.source,
           creditsUsed: actualCreditsUsed,
           pool: poolSummaryAfter,
@@ -7984,6 +8053,8 @@ app.post(
       let autoProvisionedCount = 0;
       let resetPasswordCount = 0;
       let totalCreditsUsed = 0;
+      let effectivePilotSenderId = senderId;
+      let usedPilotFallbackSenderId = false;
 
       const deliveries: Array<{
         userId: string;
@@ -8167,6 +8238,8 @@ app.post(
         });
 
         if (smsResult.ok) {
+          effectivePilotSenderId = smsResult.senderId || effectivePilotSenderId;
+          if (smsResult.usedFallbackSenderId) usedPilotFallbackSenderId = true;
           sentCount += 1;
           totalCreditsUsed += credits;
           deliveries.push({
@@ -8211,7 +8284,9 @@ app.post(
           targetId: orgId,
           metadata: {
             provider: 'Arkesel SMS',
-            senderId,
+            senderId: effectivePilotSenderId,
+            requestedSenderId: senderId,
+            usedFallbackSenderId: usedPilotFallbackSenderId,
             keySource: resolvedArkesel.source,
             audience: requestedIds.size > 0 ? 'selected' : audience,
             subject: 'App Pilot Login Credentials',
@@ -8233,11 +8308,16 @@ app.post(
 
       const okStatus = sentCount > 0 || failedCount === 0;
       const responseStatus = okStatus ? 200 : insufficientPoolHit ? 402 : 502;
+      const pilotFallbackNote = usedPilotFallbackSenderId
+        ? ` (${senderId} is pending Arkesel approval, so approved Sender ID ${effectivePilotSenderId} was used).`
+        : '.';
       return res.status(responseStatus).json({
         success: sentCount > 0,
         error: !okStatus && insufficientPoolHit ? 'insufficient_sms_pool' : undefined,
         provider: 'Arkesel SMS',
-        senderId,
+        senderId: effectivePilotSenderId,
+        requestedSenderId: senderId,
+        usedFallbackSenderId: usedPilotFallbackSenderId,
         matchedCount: candidates.length,
         sentCount,
         failedCount,
@@ -8252,7 +8332,7 @@ app.post(
         deliveries,
         message:
           sentCount > 0
-            ? `Sent personalized pilot SMS to ${sentCount} member${sentCount === 1 ? '' : 's'} via Arkesel (${senderId}).`
+            ? `Sent personalized pilot SMS to ${sentCount} member${sentCount === 1 ? '' : 's'} via Arkesel (${effectivePilotSenderId})${pilotFallbackNote}`
             : failedCount > 0
             ? deliveries.find((d) => d.status === 'failed')?.reason ||
               'Arkesel SMS delivery failed for all matched recipients.'

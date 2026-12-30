@@ -527,5 +527,63 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
     expect(testSmsRes.body.requestedSenderId).toBe('GRACECHAPEL');
     expect(testSmsRes.body.senderId).toBe('EKKLESPH');
     expect(testSmsRes.body.pool.availableCredits).toBe(8);
+
+    // PUT /api/system-settings syncs smsSenderId back to SMS pool and /api/communications/status
+    const settingsUpdate = await request(app)
+      .put('/api/system-settings')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ smsSenderId: 'HOPECHAPEL' });
+    expect(settingsUpdate.status).toBe(200);
+
+    const [poolCheck, statusCheck] = await Promise.all([
+      request(app).get('/api/sms-credits/pool').set('Authorization', `Bearer ${adminToken}`),
+      request(app).get('/api/communications/status').set('Authorization', `Bearer ${adminToken}`),
+    ]);
+    expect(poolCheck.status).toBe(200);
+    expect(poolCheck.body.pool.defaultSenderId).toBe('HOPECHAPEL');
+    expect(statusCheck.status).toBe(200);
+    expect(statusCheck.body.defaultSmsSenderId).toBe('HOPECHAPEL');
+
+    // Broadcast & pilot-sms surface fallback Sender ID transparently when custom ID is unregistered
+    await request(app)
+      .patch('/api/sms-credits/pool/sender-id')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ defaultSenderId: 'GRACECHAPEL' });
+
+    const memberRes = await request(app)
+      .post('/api/members')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Kofi',
+        lastName: 'Mensah',
+        phoneE164: '+233245550199',
+      });
+    expect(memberRes.status).toBe(201);
+
+    const broadcastRes = await request(app)
+      .post('/api/communications/broadcast')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        channel: 'sms',
+        audience: 'all',
+        subject: 'Service Update',
+        body: 'Join us this Sunday at 9am!',
+      });
+    expect(broadcastRes.status).toBe(200);
+    expect(broadcastRes.body.usedFallbackSenderId).toBe(true);
+    expect(broadcastRes.body.requestedSenderId).toBe('GRACECHAPEL');
+    expect(broadcastRes.body.senderId).toBe('EKKLESPH');
+    expect(String(broadcastRes.body.message)).toContain('EKKLESPH');
+
+    const pilotRes = await request(app)
+      .post('/api/users/pilot-sms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ audience: 'all_temp_password' });
+    expect(pilotRes.status).toBe(200);
+    expect(pilotRes.body.usedFallbackSenderId).toBe(true);
+    expect(pilotRes.body.requestedSenderId).toBe('GRACECHAPEL');
+    expect(pilotRes.body.senderId).toBe('EKKLESPH');
+    expect(String(pilotRes.body.message)).toContain('GRACECHAPEL');
+    expect(String(pilotRes.body.message)).toContain('EKKLESPH');
   });
 });

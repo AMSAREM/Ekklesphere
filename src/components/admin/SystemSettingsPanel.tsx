@@ -126,6 +126,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
     isSyncingSystemSettings,
     updateSystemSettings,
     resetSystemSettings,
+    refreshSystemSettings,
     communicationStatus,
     arkeselOverview,
     isLoadingArkeselOverview,
@@ -469,6 +470,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
             : 'Reverted to platform default Sender ID.'
         );
       }
+      refreshSystemSettings().catch(() => {});
     } catch (err: any) {
       showToast(err?.message || 'Unable to save Sender ID.');
     } finally {
@@ -2008,9 +2010,14 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
     }
     setIsTestingSms(true);
     try {
+      const effectiveTestSender =
+        assignedSmsPool?.defaultSenderId &&
+        (!formData.smsSenderId || formData.smsSenderId.trim().toUpperCase() === 'EKKLESPHERE')
+          ? assignedSmsPool.defaultSenderId
+          : formData.smsSenderId;
       await sendTestSmsGateway(
         formData.smsGatewayProvider,
-        formData.smsSenderId,
+        effectiveTestSender,
         testSmsRecipientPhone.trim() || formData.contactPhone?.trim() || undefined
       );
     } finally {
