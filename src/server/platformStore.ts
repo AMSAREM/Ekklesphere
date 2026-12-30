@@ -3724,6 +3724,7 @@ class PlatformStore {
       source: 'self_signup',
       contactName: fullName,
       contactEmail: email,
+      contactPhone: normalizedPhone || rawPhone || organisation.contactPhone || undefined,
       plan: trialPlan,
       licenseStatus: license?.status || 'trial',
     }).catch((alertErr) => {
@@ -12215,6 +12216,7 @@ class PlatformStore {
     source: 'self_signup' | 'creator_onboard' | 'lead_conversion';
     contactName?: string;
     contactEmail?: string;
+    contactPhone?: string;
     plan?: string;
     licenseStatus?: string;
     actorEmail?: string;
@@ -12230,10 +12232,14 @@ class PlatformStore {
     const licenseStatusLabel = (params.licenseStatus || org.licenseStatus || 'trial').replace(/_/g, ' ');
     const contactName = (params.contactName || org.contactName || org.seniorPastor || '').trim();
     const contactEmail = (params.contactEmail || org.contactEmail || '').trim().toLowerCase();
-    const contactText =
-      contactName || contactEmail
-        ? ` Contact: ${[contactName, contactEmail ? `<${contactEmail}>` : ''].filter(Boolean).join(' ')}.`
-        : '';
+    const rawContactPhone = (params.contactPhone || org.contactPhone || '').trim().replace(/[\r\n]+/g, ' ');
+    const contactPhone = rawContactPhone ? normalizePhone(rawContactPhone) || rawContactPhone : '';
+    const contactParts = [
+      contactName,
+      contactEmail ? `<${contactEmail}>` : '',
+      contactPhone ? `Tel: ${contactPhone}` : '',
+    ].filter(Boolean);
+    const contactText = contactParts.length > 0 ? ` Contact: ${contactParts.join(' ')}.` : '';
 
     const title =
       params.source === 'self_signup'
@@ -12265,6 +12271,7 @@ class PlatformStore {
       licenseStatus: params.licenseStatus || org.licenseStatus || 'trial',
       contactName: contactName || null,
       contactEmail: contactEmail || null,
+      contactPhone: contactPhone || null,
       actorEmail: params.actorEmail || null,
     };
 
@@ -12340,6 +12347,7 @@ class PlatformStore {
           ...(locationParts.length > 0 ? [`Location: ${locationParts.join(', ')}`] : []),
           ...(contactName ? [`Contact Name: ${contactName}`] : []),
           ...(contactEmail ? [`Contact Email: ${contactEmail}`] : []),
+          ...(contactPhone ? [`Contact Phone: ${contactPhone}`] : []),
           `Timestamp: ${new Date().toISOString()}`,
           '',
           'Open the Creator Console Alerts Triage tab to acknowledge or review this workspace.',
@@ -12364,10 +12372,12 @@ class PlatformStore {
 
       if (arkeselCfg.apiKey && targets.phones.length > 0) {
         const actionShort = params.source === 'self_signup' ? 'signup' : 'onboarded';
-        const smsText = `Ekklesphere: New ${orgTypeLabel} ${actionShort}: ${cleanName}${locationText} (${planLabel}).`.slice(
-          0,
-          160
-        );
+        const phoneSuffix = contactPhone ? ` Call: ${contactPhone}` : '';
+        const prefix = `Ekklesphere: New ${orgTypeLabel} ${actionShort}: `;
+        const details = ` (${planLabel})`;
+        const maxNameBudget = Math.max(12, 160 - prefix.length - phoneSuffix.length - details.length);
+        const nameAndLocation = `${cleanName}${locationText}`.slice(0, maxNameBudget).trim();
+        const smsText = `${prefix}${nameAndLocation}${details}${phoneSuffix}`.slice(0, 160);
         jobs.push(
           sendArkeselSms({
             apiKey: arkeselCfg.apiKey,
@@ -13345,6 +13355,7 @@ class PlatformStore {
       source: 'lead_conversion',
       contactName: lead.fullName || undefined,
       contactEmail: lead.email,
+      contactPhone: lead.phone || organisation.contactPhone || undefined,
       plan: 'grace_starter',
       licenseStatus: issuedLicense?.status || 'trial',
       actorEmail,

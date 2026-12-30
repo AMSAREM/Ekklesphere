@@ -4055,6 +4055,17 @@ export const CreatorsPanel: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                    {alert.alertType === 'new_organisation' &&
+                      typeof alert.metadata?.contactPhone === 'string' &&
+                      alert.metadata.contactPhone.trim() && (
+                        <a
+                          href={`tel:${alert.metadata.contactPhone.trim().replace(/[^\d+]/g, '')}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-bold hover:bg-emerald-100 dark:hover:bg-emerald-500/20"
+                        >
+                          <Phone className="w-3 h-3" />
+                          Call
+                        </a>
+                      )}
                     {alert.alertType === 'new_organisation' && alert.organizationId && (
                       <button
                         type="button"

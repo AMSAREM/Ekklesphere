@@ -6070,6 +6070,7 @@ var PlatformStore = class {
       source: "self_signup",
       contactName: fullName,
       contactEmail: email,
+      contactPhone: normalizedPhone || rawPhone || organisation.contactPhone || void 0,
       plan: trialPlan,
       licenseStatus: license?.status || "trial"
     }).catch((alertErr) => {
@@ -12231,7 +12232,14 @@ var PlatformStore = class {
     const licenseStatusLabel = (params.licenseStatus || org.licenseStatus || "trial").replace(/_/g, " ");
     const contactName = (params.contactName || org.contactName || org.seniorPastor || "").trim();
     const contactEmail = (params.contactEmail || org.contactEmail || "").trim().toLowerCase();
-    const contactText = contactName || contactEmail ? ` Contact: ${[contactName, contactEmail ? `<${contactEmail}>` : ""].filter(Boolean).join(" ")}.` : "";
+    const rawContactPhone = (params.contactPhone || org.contactPhone || "").trim().replace(/[\r\n]+/g, " ");
+    const contactPhone = rawContactPhone ? normalizePhone(rawContactPhone) || rawContactPhone : "";
+    const contactParts = [
+      contactName,
+      contactEmail ? `<${contactEmail}>` : "",
+      contactPhone ? `Tel: ${contactPhone}` : ""
+    ].filter(Boolean);
+    const contactText = contactParts.length > 0 ? ` Contact: ${contactParts.join(" ")}.` : "";
     const title = params.source === "self_signup" ? `New ${orgTypeLabel} signed up: ${cleanName}` : params.source === "lead_conversion" ? `New ${orgTypeLabel} onboarded from lead: ${cleanName}` : `New ${orgTypeLabel} onboarded: ${cleanName}`;
     const sourceSummary = params.source === "self_signup" ? `started a ${planLabel} (${licenseStatusLabel}) self-service trial` : params.source === "lead_conversion" ? `was converted from a landing lead to a ${planLabel} (${licenseStatusLabel}) workspace${params.actorEmail ? ` by ${params.actorEmail}` : ""}` : `was onboarded on ${planLabel} (${licenseStatusLabel})${params.actorEmail ? ` by ${params.actorEmail}` : ""}`;
     const message = `${cleanName}${locationText} ${sourceSummary}.${contactText}`;
@@ -12246,6 +12254,7 @@ var PlatformStore = class {
       licenseStatus: params.licenseStatus || org.licenseStatus || "trial",
       contactName: contactName || null,
       contactEmail: contactEmail || null,
+      contactPhone: contactPhone || null,
       actorEmail: params.actorEmail || null
     };
     let isNewAlert = true;
@@ -12311,6 +12320,7 @@ var PlatformStore = class {
           ...locationParts.length > 0 ? [`Location: ${locationParts.join(", ")}`] : [],
           ...contactName ? [`Contact Name: ${contactName}`] : [],
           ...contactEmail ? [`Contact Email: ${contactEmail}`] : [],
+          ...contactPhone ? [`Contact Phone: ${contactPhone}`] : [],
           `Timestamp: ${(/* @__PURE__ */ new Date()).toISOString()}`,
           "",
           "Open the Creator Console Alerts Triage tab to acknowledge or review this workspace."
@@ -12334,10 +12344,12 @@ var PlatformStore = class {
       }
       if (arkeselCfg.apiKey && targets.phones.length > 0) {
         const actionShort = params.source === "self_signup" ? "signup" : "onboarded";
-        const smsText = `Ekklesphere: New ${orgTypeLabel} ${actionShort}: ${cleanName}${locationText} (${planLabel}).`.slice(
-          0,
-          160
-        );
+        const phoneSuffix = contactPhone ? ` Call: ${contactPhone}` : "";
+        const prefix = `Ekklesphere: New ${orgTypeLabel} ${actionShort}: `;
+        const details = ` (${planLabel})`;
+        const maxNameBudget = Math.max(12, 160 - prefix.length - phoneSuffix.length - details.length);
+        const nameAndLocation = `${cleanName}${locationText}`.slice(0, maxNameBudget).trim();
+        const smsText = `${prefix}${nameAndLocation}${details}${phoneSuffix}`.slice(0, 160);
         jobs.push(
           sendArkeselSms({
             apiKey: arkeselCfg.apiKey,
@@ -13076,6 +13088,7 @@ var PlatformStore = class {
       source: "lead_conversion",
       contactName: lead.fullName || void 0,
       contactEmail: lead.email,
+      contactPhone: lead.phone || organisation.contactPhone || void 0,
       plan: "grace_starter",
       licenseStatus: issuedLicense?.status || "trial",
       actorEmail
@@ -16964,6 +16977,7 @@ consoleRouter.post("/organisations", async (req, res) => {
       source: "creator_onboard",
       contactName: initialAdmin?.fullName || created.organisation.contactName || void 0,
       contactEmail: initialAdmin?.email || created.organisation.contactEmail || void 0,
+      contactPhone: initialAdmin?.phone || created.organisation.contactPhone || void 0,
       plan: orgPayload.initialPlan,
       licenseStatus: created.license?.status || "unlicensed",
       actorEmail: req.user.email

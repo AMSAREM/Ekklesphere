@@ -36,6 +36,7 @@ describe('New Church & Organisation Signup/Onboarding Alerts', () => {
       adminFirstName: 'Grace',
       adminLastName: 'Boateng',
       email: 'grace@cityofdavid.example.org',
+      phone: '0541234567',
       password: 'VerySecretPassword123!',
       trialPlan: 'grace_starter',
     });
@@ -54,7 +55,9 @@ describe('New Church & Organisation Signup/Onboarding Alerts', () => {
     expect(createdAlert.severity).toBe('info');
     expect(createdAlert.title).toContain('City of David Assembly');
     expect(createdAlert.message).toContain('Accra');
+    expect(createdAlert.message).toContain('Tel: +233541234567');
     expect(createdAlert.metadata?.source).toBe('self_signup');
+    expect(createdAlert.metadata?.contactPhone).toBe('+233541234567');
 
     const serialized = JSON.stringify(createdAlert);
     expect(serialized).not.toContain('VerySecretPassword123!');
@@ -90,6 +93,7 @@ describe('New Church & Organisation Signup/Onboarding Alerts', () => {
         country: 'Ghana',
         contactName: 'Samuel Owusu',
         contactEmail: 'samuel@harbourfaith.example.org',
+        contactPhone: '0247654321',
         initialPlan: 'ministry_pro',
         licensingMode: 'trial',
       });
@@ -112,7 +116,9 @@ describe('New Church & Organisation Signup/Onboarding Alerts', () => {
     );
     expect(matching).toHaveLength(1);
     expect(matching[0].title).toContain('New organisation onboarded: Harbour Faith Fellowship');
+    expect(matching[0].message).toContain('Tel: +233247654321');
     expect(matching[0].metadata?.source).toBe('creator_onboard');
+    expect(matching[0].metadata?.contactPhone).toBe('+233247654321');
 
     const dashRes = await request(app)
       .get('/api/console/dashboard')

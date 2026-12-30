@@ -585,6 +585,7 @@ consoleRouter.post('/organisations', async (req: Request, res: Response) => {
         source: 'creator_onboard',
         contactName: initialAdmin?.fullName || created.organisation.contactName || undefined,
         contactEmail: initialAdmin?.email || created.organisation.contactEmail || undefined,
+        contactPhone: initialAdmin?.phone || created.organisation.contactPhone || undefined,
         plan: orgPayload.initialPlan,
         licenseStatus: created.license?.status || 'unlicensed',
         actorEmail: req.user!.email,
