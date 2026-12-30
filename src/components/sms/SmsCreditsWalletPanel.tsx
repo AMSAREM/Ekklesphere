@@ -87,6 +87,11 @@ export const SmsCreditsWalletPanel: React.FC = () => {
   const [senderIdDraft, setSenderIdDraft] = useState('');
   const [editingSenderId, setEditingSenderId] = useState(false);
   const [savingSenderId, setSavingSenderId] = useState(false);
+  const [checkingSenderStatus, setCheckingSenderStatus] = useState(false);
+  const [senderIdStatus, setSenderIdStatus] = useState<{
+    status: string;
+    message: string;
+  } | null>(null);
   const [sending, setSending] = useState(false);
   const [sendFeedback, setSendFeedback] = useState<{
     kind: 'success' | 'warning' | 'error';
@@ -187,16 +192,52 @@ export const SmsCreditsWalletPanel: React.FC = () => {
       setSenderIdDraft(nextSender);
       setSenderId(nextSender);
       setEditingSenderId(false);
-      showToast(
-        nextSender
-          ? `Church SMS Sender ID saved as ${nextSender}.`
-          : 'Reverted to platform default Sender ID.'
-      );
+      if (json.registration && typeof json.registration.status === 'string') {
+        setSenderIdStatus({
+          status: json.registration.status,
+          message: String(json.registration.message || ''),
+        });
+        showToast(
+          String(json.registration.message || `Church SMS Sender ID saved as ${nextSender}.`)
+        );
+      } else {
+        setSenderIdStatus(null);
+        showToast(
+          nextSender
+            ? `Church SMS Sender ID saved as ${nextSender}.`
+            : 'Reverted to platform default Sender ID.'
+        );
+      }
       await loadOverview();
     } catch (err: any) {
       showToast(err?.message || 'Unable to save Sender ID.');
     } finally {
       setSavingSenderId(false);
+    }
+  };
+
+  const handleCheckSenderStatus = async () => {
+    if (!token || checkingSenderStatus) return;
+    setCheckingSenderStatus(true);
+    try {
+      const resp = await fetch('/api/sms-credits/pool/sender-id/status', {
+        headers,
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(
+          typeof json?.message === 'string' ? json.message : 'Unable to check Sender ID status.'
+        );
+      }
+      setSenderIdStatus({
+        status: String(json.status || 'unknown'),
+        message: String(json.message || ''),
+      });
+      if (json.message) showToast(String(json.message));
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to check Sender ID status.');
+    } finally {
+      setCheckingSenderStatus(false);
     }
   };
 
@@ -365,9 +406,12 @@ export const SmsCreditsWalletPanel: React.FC = () => {
       const payload = await resp.json().catch(() => ({}));
 
       if (resp.status === 200 && (payload.outcome === 'sent' || payload.message?.status === 'sent')) {
+        const fallbackNote = payload.usedFallbackSenderId
+          ? ` Sent using approved Sender ID ${payload.effectiveSenderId} (${payload.requestedSenderId} is pending Arkesel approval).`
+          : '';
         setSendFeedback({
           kind: 'success',
-          text: `Sent via Arkesel${payload.message?.arkeselMessageId ? ` (ID: ${payload.message.arkeselMessageId})` : ''}. Charged ${payload.message?.creditsCharged ?? estimate.segments} credit(s).`,
+          text: `Sent via Arkesel${payload.message?.arkeselMessageId ? ` (ID: ${payload.message.arkeselMessageId})` : ''}. Charged ${payload.message?.creditsCharged ?? estimate.segments} credit(s).${fallbackNote}`,
         });
         setRecipient('');
         setMessage('');
@@ -554,9 +598,31 @@ export const SmsCreditsWalletPanel: React.FC = () => {
                   {loading && !churchPool ? '—' : churchPool?.defaultSenderId || 'Platform default'}
                 </div>
                 <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
-                  {churchPool?.defaultSenderId
-                    ? 'Used for church broadcasts & SMS'
-                    : 'Max 11 letters/numbers (Arkesel approved)'}
+                  {churchPool?.defaultSenderId ? (
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span>
+                        {senderIdStatus?.status === 'approved'
+                          ? 'Approved on Arkesel'
+                          : senderIdStatus?.status === 'pending'
+                          ? 'Pending Arkesel review'
+                          : senderIdStatus?.status === 'rejected'
+                          ? 'Rejected by Arkesel'
+                          : senderIdStatus?.status === 'requires_portal'
+                          ? 'Register on Arkesel dashboard'
+                          : 'Fallback uses platform ID until approved'}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={checkingSenderStatus}
+                        onClick={handleCheckSenderStatus}
+                        className="font-bold text-[#6D5CF2] dark:text-[#9D90FF] hover:underline disabled:opacity-50 cursor-pointer"
+                      >
+                        {checkingSenderStatus ? 'Checking…' : 'Check status'}
+                      </button>
+                    </div>
+                  ) : (
+                    'Max 11 letters/numbers (Arkesel approved)'
+                  )}
                 </div>
               </>
             )}

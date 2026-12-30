@@ -400,6 +400,11 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
   const [assignedSmsPool, setAssignedSmsPool] = useState<SmsPoolSummary | null>(null);
   const [churchSenderIdDraft, setChurchSenderIdDraft] = useState('');
   const [savingChurchSenderId, setSavingChurchSenderId] = useState(false);
+  const [checkingChurchSenderStatus, setCheckingChurchSenderStatus] = useState(false);
+  const [churchSenderStatus, setChurchSenderStatus] = useState<{
+    status: string;
+    message: string;
+  } | null>(null);
 
   const loadAssignedSmsPool = useCallback(async () => {
     const token = currentUser?.token || '';
@@ -448,15 +453,52 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
       const saved = json.defaultSenderId || '';
       setChurchSenderIdDraft(saved);
       setFormData((prev) => ({ ...prev, smsSenderId: saved || 'EKKLESPHERE' }));
-      showToast(
-        saved
-          ? `Church SMS Sender ID saved as ${saved}.`
-          : 'Reverted to platform default Sender ID.'
-      );
+      if (json.registration && typeof json.registration.status === 'string') {
+        setChurchSenderStatus({
+          status: json.registration.status,
+          message: String(json.registration.message || ''),
+        });
+        showToast(
+          String(json.registration.message || `Church SMS Sender ID saved as ${saved}.`)
+        );
+      } else {
+        setChurchSenderStatus(null);
+        showToast(
+          saved
+            ? `Church SMS Sender ID saved as ${saved}.`
+            : 'Reverted to platform default Sender ID.'
+        );
+      }
     } catch (err: any) {
       showToast(err?.message || 'Unable to save Sender ID.');
     } finally {
       setSavingChurchSenderId(false);
+    }
+  };
+
+  const handleCheckChurchSenderStatus = async () => {
+    const token = currentUser?.token || '';
+    if (!token || checkingChurchSenderStatus) return;
+    setCheckingChurchSenderStatus(true);
+    try {
+      const resp = await fetch('/api/sms-credits/pool/sender-id/status', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(
+          typeof json?.message === 'string' ? json.message : 'Unable to check Sender ID status.'
+        );
+      }
+      setChurchSenderStatus({
+        status: String(json.status || 'unknown'),
+        message: String(json.message || ''),
+      });
+      if (json.message) showToast(String(json.message));
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to check Sender ID status.');
+    } finally {
+      setCheckingChurchSenderStatus(false);
     }
   };
 
@@ -4904,20 +4946,34 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
                     className="w-full px-3 py-2 rounded-xl text-xs font-mono font-semibold bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA] focus:outline-none focus:ring-2 focus:ring-[#6D5CF2]/40 disabled:opacity-60"
                   />
                   <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-1">
-                    Used on broadcasts, pilot login SMS, test SMS, and pastoral care messages. Leave blank to use the platform default.
+                    {churchSenderStatus?.message
+                      ? churchSenderStatus.message
+                      : 'Custom Sender IDs are submitted to Arkesel for approval. Until approved, messages automatically use the approved platform Sender ID.'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={
-                    savingChurchSenderId || (!canEditSettings && currentUser?.role !== 'pastor')
-                  }
-                  onClick={handleSaveChurchSenderId}
-                  className="px-4 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span>{savingChurchSenderId ? 'Saving…' : 'Save Sender ID'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {assignedSmsPool?.defaultSenderId && (
+                    <button
+                      type="button"
+                      disabled={checkingChurchSenderStatus}
+                      onClick={handleCheckChurchSenderStatus}
+                      className="px-3 py-2 rounded-xl bg-white dark:bg-[#1D1D3D] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#6D5CF2] dark:text-[#9D90FF] text-xs font-bold transition-all cursor-pointer disabled:opacity-50"
+                    >
+                      {checkingChurchSenderStatus ? 'Checking…' : 'Check Status'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={
+                      savingChurchSenderId || (!canEditSettings && currentUser?.role !== 'pastor')
+                    }
+                    onClick={handleSaveChurchSenderId}
+                    className="px-4 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>{savingChurchSenderId ? 'Saving…' : 'Save Sender ID'}</span>
+                  </button>
+                </div>
               </div>
             </div>
 

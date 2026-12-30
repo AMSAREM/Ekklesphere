@@ -2258,9 +2258,15 @@ app.post(
         }
       }
 
+      const platformCfg = usingCreatorResellerKey
+        ? await platformStore.getResolvedPlatformArkeselConfig().catch(() => null)
+        : null;
       liveResult = await sendArkeselSms({
         apiKey: resolvedArkesel.apiKey,
         senderId,
+        fallbackSenderId: usingCreatorResellerKey
+          ? platformCfg?.senderId || process.env.ARKESEL_SENDER_ID || 'EKKLESPHERE'
+          : undefined,
         recipients: [recipientPhone],
         message: liveMessage,
       });
@@ -2327,7 +2333,9 @@ app.post(
       configured: arkeselConfigured,
       source: resolvedArkesel.source,
       provider: parsed.data.provider,
-      senderId,
+      senderId: liveResult?.senderId || senderId,
+      requestedSenderId: liveResult?.requestedSenderId || senderId,
+      usedFallbackSenderId: Boolean(liveResult?.usedFallbackSenderId),
       creditsUsed: actualCreditsUsed,
       pool: poolSummaryAfter,
       dispatchedAt,
@@ -2700,6 +2708,9 @@ app.post(
             const smsResult = await sendArkeselSms({
               apiKey: resolvedArkesel.apiKey,
               senderId: broadcastSenderId,
+              fallbackSenderId: usingCreatorResellerKey
+                ? platformArkesel.senderId || process.env.ARKESEL_SENDER_ID || 'EKKLESPHERE'
+                : undefined,
               recipients: [phone],
               message: smsText,
             });
@@ -2782,6 +2793,9 @@ app.post(
         const smsResult = await sendArkeselSms({
           apiKey: resolvedArkesel.apiKey,
           senderId: broadcastSenderId,
+          fallbackSenderId: usingCreatorResellerKey
+            ? platformArkesel.senderId || process.env.ARKESEL_SENDER_ID || 'EKKLESPHERE'
+            : undefined,
           recipients: phones,
           message: smsText,
         });
@@ -7923,6 +7937,12 @@ app.post(
       const usingCreatorResellerKey =
         resolvedArkesel.source === 'platform_saved' ||
         resolvedArkesel.source === 'platform_env';
+      const platformPilotCfg = usingCreatorResellerKey
+        ? await platformStore.getResolvedPlatformArkeselConfig().catch(() => null)
+        : null;
+      const platformPilotFallbackSenderId = usingCreatorResellerKey
+        ? platformPilotCfg?.senderId || process.env.ARKESEL_SENDER_ID || 'EKKLESPHERE'
+        : undefined;
       const settings = settingsRes.settings;
       const churchName = (settings.churchName || org?.name || 'Ekklesphere Church').trim();
       const senderId = (
@@ -8141,6 +8161,7 @@ app.post(
         const smsResult = await sendArkeselSms({
           apiKey: resolvedArkesel.apiKey,
           senderId,
+          fallbackSenderId: platformPilotFallbackSenderId,
           recipients: [u.phoneE164],
           message: personalizedMessage,
         });

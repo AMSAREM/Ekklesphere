@@ -292,7 +292,8 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
       .send({ defaultSenderId: 'HACKED' });
     expect(memberSenderRes.status).toBe(403);
 
-    // Sending via Creator's Arkesel key with 0 pool balance returns 402 insufficient_sms_pool
+    // Sending via Creator's Arkesel key with 0 pool balance returns 402 insufficient_sms_pool without calling Arkesel send
+    fetchSpy.mockClear();
     const emptyPoolTestSms = await request(app)
       .post('/api/system-settings/test-sms')
       .set('Authorization', `Bearer ${adminToken}`)
@@ -416,5 +417,115 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
     expect((overrideCall?.[1] as RequestInit)?.headers).toMatchObject({
       'api-key': 'ark_church_override_9900',
     });
+  });
+
+  it('auto-registers unregistered church Sender IDs via Arkesel v3 and falls back to the approved platform Sender ID while pending', async () => {
+    await request(app)
+      .put('/api/console/communications/gateways')
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({
+        arkeselApiKey: 'ark_creator_v3_key_9999',
+        arkeselSenderId: 'EKKLESPH',
+      });
+
+    await smsCreditsStore.topupPool({
+      orgId: TEST_ANCHOR_ORGANIZATION_ID,
+      adminId: 'creator-gw-1',
+      credits: 10,
+      reason: 'Seed credits for fallback test',
+      idempotencyKey: 'topup_sender_fallback_1',
+    });
+
+    const v3Calls: Array<{ url: string; method?: string; body?: any }> = [];
+    globalThis.fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const target = String(url);
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+      v3Calls.push({ url: target, method: init?.method, body: parsedBody });
+
+      if (target.includes('/api/v3/sender-ids/GRACECHAPEL/status')) {
+        return { ok: false, status: 404, json: async () => ({ message: 'Not found' }) };
+      }
+      if (target.includes('/api/v3/sender-ids/registrations')) {
+        return {
+          ok: true,
+          status: 201,
+          json: async () => ({ status: 'success', data: { status: 'pending' } }),
+        };
+      }
+      if (target.includes('/api/v2/sms/send')) {
+        if (parsedBody?.sender === 'GRACECHAPEL') {
+          return {
+            ok: false,
+            status: 422,
+            text: async () =>
+              JSON.stringify({
+                status: 'error',
+                message:
+                  'This sender ID is not registered to this account. Register it with POST /api/v3/sender-ids/registrations or on the Sender IDs page of your dashboard, then send again.',
+              }),
+            json: async () => ({
+              status: 'error',
+              message:
+                'This sender ID is not registered to this account. Register it with POST /api/v3/sender-ids/registrations or on the Sender IDs page of your dashboard, then send again.',
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({
+              status: 'success',
+              data: [{ recipient: '233245550199', id: 'ark_fallback_ok_1' }],
+            }),
+          json: async () => ({
+            status: 'success',
+            data: [{ recipient: '233245550199', id: 'ark_fallback_ok_1' }],
+          }),
+        };
+      }
+      return { ok: false, status: 404, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+
+    const saveSender = await request(app)
+      .patch('/api/sms-credits/pool/sender-id')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ defaultSenderId: 'GRACECHAPEL' });
+    expect(saveSender.status).toBe(200);
+    expect(saveSender.body.registration?.status).toBe('pending');
+    expect(v3Calls.some((c) => c.url.includes('/api/v3/sender-ids/registrations'))).toBe(true);
+
+    // Resold /api/sms-credits/send falls back from unregistered GRACECHAPEL -> approved EKKLESPH
+    const sendRes = await request(app)
+      .post('/api/sms-credits/send')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        recipient: '0245550199',
+        message: 'Sunday service reminder',
+        senderId: 'GRACECHAPEL',
+        requestKey: 'idem_fallback_send_001',
+      });
+    expect(sendRes.status).toBe(200);
+    expect(sendRes.body.outcome).toBe('sent');
+    expect(sendRes.body.usedFallbackSenderId).toBe(true);
+    expect(sendRes.body.requestedSenderId).toBe('GRACECHAPEL');
+    expect(sendRes.body.effectiveSenderId).toBe('EKKLESPH');
+    expect(sendRes.body.pool.availableCredits).toBe(9);
+
+    // test-sms also falls back cleanly to approved EKKLESPH
+    const testSmsRes = await request(app)
+      .post('/api/system-settings/test-sms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        provider: 'Arkesel SMS',
+        senderId: 'GRACECHAPEL',
+        recipientPhone: '0245550199',
+        message: 'Fallback test SMS',
+      });
+    expect(testSmsRes.status).toBe(200);
+    expect(testSmsRes.body.usedFallbackSenderId).toBe(true);
+    expect(testSmsRes.body.requestedSenderId).toBe('GRACECHAPEL');
+    expect(testSmsRes.body.senderId).toBe('EKKLESPH');
+    expect(testSmsRes.body.pool.availableCredits).toBe(8);
   });
 });

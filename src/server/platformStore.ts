@@ -15764,9 +15764,16 @@ class PlatformStore {
       }
     }
 
+    const platformFallbackSenderId = usesCreatorPool
+      ? (await this.getResolvedPlatformArkeselConfig().catch(() => null))?.senderId ||
+        process.env.ARKESEL_SENDER_ID ||
+        'EKKLESPHERE'
+      : undefined;
+
     const smsRes = await sendArkeselSms({
       apiKey: params.arkeselResolved.apiKey,
       senderId: effectiveSenderId,
+      fallbackSenderId: platformFallbackSenderId,
       recipients: params.recipients,
       message: params.message,
     });

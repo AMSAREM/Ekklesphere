@@ -27,12 +27,241 @@ export interface ArkeselSmsResult {
   configured: boolean;
   provider: string;
   senderId: string;
+  requestedSenderId?: string;
+  usedFallbackSenderId?: boolean;
   sentCount: number;
   invalidCount: number;
   recipients: string[];
   message: string;
   providerResponse?: unknown;
   error?: string;
+}
+
+export interface ArkeselSenderIdRegistrationResult {
+  ok: boolean;
+  senderId: string;
+  status: 'approved' | 'pending' | 'rejected' | 'not_registered' | 'requires_portal' | 'unknown';
+  requiresPortal?: boolean;
+  rawStatus?: string | null;
+  message: string;
+}
+
+function normalizeSenderId(raw?: string | null, fallback = 'EKKLESPHERE'): string {
+  const cleaned = String(raw || fallback)
+    .trim()
+    .replace(/[^A-Za-z0-9 ]/g, '')
+    .trim()
+    .toUpperCase()
+    .slice(0, 11);
+  return cleaned || fallback;
+}
+
+export function isArkeselSenderUnregisteredError(
+  message?: unknown,
+  responseData?: unknown
+): boolean {
+  const msg = typeof message === 'string' ? message : '';
+  const dataObj = responseData && typeof responseData === 'object' ? (responseData as Record<string, any>) : null;
+  const code = String(dataObj?.code || dataObj?.error || '').toUpperCase();
+  if (
+    code === 'SENDER_ID_NOT_REGISTERED' ||
+    code === 'INVALID_SENDER_ID' ||
+    code === 'UNREGISTERED_SENDER_ID'
+  ) {
+    return true;
+  }
+  return /sender\s*id\s+is\s+not\s+registered|not\s+registered\s+to\s+this\s+account|register\s+it\s+with\s+post\s+\/api\/v3\/sender-ids|sender\s*ids?\s+page\s+of\s+your\s+dashboard/i.test(
+    msg
+  );
+}
+
+function mapArkeselSenderStatus(
+  raw: unknown
+): 'approved' | 'pending' | 'rejected' | 'not_registered' | 'unknown' {
+  const val = String(raw || '').trim().toLowerCase();
+  if (!val) return 'unknown';
+  if (/approved|active|verified|registered/.test(val)) return 'approved';
+  if (/pending|review|submitted|processing|awaiting/.test(val)) return 'pending';
+  if (/reject|declined|denied|blocked|suspended/.test(val)) return 'rejected';
+  if (/not.?found|not.?registered|none|unregistered/.test(val)) return 'not_registered';
+  return 'unknown';
+}
+
+export async function checkArkeselSenderIdStatus(params: {
+  apiKey?: string;
+  senderId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ArkeselSenderIdRegistrationResult> {
+  const apiKey = String(params.apiKey ?? process.env.ARKESEL_API_KEY ?? '').trim();
+  const cleanSenderId = normalizeSenderId(params.senderId);
+  if (!apiKey) {
+    return {
+      ok: false,
+      senderId: cleanSenderId,
+      status: 'unknown',
+      message: 'Arkesel API key is not configured on the server.',
+    };
+  }
+  const doFetch = params.fetchImpl || fetch;
+  try {
+    const resp = await doFetch(
+      `https://sms.arkesel.com/api/v3/sender-ids/${encodeURIComponent(cleanSenderId)}/status`,
+      {
+        method: 'GET',
+        headers: {
+          'api-key': apiKey,
+          Accept: 'application/json',
+        },
+      }
+    );
+    const json: any = await resp.json().catch(() => ({}));
+    if (resp.status === 404) {
+      return {
+        ok: true,
+        senderId: cleanSenderId,
+        status: 'not_registered',
+        rawStatus: 'not_found',
+        message: `${cleanSenderId} is not yet registered on this Arkesel account.`,
+      };
+    }
+    const rawStatus =
+      json?.data?.status ??
+      json?.data?.state ??
+      json?.data?.approval_status ??
+      json?.status_text ??
+      (typeof json?.status === 'string' && json.status.toLowerCase() !== 'success' && json.status.toLowerCase() !== 'error'
+        ? json.status
+        : null);
+    const mapped = mapArkeselSenderStatus(rawStatus);
+    if (!resp.ok) {
+      return {
+        ok: false,
+        senderId: cleanSenderId,
+        status: resp.status === 404 ? 'not_registered' : mapped,
+        rawStatus: rawStatus ? String(rawStatus) : null,
+        message:
+          typeof json?.message === 'string' && json.message.trim()
+            ? json.message.trim()
+            : `Unable to verify ${cleanSenderId} on Arkesel (HTTP ${resp.status}).`,
+      };
+    }
+    const statusLabel =
+      mapped === 'approved'
+        ? `${cleanSenderId} is approved and ready to send.`
+        : mapped === 'pending'
+        ? `${cleanSenderId} is pending Arkesel review. Messages will use the approved platform Sender ID until approved.`
+        : mapped === 'rejected'
+        ? `${cleanSenderId} was rejected by Arkesel. Choose another Sender ID or update it in the Arkesel dashboard.`
+        : mapped === 'not_registered'
+        ? `${cleanSenderId} is not yet registered on Arkesel.`
+        : `${cleanSenderId} status: ${String(rawStatus || 'unknown')}.`;
+    return {
+      ok: true,
+      senderId: cleanSenderId,
+      status: mapped,
+      rawStatus: rawStatus ? String(rawStatus) : null,
+      message: statusLabel,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      senderId: cleanSenderId,
+      status: 'unknown',
+      message: err?.message || 'Network error while checking Sender ID status on Arkesel.',
+    };
+  }
+}
+
+export async function registerArkeselSenderId(params: {
+  apiKey?: string;
+  senderId: string;
+  fetchImpl?: typeof fetch;
+}): Promise<ArkeselSenderIdRegistrationResult> {
+  const apiKey = String(params.apiKey ?? process.env.ARKESEL_API_KEY ?? '').trim();
+  const cleanSenderId = normalizeSenderId(params.senderId);
+  if (!apiKey) {
+    return {
+      ok: false,
+      senderId: cleanSenderId,
+      status: 'unknown',
+      message: 'Arkesel API key is not configured on the server.',
+    };
+  }
+  const doFetch = params.fetchImpl || fetch;
+  try {
+    const resp = await doFetch('https://sms.arkesel.com/api/v3/sender-ids/registrations', {
+      method: 'POST',
+      headers: {
+        'api-key': apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ sender_id: cleanSenderId }),
+    });
+    const json: any = await resp.json().catch(() => ({}));
+    const rawMsg = typeof json?.message === 'string' ? json.message.trim() : '';
+    const errCode = String(json?.code || json?.error || '').toUpperCase();
+
+    if (resp.status === 403) {
+      return {
+        ok: false,
+        senderId: cleanSenderId,
+        status: 'requires_portal',
+        requiresPortal: true,
+        message:
+          rawMsg ||
+          `Arkesel requires your main API key to register ${cleanSenderId}, or register it directly on the Arkesel dashboard under Sender IDs. Until approved, messages will use the approved platform Sender ID.`,
+      };
+    }
+    if (resp.status === 422 && (errCode === 'SENDER_ID_REGISTER_ON_PORTAL' || /dashboard|portal/i.test(rawMsg))) {
+      return {
+        ok: false,
+        senderId: cleanSenderId,
+        status: 'requires_portal',
+        requiresPortal: true,
+        message:
+          rawMsg ||
+          `Register ${cleanSenderId} directly on the Arkesel dashboard under Sender IDs. Until approved, messages will use the approved platform Sender ID.`,
+      };
+    }
+    if (resp.status === 409 || /already.*exist|already.*register/i.test(rawMsg)) {
+      return checkArkeselSenderIdStatus({
+        apiKey,
+        senderId: cleanSenderId,
+        fetchImpl: doFetch,
+      });
+    }
+    if (!resp.ok) {
+      return {
+        ok: false,
+        senderId: cleanSenderId,
+        status: 'not_registered',
+        message:
+          rawMsg ||
+          `Could not submit ${cleanSenderId} to Arkesel (HTTP ${resp.status}). You can register it manually on the Arkesel dashboard.`,
+      };
+    }
+    const rawStatus = json?.data?.status ?? json?.data?.state ?? 'pending';
+    const mapped = mapArkeselSenderStatus(rawStatus);
+    const finalStatus = mapped === 'unknown' ? 'pending' : mapped;
+    return {
+      ok: true,
+      senderId: cleanSenderId,
+      status: finalStatus,
+      rawStatus: String(rawStatus),
+      message:
+        finalStatus === 'approved'
+          ? `${cleanSenderId} is approved on Arkesel.`
+          : `${cleanSenderId} was submitted to Arkesel for review. Messages will use the approved platform Sender ID until approved.`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      senderId: cleanSenderId,
+      status: 'unknown',
+      message: err?.message || 'Network error while submitting Sender ID to Arkesel.',
+    };
+  }
 }
 
 export interface ResendEmailResult {
@@ -133,6 +362,7 @@ export function getCommunicationGatewayStatus(): CommunicationGatewayStatus {
 
 export async function sendArkeselSms(params: {
   senderId?: string;
+  fallbackSenderId?: string;
   recipients: string[];
   message: string;
   sandbox?: boolean;
@@ -187,6 +417,10 @@ export async function sendArkeselSms(params: {
     };
   }
 
+  const cleanFallbackSenderId = params.fallbackSenderId
+    ? normalizeSenderId(params.fallbackSenderId)
+    : '';
+
   const doFetch = params.fetchImpl || fetch;
   const bodyPayload: Record<string, unknown> = {
     sender: cleanSenderId,
@@ -216,6 +450,47 @@ export async function sendArkeselSms(params: {
     if (!apiOk) {
       const errMsg =
         data?.message || data?.error || `Arkesel SMS request failed with HTTP ${resp.status}.`;
+      // Safe single fallback: only when Arkesel explicitly rejects the custom Sender ID as unregistered
+      if (
+        cleanFallbackSenderId &&
+        cleanFallbackSenderId !== cleanSenderId &&
+        isArkeselSenderUnregisteredError(errMsg, data)
+      ) {
+        const retryResp = await doFetch('https://sms.arkesel.com/api/v2/sms/send', {
+          method: 'POST',
+          headers: {
+            'api-key': apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+          },
+          body: JSON.stringify({
+            ...bodyPayload,
+            sender: cleanFallbackSenderId,
+          }),
+        });
+        const retryData: any = await retryResp.json().catch(() => ({}));
+        const retryOk =
+          retryResp.ok &&
+          (retryData?.status === 'success' ||
+            retryData?.code === '200' ||
+            retryData?.data !== undefined ||
+            !retryData?.status);
+        if (retryOk) {
+          return {
+            ok: true,
+            configured: true,
+            provider: 'Arkesel SMS',
+            senderId: cleanFallbackSenderId,
+            requestedSenderId: cleanSenderId,
+            usedFallbackSenderId: true,
+            sentCount: recipients.length,
+            invalidCount,
+            recipients,
+            message: `Sent to ${recipients.length} recipient${recipients.length === 1 ? '' : 's'} using approved Sender ID ${cleanFallbackSenderId} (${cleanSenderId} is not yet approved on Arkesel).`,
+            providerResponse: retryData,
+          };
+        }
+      }
       return {
         ok: false,
         configured: true,
@@ -226,7 +501,9 @@ export async function sendArkeselSms(params: {
         recipients,
         message: errMsg,
         providerResponse: data,
-        error: 'ARKESEL_API_ERROR',
+        error: isArkeselSenderUnregisteredError(errMsg, data)
+          ? 'ARKESEL_SENDER_UNREGISTERED'
+          : 'ARKESEL_API_ERROR',
       };
     }
 

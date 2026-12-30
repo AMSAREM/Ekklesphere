@@ -3,10 +3,14 @@
 // for prepaid SMS bundle reselling.
 
 import { normalizeGhanaMobileNumber } from '../shared/smsCredits.ts';
+import { isArkeselSenderUnregisteredError } from './communicationsService.ts';
 
 export interface ResoldArkeselSendResult {
   outcome: 'sent' | 'failed' | 'unknown';
   arkeselMessageId?: string;
+  senderId?: string;
+  requestedSenderId?: string;
+  usedFallbackSenderId?: boolean;
   errorCode?: string;
   errorMessage?: string;
   httpStatus?: number;
@@ -49,6 +53,7 @@ export async function sendResoldArkeselSms(params: {
   recipient: string;
   message: string;
   senderId?: string;
+  fallbackSenderId?: string;
   apiKey?: string;
   sandbox?: boolean;
   timeoutMs?: number;
@@ -113,6 +118,36 @@ export async function sendResoldArkeselSms(params: {
       parsed = null;
     }
 
+    const fallbackSender = params.fallbackSenderId
+      ? normalizeArkeselSenderId(params.fallbackSenderId)
+      : '';
+    const isUnregisteredError =
+      isArkeselSenderUnregisteredError(parsed?.message, parsed);
+
+    // Safe single retry when a custom church Sender ID is not yet registered on Arkesel
+    if (
+      isUnregisteredError &&
+      fallbackSender &&
+      fallbackSender !== sender &&
+      resp.status >= 400 &&
+      resp.status < 500
+    ) {
+      const retryResult = await sendResoldArkeselSms({
+        ...params,
+        senderId: fallbackSender,
+        fallbackSenderId: undefined,
+      });
+      if (retryResult.outcome === 'sent') {
+        return {
+          ...retryResult,
+          senderId: fallbackSender,
+          requestedSenderId: sender,
+          usedFallbackSenderId: true,
+        };
+      }
+      return retryResult;
+    }
+
     // Definite rejections: auth, balance, forbidden, validation, rate limit
     if (
       resp.status === 401 ||
@@ -124,7 +159,9 @@ export async function sendResoldArkeselSms(params: {
       return {
         outcome: 'failed',
         httpStatus: resp.status,
-        errorCode: `ARKESEL_HTTP_${resp.status}`,
+        errorCode: isUnregisteredError
+          ? 'ARKESEL_SENDER_UNREGISTERED'
+          : `ARKESEL_HTTP_${resp.status}`,
         errorMessage:
           typeof parsed?.message === 'string' && parsed.message.trim()
             ? parsed.message.trim()

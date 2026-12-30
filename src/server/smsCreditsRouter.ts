@@ -27,7 +27,11 @@ import {
 } from './smsCreditsService.ts';
 import { SmsCreditsError, smsCreditsStore } from './smsCreditsStore.ts';
 import { platformStore } from './platformStore.ts';
-import { fetchArkeselBalanceDetails } from './communicationsService.ts';
+import {
+  checkArkeselSenderIdStatus,
+  fetchArkeselBalanceDetails,
+  registerArkeselSenderId,
+} from './communicationsService.ts';
 
 type FetchHook = typeof fetch | undefined;
 
@@ -615,10 +619,118 @@ export function createSmsCreditsRouter(options?: {
             }
           )
           .catch(() => {});
+
+        // Best-effort Arkesel v3 status check & auto-registration for custom church Sender IDs
+        let registration: Awaited<ReturnType<typeof checkArkeselSenderIdStatus>> | null = null;
+        if (normalized) {
+          const resolvedKey = await resolveTenantArkeselKey(orgId);
+          if (resolvedKey.apiKey) {
+            const statusCheck = await checkArkeselSenderIdStatus({
+              apiKey: resolvedKey.apiKey,
+              senderId: normalized,
+              fetchImpl: options?.arkeselFetch || overrideArkeselFetch,
+            });
+            if (statusCheck.status === 'not_registered') {
+              registration = await registerArkeselSenderId({
+                apiKey: resolvedKey.apiKey,
+                senderId: normalized,
+                fetchImpl: options?.arkeselFetch || overrideArkeselFetch,
+              });
+            } else {
+              registration = statusCheck;
+            }
+          }
+        }
+
         return res.status(200).json({
           success: true,
           defaultSenderId: pool.defaultSenderId,
           pool,
+          registration,
+        });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  router.get(
+    '/pool/sender-id/status',
+    requireUser,
+    enforceOrganizationScope,
+    requireChurchSmsAdmin,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = getOrgId(req);
+        const [pool, resolvedKey] = await Promise.all([
+          smsCreditsStore.getPoolSummary(orgId),
+          resolveTenantArkeselKey(orgId),
+        ]);
+        const targetSender = String(req.query.senderId || pool.defaultSenderId || '').trim();
+        if (!targetSender) {
+          return res.status(200).json({
+            success: true,
+            status: 'platform_default',
+            senderId: null,
+            message: 'Using the approved platform default Sender ID.',
+          });
+        }
+        if (!resolvedKey.apiKey) {
+          return res.status(200).json({
+            success: true,
+            status: 'unknown',
+            senderId: normalizeArkeselSenderId(targetSender),
+            message: 'Arkesel API key is not configured yet.',
+          });
+        }
+        const check = await checkArkeselSenderIdStatus({
+          apiKey: resolvedKey.apiKey,
+          senderId: targetSender,
+          fetchImpl: options?.arkeselFetch || overrideArkeselFetch,
+        });
+        return res.status(200).json({
+          success: true,
+          ...check,
+        });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/pool/sender-id/register',
+    requireUser,
+    enforceOrganizationScope,
+    requireChurchSmsAdmin,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = getOrgId(req);
+        const [pool, resolvedKey] = await Promise.all([
+          smsCreditsStore.getPoolSummary(orgId),
+          resolveTenantArkeselKey(orgId),
+        ]);
+        const rawSender = String(req.body?.senderId || pool.defaultSenderId || '').trim();
+        if (!rawSender) {
+          return res.status(400).json({
+            error: 'sender_id_required',
+            message: 'Save a custom church Sender ID first before registering it on Arkesel.',
+          });
+        }
+        if (!resolvedKey.apiKey) {
+          return res.status(400).json({
+            error: 'arkesel_not_configured',
+            message: 'Arkesel API key is not configured on the server.',
+          });
+        }
+        const result = await registerArkeselSenderId({
+          apiKey: resolvedKey.apiKey,
+          senderId: rawSender,
+          fetchImpl: options?.arkeselFetch || overrideArkeselFetch,
+        });
+        return res.status(200).json({
+          success: result.ok,
+          ...result,
         });
       } catch (err) {
         return handleError(res, err);
@@ -857,11 +969,21 @@ export function createSmsCreditsRouter(options?: {
           });
         }
 
-        const resolvedKey = await resolveTenantArkeselKey(orgId);
+        const [resolvedKey, platformCfg] = await Promise.all([
+          resolveTenantArkeselKey(orgId),
+          platformStore.getResolvedPlatformArkeselConfig().catch(() => null),
+        ]);
+        const usingCreatorReseller =
+          resolvedKey.source === 'platform_saved' || resolvedKey.source === 'platform_env';
+        const fallbackSenderId = usingCreatorReseller
+          ? platformCfg?.senderId || process.env.ARKESEL_SENDER_ID || 'EKKLESPHERE'
+          : undefined;
+
         const arkeselResult = await sendResoldArkeselSms({
           recipient: normalizedRecipient,
           message: parsed.data.message,
           senderId,
+          fallbackSenderId,
           apiKey: resolvedKey.apiKey,
           sandbox,
           fetchImpl: options?.arkeselFetch || overrideArkeselFetch,
@@ -889,6 +1011,9 @@ export function createSmsCreditsRouter(options?: {
         return res.status(httpStatus).json({
           duplicate: false,
           outcome: arkeselResult.outcome,
+          effectiveSenderId: arkeselResult.senderId || senderId,
+          requestedSenderId: arkeselResult.requestedSenderId || senderId,
+          usedFallbackSenderId: Boolean(arkeselResult.usedFallbackSenderId),
           message: finalized.message,
           wallet: finalized.wallet || (await smsCreditsStore.getUserWallet(orgId, userId)),
           pool: finalized.pool || (await smsCreditsStore.getPoolSummary(orgId)),
