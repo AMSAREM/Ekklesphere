@@ -11,18 +11,24 @@ import {
   RotateCcw,
   Settings2,
   ShieldAlert,
+  Smartphone,
   UserPlus,
   Wallet,
   XCircle,
 } from 'lucide-react';
 import { useEkklesphere } from '../../context/EkklesphereContext';
 import {
+  DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+  DEFAULT_RESELLER_MOMO_NETWORK,
+  DEFAULT_RESELLER_MOMO_NUMBER,
   formatMoneyMinor,
   type SmsBundle,
   type SmsLedgerEntry,
   type SmsManualAllocation,
+  type SmsMomoPoolOrder,
   type SmsOrder,
   type SmsPoolSummary,
+  type SmsResellerPaymentSettings,
   type SmsResoldMessage,
 } from '../../shared/smsCredits';
 import { SmsCreditsWalletPanel } from '../sms/SmsCreditsWalletPanel';
@@ -140,6 +146,16 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [resolveNotes, setResolveNotes] = useState<Record<string, string>>({});
 
+  // Mobile Money reseller payment settings & pending church pool orders
+  const [momoOrders, setMomoOrders] = useState<SmsMomoPoolOrder[]>([]);
+  const [momoActionRef, setMomoActionRef] = useState<string | null>(null);
+  const [momoReviewNotes, setMomoReviewNotes] = useState<Record<string, string>>({});
+  const [momoNumber, setMomoNumber] = useState(DEFAULT_RESELLER_MOMO_NUMBER);
+  const [momoNetwork, setMomoNetwork] = useState(DEFAULT_RESELLER_MOMO_NETWORK);
+  const [momoAccountName, setMomoAccountName] = useState(DEFAULT_RESELLER_MOMO_ACCOUNT_NAME);
+  const [momoInstructions, setMomoInstructions] = useState('');
+  const [momoSettingsBusy, setMomoSettingsBusy] = useState(false);
+
   useEffect(() => {
     if (!selectedOrgId && (defaultOrganizationId || organisations[0]?.id)) {
       setSelectedOrgId(defaultOrganizationId || organisations[0]?.id || '');
@@ -187,6 +203,29 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
     }
   }, [buildHeaders, isCreator]);
 
+  const loadMomoOrders = useCallback(async () => {
+    if (!isCreator) return;
+    try {
+      const headers = await buildHeaders();
+      const resp = await fetch('/api/sms-credits/admin/momo-orders', { headers });
+      const json = await resp.json().catch(() => ({}));
+      if (resp.ok) {
+        if (Array.isArray(json?.orders)) {
+          setMomoOrders(json.orders as SmsMomoPoolOrder[]);
+        }
+        if (json?.settings) {
+          const s = json.settings as SmsResellerPaymentSettings;
+          if (s.momoNumber) setMomoNumber(s.momoNumber);
+          if (s.momoNetwork) setMomoNetwork(s.momoNetwork);
+          if (s.momoAccountName) setMomoAccountName(s.momoAccountName);
+          if (typeof s.instructions === 'string') setMomoInstructions(s.instructions);
+        }
+      }
+    } catch {
+      // Non-blocking secondary load
+    }
+  }, [buildHeaders, isCreator]);
+
   const loadAll = useCallback(async () => {
     if (!isCreator) {
       setLoading(false);
@@ -194,9 +233,10 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
       return;
     }
     const balancePromise = loadResellerBalance();
+    const momoPromise = loadMomoOrders();
     if (!selectedOrgId) {
       setLoading(false);
-      await balancePromise;
+      await Promise.all([balancePromise, momoPromise]);
       return;
     }
     setLoading(true);
@@ -230,9 +270,9 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
       setError(err?.message || 'Unable to load SMS credits reseller console.');
     } finally {
       setLoading(false);
-      await balancePromise;
+      await Promise.all([balancePromise, momoPromise]);
     }
-  }, [buildHeaders, isCreator, loadResellerBalance, selectedOrgId]);
+  }, [buildHeaders, isCreator, loadMomoOrders, loadResellerBalance, selectedOrgId]);
 
   useEffect(() => {
     loadAll();
@@ -425,6 +465,92 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
       setResolvingId(null);
     }
   };
+
+  const handleSaveMomoSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!momoNumber.trim()) {
+      showToast('Enter a Mobile Money number.');
+      return;
+    }
+    setMomoSettingsBusy(true);
+    try {
+      const headers = await buildHeaders();
+      const resp = await fetch('/api/sms-credits/admin/reseller-payment-info', {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          momoNumber: momoNumber.trim(),
+          momoNetwork: momoNetwork.trim() || DEFAULT_RESELLER_MOMO_NETWORK,
+          momoAccountName: momoAccountName.trim() || DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+          instructions: momoInstructions.trim(),
+        }),
+      });
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to save Mobile Money details.');
+      showToast(`Saved MoMo payment number (${momoNumber.trim()}).`);
+      await loadMomoOrders();
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to save Mobile Money details.');
+    } finally {
+      setMomoSettingsBusy(false);
+    }
+  };
+
+  const handleApproveMomoOrder = async (order: SmsMomoPoolOrder) => {
+    if (momoActionRef) return;
+    setMomoActionRef(order.reference);
+    try {
+      const headers = await buildHeaders();
+      const note = (momoReviewNotes[order.reference] || '').trim();
+      const resp = await fetch(
+        `/api/sms-credits/admin/momo-orders/${encodeURIComponent(order.reference)}/approve`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ...(note ? { note } : {}) }),
+        }
+      );
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to approve MoMo order.');
+      showToast(
+        json.alreadyPaid
+          ? 'Order was already approved and credited.'
+          : `Approved! Added ${order.credits.toLocaleString()} credits to ${order.organizationName || 'church'} pool.`
+      );
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to approve MoMo order.');
+    } finally {
+      setMomoActionRef(null);
+    }
+  };
+
+  const handleRejectMomoOrder = async (order: SmsMomoPoolOrder) => {
+    if (momoActionRef) return;
+    setMomoActionRef(order.reference);
+    try {
+      const headers = await buildHeaders();
+      const note = (momoReviewNotes[order.reference] || '').trim() || 'Payment not received';
+      const resp = await fetch(
+        `/api/sms-credits/admin/momo-orders/${encodeURIComponent(order.reference)}/reject`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ note }),
+        }
+      );
+      const json = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(json?.message || 'Failed to reject MoMo order.');
+      showToast(`Rejected MoMo order ${order.momoReference}. No credits were added.`);
+      await loadAll();
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to reject MoMo order.');
+    } finally {
+      setMomoActionRef(null);
+    }
+  };
+
+  const pendingMomoCount = momoOrders.filter((o) => o.status === 'pending').length;
 
   const handleSaveBundle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -700,9 +826,89 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
             </div>
           </div>
 
+          {/* Pending Mobile Money Pool Orders Alert Banner */}
+          {pendingMomoCount > 0 && (
+            <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Smartphone className="w-4.5 h-4.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                <span>
+                  <strong>{pendingMomoCount} Pending MoMo Pool Order{pendingMomoCount === 1 ? '' : 's'}:</strong>{' '}
+                  Review church Mobile Money payments sent to <span className="font-mono font-bold">{momoNumber}</span> and approve to credit their SMS pools.
+                </span>
+              </div>
+              {selectedOrgId && tab !== 'orders' && (
+                <button
+                  type="button"
+                  onClick={() => setTab('orders')}
+                  className="px-3 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold cursor-pointer shrink-0"
+                >
+                  Review MoMo Orders
+                </button>
+              )}
+            </div>
+          )}
+
           {!selectedOrgId ? (
-            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-8 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
-              Select a church organisation to manage its shared SMS credit pool, bundles, orders, and ledger.
+            <div className="space-y-4">
+              {momoOrders.length > 0 && (
+                <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 space-y-3">
+                  <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA] flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-[#6D5CF2] dark:text-[#9D90FF]" />
+                    Mobile Money Pool Orders ({momoOrders.length})
+                  </h3>
+                  <div className="space-y-2.5">
+                    {momoOrders.map((o) => (
+                      <div
+                        key={o.id}
+                        className="rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F6F7FC] dark:bg-[#14142E] p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            {o.organizationName || o.organizationId} • {o.bundleName} ({o.credits.toLocaleString()} credits)
+                          </div>
+                          <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] tabular-nums">
+                            {formatMoneyMinor(o.amountMinor, o.currency)} • Ref: <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">{o.momoReference}</span>
+                            {o.momoSenderPhone ? ` • From: ${o.momoSenderPhone}` : ''}
+                          </div>
+                        </div>
+                        {o.status === 'pending' ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={momoActionRef === o.reference}
+                              onClick={() => handleApproveMomoOrder(o)}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {momoActionRef === o.reference ? 'Working...' : 'Approve & Credit Pool'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={momoActionRef === o.reference}
+                              onClick={() => handleRejectMomoOrder(o)}
+                              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          <span
+                            className={`font-bold ${
+                              o.status === 'paid'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {o.status === 'paid' ? 'Approved & Credited' : 'Rejected'}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-8 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                Select a church organisation to manage its shared SMS credit pool, bundles, orders, and ledger.
+              </div>
             </div>
           ) : (
             <>
@@ -766,7 +972,7 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
           <div className="flex flex-wrap gap-2">
             {[
               { id: 'pool' as const, label: 'Pool Top-Up & Limits', icon: Coins },
-              { id: 'orders' as const, label: `Orders (${data?.orders.length ?? 0})`, icon: CheckCircle2 },
+              { id: 'orders' as const, label: `Orders (${(data?.orders.length ?? 0) + momoOrders.length}${pendingMomoCount > 0 ? ` • ${pendingMomoCount} pending` : ''})`, icon: CheckCircle2 },
               { id: 'unknown' as const, label: `Unknown Queue (${data?.unknownMessages.length ?? 0})`, icon: HelpCircle },
               { id: 'bundles' as const, label: 'Bundles & Pricing', icon: Settings2 },
               { id: 'ledger' as const, label: 'Ledger', icon: ShieldAlert },
@@ -902,6 +1108,83 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
                 >
                   {settingsBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   Save Settings
+                </button>
+              </form>
+
+              {/* Reseller Mobile Money Payment Details (shown to all churches on Buy Bundles) */}
+              <form
+                onSubmit={handleSaveMomoSettings}
+                className="lg:col-span-2 bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] p-4 sm:p-5 space-y-3"
+              >
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-[#6D5CF2] dark:text-[#9D90FF]" />
+                  <div>
+                    <h3 className="text-sm font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Reseller Mobile Money Details (Church Pool Payments)
+                    </h3>
+                    <p className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                      Churches see these details under <strong>SMS Credits → Buy Bundles</strong> when purchasing SMS pools directly from you.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Mobile Money Number
+                    </label>
+                    <input
+                      type="tel"
+                      value={momoNumber}
+                      onChange={(e) => setMomoNumber(e.target.value)}
+                      placeholder="0551187045"
+                      className="w-full px-3 py-2 rounded-xl text-xs font-mono bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Network
+                    </label>
+                    <input
+                      type="text"
+                      value={momoNetwork}
+                      onChange={(e) => setMomoNetwork(e.target.value)}
+                      placeholder="MTN MoMo"
+                      className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Account Name
+                    </label>
+                    <input
+                      type="text"
+                      value={momoAccountName}
+                      onChange={(e) => setMomoAccountName(e.target.value)}
+                      placeholder="Ekklesphere SMS Credits"
+                      className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1 text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Payment Instructions (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={momoInstructions}
+                    onChange={(e) => setMomoInstructions(e.target.value)}
+                    placeholder="Send exact bundle amount and submit your MoMo transaction ID."
+                    className="w-full px-3 py-2 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={momoSettingsBusy}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#6D5CF2] hover:bg-[#5B4CE0] text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {momoSettingsBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Save MoMo Details
                 </button>
               </form>
             </div>
@@ -1041,55 +1324,179 @@ export const SmsCreditsAdminPanel: React.FC<SmsCreditsAdminPanelProps> = ({
 
           {/* Orders */}
           {tab === 'orders' && (
-            <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-[#F6F7FC] dark:bg-[#14142E] text-[#666A86] dark:text-[#A9ACC8] border-b border-[#E9EBF5] dark:border-[#2D2D55]">
-                    <tr>
-                      <th className="px-4 py-2.5 font-semibold">Reference</th>
-                      <th className="px-4 py-2.5 font-semibold">User</th>
-                      <th className="px-4 py-2.5 font-semibold">Bundle</th>
-                      <th className="px-4 py-2.5 font-semibold">Amount</th>
-                      <th className="px-4 py-2.5 font-semibold">Status</th>
-                      <th className="px-4 py-2.5 font-semibold text-right">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
-                    {(data?.orders || []).length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
-                          No bundle orders yet for this church.
-                        </td>
-                      </tr>
-                    ) : (
-                      (data?.orders || []).map((o) => (
-                        <tr key={o.id} className="text-[#1D1B3A] dark:text-[#F2F2FA]">
-                          <td className="px-4 py-2.5 font-mono text-[11px]">{o.reference}</td>
-                          <td className="px-4 py-2.5 font-mono text-[11px]">{o.userId}</td>
-                          <td className="px-4 py-2.5 tabular-nums">
-                            {o.bundleCode} ({o.credits.toLocaleString()})
-                          </td>
-                          <td className="px-4 py-2.5 tabular-nums">
-                            {formatMoneyMinor(o.amountMinor, o.currency)}
-                          </td>
-                          <td className="px-4 py-2.5 font-bold capitalize">{o.status}</td>
-                          <td className="px-4 py-2.5 text-right">
-                            {(o.status === 'reserved' || o.status === 'pending') && (
-                              <button
-                                type="button"
-                                disabled={recheckRef === o.reference}
-                                onClick={() => handleRecheckOrder(o.reference)}
-                                className="px-2.5 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-[11px] font-bold cursor-pointer disabled:opacity-50"
-                              >
-                                {recheckRef === o.reference ? 'Checking...' : 'Recheck Payment'}
-                              </button>
+            <div className="space-y-4">
+              {/* Pending & Historical Mobile Money Pool Orders (All Churches) */}
+              <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#E9EBF5] dark:border-[#2D2D55] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Smartphone className="w-4 h-4 text-[#6D5CF2] dark:text-[#9D90FF]" />
+                    <h4 className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                      Mobile Money Pool Orders ({momoOrders.length})
+                    </h4>
+                    {pendingMomoCount > 0 && (
+                      <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                        • {pendingMomoCount} awaiting approval
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] font-mono">
+                    Receiving MoMo: {momoNumber}
+                  </span>
+                </div>
+                {momoOrders.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
+                    No church Mobile Money SMS bundle orders submitted yet.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                    {momoOrders.map((o) => (
+                      <div key={o.id} className="p-4 space-y-2.5 text-xs">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <div className="font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                              {o.organizationName || o.organizationId}
+                              <span className="ml-2 font-normal text-[#666A86] dark:text-[#A9ACC8]">
+                                {o.requestedByName || o.requestedByEmail || o.requestedByUserId}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] tabular-nums mt-0.5">
+                              {o.bundleName} • <strong>{o.credits.toLocaleString()} credits</strong> •{' '}
+                              <strong>{formatMoneyMinor(o.amountMinor, o.currency)}</strong> • MoMo Ref:{' '}
+                              <span className="font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                                {o.momoReference}
+                              </span>
+                              {o.momoSenderPhone ? ` • Sender: ${o.momoSenderPhone}` : ''}
+                            </div>
+                            {o.note && (
+                              <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8] mt-0.5">
+                                Note: {o.note}
+                              </div>
                             )}
+                          </div>
+                          <div className="text-right">
+                            <span
+                              className={`font-bold ${
+                                o.status === 'paid'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : o.status === 'failed'
+                                  ? 'text-rose-600 dark:text-rose-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {o.status === 'paid'
+                                ? 'Approved & Credited'
+                                : o.status === 'failed'
+                                ? 'Rejected'
+                                : 'Pending Verification'}
+                            </span>
+                            <div className="text-[10px] text-[#666A86] dark:text-[#A9ACC8]">
+                              {new Date(o.createdAt).toLocaleString()}
+                            </div>
+                          </div>
+                        </div>
+
+                        {o.status === 'pending' ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <input
+                              type="text"
+                              value={momoReviewNotes[o.reference] || ''}
+                              onChange={(e) =>
+                                setMomoReviewNotes((prev) => ({
+                                  ...prev,
+                                  [o.reference]: e.target.value,
+                                }))
+                              }
+                              placeholder="Optional verification note..."
+                              className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl text-xs bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] text-[#1D1B3A] dark:text-[#F2F2FA]"
+                            />
+                            <button
+                              type="button"
+                              disabled={momoActionRef === o.reference}
+                              onClick={() => handleApproveMomoOrder(o)}
+                              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {momoActionRef === o.reference ? 'Working...' : 'Approve & Credit Pool'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={momoActionRef === o.reference}
+                              onClick={() => handleRejectMomoOrder(o)}
+                              className="min-h-[36px] inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              Reject
+                            </button>
+                          </div>
+                        ) : (
+                          o.reviewNote && (
+                            <div className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                              Review note: {o.reviewNote}
+                            </div>
+                          )
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Paystack Bundle Orders */}
+              <div className="bg-white dark:bg-[#1D1D3D] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
+                <div className="px-4 py-3 border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+                  <h4 className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                    Paystack Bundle Orders ({data?.orders.length ?? 0})
+                  </h4>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-[#F6F7FC] dark:bg-[#14142E] text-[#666A86] dark:text-[#A9ACC8] border-b border-[#E9EBF5] dark:border-[#2D2D55]">
+                      <tr>
+                        <th className="px-4 py-2.5 font-semibold">Reference</th>
+                        <th className="px-4 py-2.5 font-semibold">User</th>
+                        <th className="px-4 py-2.5 font-semibold">Bundle</th>
+                        <th className="px-4 py-2.5 font-semibold">Amount</th>
+                        <th className="px-4 py-2.5 font-semibold">Status</th>
+                        <th className="px-4 py-2.5 font-semibold text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                      {(data?.orders || []).length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="px-4 py-8 text-center text-[#666A86] dark:text-[#A9ACC8]">
+                            No Paystack bundle orders yet for this church.
                           </td>
                         </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
+                      ) : (
+                        (data?.orders || []).map((o) => (
+                          <tr key={o.id} className="text-[#1D1B3A] dark:text-[#F2F2FA]">
+                            <td className="px-4 py-2.5 font-mono text-[11px]">{o.reference}</td>
+                            <td className="px-4 py-2.5 font-mono text-[11px]">{o.userId}</td>
+                            <td className="px-4 py-2.5 tabular-nums">
+                              {o.bundleCode} ({o.credits.toLocaleString()})
+                            </td>
+                            <td className="px-4 py-2.5 tabular-nums">
+                              {formatMoneyMinor(o.amountMinor, o.currency)}
+                            </td>
+                            <td className="px-4 py-2.5 font-bold capitalize">{o.status}</td>
+                            <td className="px-4 py-2.5 text-right">
+                              {(o.status === 'reserved' || o.status === 'pending') && (
+                                <button
+                                  type="button"
+                                  disabled={recheckRef === o.reference}
+                                  onClick={() => handleRecheckOrder(o.reference)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#EFEDFF] dark:bg-[#2A2A55] text-[#6D5CF2] dark:text-[#9D90FF] text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                                >
+                                  {recheckRef === o.reference ? 'Checking...' : 'Recheck Payment'}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}

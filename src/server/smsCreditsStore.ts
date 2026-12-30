@@ -10,13 +10,18 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'crypto';
 import {
+  DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+  DEFAULT_RESELLER_MOMO_NETWORK,
+  DEFAULT_RESELLER_MOMO_NUMBER,
   STARTER_SMS_BUNDLES,
   type SmsBundle,
   type SmsLedgerEntry,
   type SmsManualAllocation,
   type SmsMessageStatus,
+  type SmsMomoPoolOrder,
   type SmsOrder,
   type SmsPoolSummary,
+  type SmsResellerPaymentSettings,
   type SmsResoldMessage,
   type SmsWallet,
 } from '../shared/smsCredits.ts';
@@ -255,6 +260,14 @@ class SmsCreditsStore {
   private allocationsByOrg = new Map<string, SmsManualAllocation[]>();
   private messagesByOrg = new Map<string, InternalMessage[]>();
   private ledgerByOrg = new Map<string, SmsLedgerEntry[]>();
+  private momoOrdersByOrg = new Map<string, SmsMomoPoolOrder[]>();
+  private resellerPaymentSettings: SmsResellerPaymentSettings = {
+    momoNumber: DEFAULT_RESELLER_MOMO_NUMBER,
+    momoNetwork: DEFAULT_RESELLER_MOMO_NETWORK,
+    momoAccountName: DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+    instructions: 'Send the exact bundle amount to this Mobile Money number, then enter your transaction ID below for Creator approval.',
+    updatedAt: new Date().toISOString(),
+  };
 
   constructor() {
     this.isTestRuntime =
@@ -284,6 +297,14 @@ class SmsCreditsStore {
     this.allocationsByOrg.clear();
     this.messagesByOrg.clear();
     this.ledgerByOrg.clear();
+    this.momoOrdersByOrg.clear();
+    this.resellerPaymentSettings = {
+      momoNumber: DEFAULT_RESELLER_MOMO_NUMBER,
+      momoNetwork: DEFAULT_RESELLER_MOMO_NETWORK,
+      momoAccountName: DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+      instructions: 'Send the exact bundle amount to this Mobile Money number, then enter your transaction ID below for Creator approval.',
+      updatedAt: new Date().toISOString(),
+    };
     this.mutexChains.clear();
   }
 
@@ -1934,6 +1955,604 @@ class SmsCreditsStore {
         totalPoolAvailable + totalPoolReserved + totalWalletPurchased + totalWalletManual,
       churchPoolsCount: this.pools.size,
     };
+  }
+
+  // =========================================================================
+  // CREATOR MOBILE MONEY PAYMENT SETTINGS & DIRECT POOL ORDERS (0551187045)
+  // =========================================================================
+
+  public async getResellerPaymentSettings(): Promise<SmsResellerPaymentSettings> {
+    if (this.supabase) {
+      try {
+        const { data, error } = await this.supabase
+          .from('sms_reseller_payment_settings')
+          .select('*')
+          .eq('id', 'default')
+          .maybeSingle();
+        if (!error && data) {
+          return {
+            momoNumber: String(data.momo_number || DEFAULT_RESELLER_MOMO_NUMBER),
+            momoNetwork: String(data.momo_network || DEFAULT_RESELLER_MOMO_NETWORK),
+            momoAccountName: String(data.momo_account_name || DEFAULT_RESELLER_MOMO_ACCOUNT_NAME),
+            instructions: data.instructions ? String(data.instructions) : undefined,
+            updatedAt: String(data.updated_at || new Date().toISOString()),
+          };
+        }
+      } catch {
+        // Fallback to default/in-memory config if migration not applied yet
+      }
+    }
+    return { ...this.resellerPaymentSettings };
+  }
+
+  public async updateResellerPaymentSettings(patch: {
+    momoNumber?: string;
+    momoNetwork?: string;
+    momoAccountName?: string;
+    instructions?: string;
+  }): Promise<SmsResellerPaymentSettings> {
+    const current = await this.getResellerPaymentSettings();
+    const next: SmsResellerPaymentSettings = {
+      momoNumber: (patch.momoNumber ?? current.momoNumber).trim() || DEFAULT_RESELLER_MOMO_NUMBER,
+      momoNetwork: (patch.momoNetwork ?? current.momoNetwork).trim() || DEFAULT_RESELLER_MOMO_NETWORK,
+      momoAccountName:
+        (patch.momoAccountName ?? current.momoAccountName).trim() ||
+        DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+      instructions:
+        (patch.instructions ?? current.instructions ?? '').trim() ||
+        'Send the exact bundle amount to this Mobile Money number, then enter your transaction ID below for Creator approval.',
+      updatedAt: new Date().toISOString(),
+    };
+
+    if (this.supabase) {
+      try {
+        await this.supabase.from('sms_reseller_payment_settings').upsert(
+          {
+            id: 'default',
+            momo_number: next.momoNumber,
+            momo_network: next.momoNetwork,
+            momo_account_name: next.momoAccountName,
+            instructions: next.instructions,
+            updated_at: next.updatedAt,
+          },
+          { onConflict: 'id' }
+        );
+      } catch {
+        // Keep in-memory copy updated even before SQL migration is run
+      }
+    }
+
+    this.resellerPaymentSettings = next;
+    return { ...next };
+  }
+
+  private mapMomoOrderRow(r: any): SmsMomoPoolOrder {
+    return {
+      id: String(r.id),
+      organizationId: String(r.organization_id),
+      organizationName: r.organization_name ?? null,
+      requestedByUserId: String(r.requested_by_user_id),
+      requestedByName: r.requested_by_name ?? null,
+      requestedByEmail: r.requested_by_email ?? null,
+      bundleId: String(r.bundle_id),
+      bundleCode: String(r.bundle_code),
+      bundleName: String(r.bundle_name),
+      credits: Number(r.credits),
+      amountMinor: Number(r.amount_minor),
+      currency: String(r.currency || 'GHS').toUpperCase(),
+      reference: String(r.reference),
+      idempotencyKey: String(r.idempotency_key),
+      momoNumberSentTo: String(r.momo_number_sent_to),
+      momoNetwork: String(r.momo_network || DEFAULT_RESELLER_MOMO_NETWORK),
+      momoSenderPhone: r.momo_sender_phone ?? null,
+      momoReference: String(r.momo_reference),
+      note: r.note ?? null,
+      status: r.status === 'paid' || r.status === 'failed' ? r.status : 'pending',
+      reviewNote: r.review_note ?? null,
+      reviewedBy: r.reviewed_by ?? null,
+      reviewedAt: r.reviewed_at ?? null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  /**
+   * Creates a pending Mobile Money SMS pool purchase request.
+   * Deliberately does NOT require existing pool credits (works for new churches at 0).
+   * Always derives credits, priceMinor, and currency strictly from the server-side bundle catalog.
+   */
+  public async createMomoPoolOrder(params: {
+    orgId: string;
+    organizationName?: string | null;
+    requestedByUserId: string;
+    requestedByName?: string | null;
+    requestedByEmail?: string | null;
+    bundleId: string;
+    momoSenderPhone?: string | null;
+    momoReference: string;
+    note?: string | null;
+    idempotencyKey: string;
+  }): Promise<{ duplicate: boolean; order: SmsMomoPoolOrder }> {
+    const cleanRef = String(params.momoReference || '').trim();
+    if (cleanRef.length < 4) {
+      throw new SmsCreditsError(
+        'INVALID_MOMO_REFERENCE',
+        'Please enter your Mobile Money transaction or reference ID.'
+      );
+    }
+
+    const bundles = await this.listBundles(params.orgId, false);
+    const bundle = bundles.find((b) => b.id === params.bundleId || b.code === params.bundleId);
+    if (!bundle || !bundle.isActive) {
+      throw new SmsCreditsError('BUNDLE_NOT_FOUND', 'Selected SMS bundle is not available.', 404);
+    }
+
+    const paymentSettings = await this.getResellerPaymentSettings();
+    const now = new Date().toISOString();
+    const orderRef = `momo_${Date.now().toString(36)}_${randomUUID().slice(0, 8)}`;
+
+    if (this.supabase) {
+      try {
+        const { data: existingDup } = await this.supabase
+          .from('sms_momo_pool_orders')
+          .select('*')
+          .eq('organization_id', params.orgId)
+          .eq('idempotency_key', params.idempotencyKey)
+          .maybeSingle();
+        if (existingDup) {
+          return { duplicate: true, order: this.mapMomoOrderRow(existingDup) };
+        }
+        const { data: inserted, error } = await this.supabase
+          .from('sms_momo_pool_orders')
+          .insert({
+            organization_id: params.orgId,
+            organization_name: params.organizationName || null,
+            requested_by_user_id: params.requestedByUserId,
+            requested_by_name: params.requestedByName || null,
+            requested_by_email: params.requestedByEmail || null,
+            bundle_id: bundle.id,
+            bundle_code: bundle.code,
+            bundle_name: bundle.name,
+            credits: bundle.credits,
+            amount_minor: bundle.priceMinor,
+            currency: bundle.currency,
+            reference: orderRef,
+            idempotency_key: params.idempotencyKey,
+            momo_number_sent_to: paymentSettings.momoNumber,
+            momo_network: paymentSettings.momoNetwork,
+            momo_sender_phone: params.momoSenderPhone?.trim() || null,
+            momo_reference: cleanRef,
+            note: params.note?.trim() || null,
+            status: 'pending',
+            created_at: now,
+            updated_at: now,
+          })
+          .select('*')
+          .single();
+        if (!error && inserted) {
+          return { duplicate: false, order: this.mapMomoOrderRow(inserted) };
+        }
+      } catch {
+        // Fallback to in-memory mirror if migration not yet applied
+      }
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const list = this.momoOrdersByOrg.get(params.orgId) || [];
+      const dup = list.find((o) => o.idempotencyKey === params.idempotencyKey);
+      if (dup) {
+        return { duplicate: true, order: { ...dup } };
+      }
+      const row: SmsMomoPoolOrder = {
+        id: randomUUID(),
+        organizationId: params.orgId,
+        organizationName: params.organizationName || null,
+        requestedByUserId: params.requestedByUserId,
+        requestedByName: params.requestedByName || null,
+        requestedByEmail: params.requestedByEmail || null,
+        bundleId: bundle.id,
+        bundleCode: bundle.code,
+        bundleName: bundle.name,
+        credits: bundle.credits,
+        amountMinor: bundle.priceMinor,
+        currency: bundle.currency,
+        reference: orderRef,
+        idempotencyKey: params.idempotencyKey,
+        momoNumberSentTo: paymentSettings.momoNumber,
+        momoNetwork: paymentSettings.momoNetwork,
+        momoSenderPhone: params.momoSenderPhone?.trim() || null,
+        momoReference: cleanRef,
+        note: params.note?.trim() || null,
+        status: 'pending',
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      list.unshift(row);
+      this.momoOrdersByOrg.set(params.orgId, list);
+      return { duplicate: false, order: { ...row } };
+    });
+  }
+
+  public async listMomoPoolOrders(opts?: {
+    organizationId?: string;
+    status?: 'pending' | 'paid' | 'failed';
+  }): Promise<SmsMomoPoolOrder[]> {
+    const cleanOrg = opts?.organizationId?.trim().toLowerCase();
+    if (this.supabase) {
+      try {
+        let q = this.supabase
+          .from('sms_momo_pool_orders')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(200);
+        if (cleanOrg) q = q.eq('organization_id', cleanOrg);
+        if (opts?.status) q = q.eq('status', opts.status);
+        const { data, error } = await q;
+        if (!error && Array.isArray(data)) {
+          return data.map((r) => this.mapMomoOrderRow(r));
+        }
+      } catch {
+        // Fallback to in-memory store
+      }
+    }
+
+    const out: SmsMomoPoolOrder[] = [];
+    if (cleanOrg) {
+      out.push(...(this.momoOrdersByOrg.get(cleanOrg) || []));
+    } else {
+      for (const list of this.momoOrdersByOrg.values()) {
+        out.push(...list);
+      }
+    }
+    return out
+      .filter((o) => (!opts?.status ? true : o.status === opts.status))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .slice(0, 200)
+      .map((o) => ({ ...o }));
+  }
+
+  private findMomoOrderMem(reference: string): { orgId: string; order: SmsMomoPoolOrder } | null {
+    for (const [orgId, list] of this.momoOrdersByOrg.entries()) {
+      const found = list.find((o) => o.reference === reference);
+      if (found) return { orgId, order: found };
+    }
+    return null;
+  }
+
+  public async approveMomoPoolOrder(params: {
+    reference: string;
+    actorId: string;
+    reviewNote?: string | null;
+  }): Promise<{ order: SmsMomoPoolOrder; pool: SmsPoolSummary; alreadyPaid?: boolean }> {
+    let targetOrgId: string | null = null;
+    let currentOrder: SmsMomoPoolOrder | null = null;
+
+    if (this.supabase) {
+      try {
+        const { data, error } = await this.supabase
+          .from('sms_momo_pool_orders')
+          .select('*')
+          .eq('reference', params.reference)
+          .maybeSingle();
+        if (!error && data) {
+          currentOrder = this.mapMomoOrderRow(data);
+          targetOrgId = currentOrder.organizationId;
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    if (!currentOrder) {
+      const found = this.findMomoOrderMem(params.reference);
+      if (!found) {
+        throw new SmsCreditsError('ORDER_NOT_FOUND', 'Mobile Money order not found.', 404);
+      }
+      targetOrgId = found.orgId;
+      currentOrder = found.order;
+    }
+
+    if (currentOrder.status === 'paid') {
+      const pool = await this.getPoolSummary(targetOrgId!);
+      return { order: { ...currentOrder }, pool, alreadyPaid: true };
+    }
+    if (currentOrder.status === 'failed') {
+      throw new SmsCreditsError(
+        'ORDER_ALREADY_REJECTED',
+        'This Mobile Money order was already rejected.',
+        409
+      );
+    }
+
+    const now = new Date().toISOString();
+    const note = params.reviewNote?.trim() || `MoMo verified (${currentOrder.momoReference})`;
+
+    // Mark order paid first (atomic guard against double-crediting)
+    if (this.supabase) {
+      try {
+        const { data: updatedRows, error: updErr } = await this.supabase
+          .from('sms_momo_pool_orders')
+          .update({
+            status: 'paid',
+            review_note: note,
+            reviewed_by: params.actorId,
+            reviewed_at: now,
+            updated_at: now,
+          })
+          .eq('reference', params.reference)
+          .eq('status', 'pending')
+          .select('*');
+        if (!updErr && Array.isArray(updatedRows)) {
+          if (updatedRows.length === 0) {
+            const { data: fresh } = await this.supabase
+              .from('sms_momo_pool_orders')
+              .select('*')
+              .eq('reference', params.reference)
+              .single();
+            const pool = await this.getPoolSummary(targetOrgId!);
+            return { order: this.mapMomoOrderRow(fresh), pool, alreadyPaid: true };
+          }
+          const updatedOrder = this.mapMomoOrderRow(updatedRows[0]);
+          const topup = await this.topupPool({
+            orgId: updatedOrder.organizationId,
+            adminId: params.actorId,
+            credits: updatedOrder.credits,
+            reason: `MoMo Bundle Purchase: ${updatedOrder.bundleName} (${updatedOrder.momoReference})`,
+            reference: updatedOrder.momoReference,
+            idempotencyKey: `momo_approve_${updatedOrder.reference}`,
+          });
+          return { order: updatedOrder, pool: topup.pool };
+        }
+      } catch {
+        // Fallback to in-memory update below
+      }
+    }
+
+    const updatedOrder = await this.withOrgLock(targetOrgId!, () => {
+      const list = this.momoOrdersByOrg.get(targetOrgId!) || [];
+      const row = list.find((o) => o.reference === params.reference);
+      if (!row) throw new SmsCreditsError('ORDER_NOT_FOUND', 'Mobile Money order not found.', 404);
+      if (row.status === 'paid') return { row: { ...row }, alreadyPaid: true };
+      row.status = 'paid';
+      row.reviewNote = note;
+      row.reviewedBy = params.actorId;
+      row.reviewedAt = now;
+      row.updatedAt = now;
+      return { row: { ...row }, alreadyPaid: false };
+    });
+
+    const topup = await this.topupPool({
+      orgId: updatedOrder.row.organizationId,
+      adminId: params.actorId,
+      credits: updatedOrder.row.credits,
+      reason: `MoMo Bundle Purchase: ${updatedOrder.row.bundleName} (${updatedOrder.row.momoReference})`,
+      reference: updatedOrder.row.momoReference,
+      idempotencyKey: `momo_approve_${updatedOrder.row.reference}`,
+    });
+    return {
+      order: updatedOrder.row,
+      pool: topup.pool,
+      alreadyPaid: updatedOrder.alreadyPaid,
+    };
+  }
+
+  public async rejectMomoPoolOrder(params: {
+    reference: string;
+    actorId: string;
+    reviewNote?: string | null;
+  }): Promise<SmsMomoPoolOrder> {
+    const now = new Date().toISOString();
+    const note = params.reviewNote?.trim() || 'Payment could not be verified on Mobile Money.';
+
+    if (this.supabase) {
+      try {
+        const { data, error } = await this.supabase
+          .from('sms_momo_pool_orders')
+          .update({
+            status: 'failed',
+            review_note: note,
+            reviewed_by: params.actorId,
+            reviewed_at: now,
+            updated_at: now,
+          })
+          .eq('reference', params.reference)
+          .eq('status', 'pending')
+          .select('*')
+          .maybeSingle();
+        if (!error && data) {
+          return this.mapMomoOrderRow(data);
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+
+    const found = this.findMomoOrderMem(params.reference);
+    if (!found) {
+      throw new SmsCreditsError('ORDER_NOT_FOUND', 'Mobile Money order not found.', 404);
+    }
+
+    return this.withOrgLock(found.orgId, () => {
+      if (found.order.status === 'paid') {
+        throw new SmsCreditsError(
+          'ORDER_ALREADY_PAID',
+          'Approved Mobile Money orders cannot be rejected.',
+          409
+        );
+      }
+      found.order.status = 'failed';
+      found.order.reviewNote = note;
+      found.order.reviewedBy = params.actorId;
+      found.order.reviewedAt = now;
+      found.order.updatedAt = now;
+      return { ...found.order };
+    });
+  }
+
+  /**
+   * Atomically checks and debits credits from a church's SMS pool when sending
+   * service notifications or broadcasts via the Creator's Arkesel reseller account.
+   */
+  public async debitPoolForBroadcast(params: {
+    orgId: string;
+    actorId: string;
+    credits: number;
+    reference: string;
+    reason: string;
+  }): Promise<{ pool: SmsPoolSummary }> {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      return { pool: await this.getPoolSummary(params.orgId) };
+    }
+
+    if (this.supabase) {
+      try {
+        await this.supabase
+          .from('sms_credit_pool')
+          .upsert({ organization_id: params.orgId }, { onConflict: 'organization_id', ignoreDuplicates: true });
+        const { data: poolRow } = await this.supabase
+          .from('sms_credit_pool')
+          .select('available_credits, reserved_credits')
+          .eq('organization_id', params.orgId)
+          .single();
+        const avail = Number(poolRow?.available_credits ?? 0);
+        if (avail < params.credits) {
+          throw new SmsCreditsError(
+            'POOL_INSUFFICIENT',
+            `Insufficient SMS credits (${avail.toLocaleString()} available, ${params.credits.toLocaleString()} needed). Please top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`,
+            402
+          );
+        }
+        const nextAvail = avail - params.credits;
+        const { error: updErr } = await this.supabase
+          .from('sms_credit_pool')
+          .update({ available_credits: nextAvail, updated_at: new Date().toISOString() })
+          .eq('organization_id', params.orgId)
+          .gte('available_credits', params.credits);
+        if (updErr) throw translateRpcError(updErr);
+        await this.supabase.from('sms_credit_ledger').insert({
+          organization_id: params.orgId,
+          entry_type: 'broadcast_debit',
+          actor_id: params.actorId,
+          pool_available_delta: -params.credits,
+          pool_reserved_delta: 0,
+          wallet_manual_delta: 0,
+          wallet_purchased_delta: 0,
+          pool_available_after: nextAvail,
+          pool_reserved_after: Number(poolRow?.reserved_credits ?? 0),
+          reference_type: 'broadcast',
+          reference_id: params.reference,
+          reason: params.reason,
+          idempotency_key: `bcast_${params.reference}`,
+        });
+        return { pool: await this.getPoolSummary(params.orgId) };
+      } catch (err) {
+        if (err instanceof SmsCreditsError) throw err;
+        // Fall through to in-memory mirror if table unavailable
+      }
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const p = this.ensurePoolMem(params.orgId);
+      if (p.availableCredits < params.credits) {
+        throw new SmsCreditsError(
+          'POOL_INSUFFICIENT',
+          `Insufficient SMS credits (${p.availableCredits.toLocaleString()} available, ${params.credits.toLocaleString()} needed). Please top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`,
+          402
+        );
+      }
+      p.availableCredits -= params.credits;
+      p.updatedAt = new Date().toISOString();
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'broadcast_debit',
+        actorId: params.actorId,
+        targetUserId: null,
+        poolAvailableDelta: -params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: 'broadcast',
+        referenceId: params.reference,
+        reason: params.reason,
+        idempotencyKey: `bcast_${params.reference}`,
+      });
+      return { pool: this.toPoolSummary(p) };
+    });
+  }
+
+  public async refundPoolForBroadcast(params: {
+    orgId: string;
+    actorId: string;
+    credits: number;
+    reference: string;
+    reason: string;
+  }): Promise<SmsPoolSummary> {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      return this.getPoolSummary(params.orgId);
+    }
+
+    if (this.supabase) {
+      try {
+        const { data: poolRow } = await this.supabase
+          .from('sms_credit_pool')
+          .select('available_credits, reserved_credits')
+          .eq('organization_id', params.orgId)
+          .single();
+        const nextAvail = Number(poolRow?.available_credits ?? 0) + params.credits;
+        await this.supabase
+          .from('sms_credit_pool')
+          .update({ available_credits: nextAvail, updated_at: new Date().toISOString() })
+          .eq('organization_id', params.orgId);
+        await this.supabase.from('sms_credit_ledger').insert({
+          organization_id: params.orgId,
+          entry_type: 'broadcast_refund',
+          actor_id: params.actorId,
+          pool_available_delta: params.credits,
+          pool_reserved_delta: 0,
+          wallet_manual_delta: 0,
+          wallet_purchased_delta: 0,
+          pool_available_after: nextAvail,
+          pool_reserved_after: Number(poolRow?.reserved_credits ?? 0),
+          reference_type: 'broadcast_refund',
+          reference_id: params.reference,
+          reason: params.reason,
+          idempotency_key: `bcast_ref_${params.reference}`,
+        });
+        return this.getPoolSummary(params.orgId);
+      } catch {
+        // Fallback below
+      }
+    }
+
+    return this.withOrgLock(params.orgId, () => {
+      const p = this.ensurePoolMem(params.orgId);
+      p.availableCredits += params.credits;
+      p.updatedAt = new Date().toISOString();
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: 'broadcast_refund',
+        actorId: params.actorId,
+        targetUserId: null,
+        poolAvailableDelta: params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: 'broadcast_refund',
+        referenceId: params.reference,
+        reason: params.reason,
+        idempotencyKey: `bcast_ref_${params.reference}`,
+      });
+      return this.toPoolSummary(p);
+    });
   }
 }
 

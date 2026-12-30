@@ -15,6 +15,8 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { ContactCallButton } from '../common/ContactCallButton';
+import { PastoralPrayerQueuePanel } from './PastoralPrayerQueuePanel';
+import { canManagePastoralPrayers } from '../../shared/prayer';
 import type { FollowupTask, PastoralCareDispatch } from '../../types/ekklesphere';
 
 type DispatchFilter = 'all' | 'checkin_welcome' | 'absent_member_alert' | 'leader_reminder';
@@ -99,14 +101,17 @@ export const PastoralCareMonitorPanel: React.FC = () => {
     requestOpenSettings,
     systemSettings,
     communicationStatus,
+    currentUser,
   } = useEkklesphere();
 
+  const [careView, setCareView] = useState<'automation' | 'prayers'>('automation');
   const [selectedEventId, setSelectedEventId] = useState<string>('');
   const [forceResweep, setForceResweep] = useState(false);
   const [dispatchFilter, setDispatchFilter] = useState<DispatchFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedLeaderFilter, setSelectedLeaderFilter] = useState<string | null>(null);
   const [remindingLeaderKey, setRemindingLeaderKey] = useState<string | null>(null);
+  const showPrayerQueue = canManagePastoralPrayers(currentUser?.role);
 
   useEffect(() => {
     fetchPastoralMonitor().catch(() => {});
@@ -197,6 +202,37 @@ export const PastoralCareMonitorPanel: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      {showPrayerQueue && (
+        <div className="flex items-center gap-1 p-1 rounded-xl bg-[#F6F7FC] dark:bg-[#14142E] border border-[#E9EBF5] dark:border-[#2D2D55] w-fit">
+          <button
+            type="button"
+            onClick={() => setCareView('automation')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap ${
+              careView === 'automation'
+                ? 'bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] font-semibold'
+                : 'text-[#666A86] dark:text-[#A9ACC8]'
+            }`}
+          >
+            Care Automation
+          </button>
+          <button
+            type="button"
+            onClick={() => setCareView('prayers')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer whitespace-nowrap ${
+              careView === 'prayers'
+                ? 'bg-white dark:bg-[#1D1D3D] text-[#1D1B3A] dark:text-[#F2F2FA] font-semibold'
+                : 'text-[#666A86] dark:text-[#A9ACC8]'
+            }`}
+          >
+            Prayer Requests &amp; Devotionals
+          </button>
+        </div>
+      )}
+
+      {showPrayerQueue && careView === 'prayers' ? (
+        <PastoralPrayerQueuePanel />
+      ) : (
+        <>
       {/* Header & Command Actions */}
       <section className="bg-white dark:bg-[#1D1D3D] rounded-2xl sm:rounded-3xl p-5 sm:p-6 border border-[#E9EBF5] dark:border-[#2D2D55] shadow-xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -717,6 +753,8 @@ export const PastoralCareMonitorPanel: React.FC = () => {
           </div>
         )}
       </section>
+        </>
+      )}
     </div>
   );
 };

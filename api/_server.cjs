@@ -43,11 +43,11 @@ var define_import_meta_default = {};
 
 // server.ts
 var import_config = require("dotenv/config");
-var import_express4 = __toESM(require("express"), 1);
+var import_express5 = __toESM(require("express"), 1);
 var import_http = require("http");
 var import_express_rate_limit3 = __toESM(require("express-rate-limit"), 1);
-var import_zod4 = require("zod");
-var import_crypto12 = require("crypto");
+var import_zod5 = require("zod");
+var import_crypto13 = require("crypto");
 var import_path = __toESM(require("path"), 1);
 var import_url = require("url");
 
@@ -18342,6 +18342,9 @@ var import_crypto7 = require("crypto");
 var import_zod2 = require("zod");
 
 // src/shared/smsCredits.ts
+var DEFAULT_RESELLER_MOMO_NUMBER = "0551187045";
+var DEFAULT_RESELLER_MOMO_NETWORK = "MTN MoMo";
+var DEFAULT_RESELLER_MOMO_ACCOUNT_NAME = "Ekklesphere SMS Credits";
 var GSM7_BASIC = /* @__PURE__ */ new Set(
   [
     "@",
@@ -18962,6 +18965,14 @@ var SmsCreditsStore = class {
     this.allocationsByOrg = /* @__PURE__ */ new Map();
     this.messagesByOrg = /* @__PURE__ */ new Map();
     this.ledgerByOrg = /* @__PURE__ */ new Map();
+    this.momoOrdersByOrg = /* @__PURE__ */ new Map();
+    this.resellerPaymentSettings = {
+      momoNumber: DEFAULT_RESELLER_MOMO_NUMBER,
+      momoNetwork: DEFAULT_RESELLER_MOMO_NETWORK,
+      momoAccountName: DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+      instructions: "Send the exact bundle amount to this Mobile Money number, then enter your transaction ID below for Creator approval.",
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
     this.isTestRuntime = process.env.VITEST === "true" || process.env.NODE_ENV === "test" || typeof process.env.VITEST_WORKER_ID === "string";
     const url = (process.env.SUPABASE_URL || "").trim();
     const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
@@ -18981,6 +18992,14 @@ var SmsCreditsStore = class {
     this.allocationsByOrg.clear();
     this.messagesByOrg.clear();
     this.ledgerByOrg.clear();
+    this.momoOrdersByOrg.clear();
+    this.resellerPaymentSettings = {
+      momoNumber: DEFAULT_RESELLER_MOMO_NUMBER,
+      momoNetwork: DEFAULT_RESELLER_MOMO_NETWORK,
+      momoAccountName: DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+      instructions: "Send the exact bundle amount to this Mobile Money number, then enter your transaction ID below for Creator approval.",
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
     this.mutexChains.clear();
   }
   async withOrgLock(orgId, fn) {
@@ -20253,6 +20272,462 @@ var SmsCreditsStore = class {
       churchPoolsCount: this.pools.size
     };
   }
+  // =========================================================================
+  // CREATOR MOBILE MONEY PAYMENT SETTINGS & DIRECT POOL ORDERS (0551187045)
+  // =========================================================================
+  async getResellerPaymentSettings() {
+    if (this.supabase) {
+      try {
+        const { data, error } = await this.supabase.from("sms_reseller_payment_settings").select("*").eq("id", "default").maybeSingle();
+        if (!error && data) {
+          return {
+            momoNumber: String(data.momo_number || DEFAULT_RESELLER_MOMO_NUMBER),
+            momoNetwork: String(data.momo_network || DEFAULT_RESELLER_MOMO_NETWORK),
+            momoAccountName: String(data.momo_account_name || DEFAULT_RESELLER_MOMO_ACCOUNT_NAME),
+            instructions: data.instructions ? String(data.instructions) : void 0,
+            updatedAt: String(data.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+          };
+        }
+      } catch {
+      }
+    }
+    return { ...this.resellerPaymentSettings };
+  }
+  async updateResellerPaymentSettings(patch) {
+    const current = await this.getResellerPaymentSettings();
+    const next = {
+      momoNumber: (patch.momoNumber ?? current.momoNumber).trim() || DEFAULT_RESELLER_MOMO_NUMBER,
+      momoNetwork: (patch.momoNetwork ?? current.momoNetwork).trim() || DEFAULT_RESELLER_MOMO_NETWORK,
+      momoAccountName: (patch.momoAccountName ?? current.momoAccountName).trim() || DEFAULT_RESELLER_MOMO_ACCOUNT_NAME,
+      instructions: (patch.instructions ?? current.instructions ?? "").trim() || "Send the exact bundle amount to this Mobile Money number, then enter your transaction ID below for Creator approval.",
+      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+    };
+    if (this.supabase) {
+      try {
+        await this.supabase.from("sms_reseller_payment_settings").upsert(
+          {
+            id: "default",
+            momo_number: next.momoNumber,
+            momo_network: next.momoNetwork,
+            momo_account_name: next.momoAccountName,
+            instructions: next.instructions,
+            updated_at: next.updatedAt
+          },
+          { onConflict: "id" }
+        );
+      } catch {
+      }
+    }
+    this.resellerPaymentSettings = next;
+    return { ...next };
+  }
+  mapMomoOrderRow(r) {
+    return {
+      id: String(r.id),
+      organizationId: String(r.organization_id),
+      organizationName: r.organization_name ?? null,
+      requestedByUserId: String(r.requested_by_user_id),
+      requestedByName: r.requested_by_name ?? null,
+      requestedByEmail: r.requested_by_email ?? null,
+      bundleId: String(r.bundle_id),
+      bundleCode: String(r.bundle_code),
+      bundleName: String(r.bundle_name),
+      credits: Number(r.credits),
+      amountMinor: Number(r.amount_minor),
+      currency: String(r.currency || "GHS").toUpperCase(),
+      reference: String(r.reference),
+      idempotencyKey: String(r.idempotency_key),
+      momoNumberSentTo: String(r.momo_number_sent_to),
+      momoNetwork: String(r.momo_network || DEFAULT_RESELLER_MOMO_NETWORK),
+      momoSenderPhone: r.momo_sender_phone ?? null,
+      momoReference: String(r.momo_reference),
+      note: r.note ?? null,
+      status: r.status === "paid" || r.status === "failed" ? r.status : "pending",
+      reviewNote: r.review_note ?? null,
+      reviewedBy: r.reviewed_by ?? null,
+      reviewedAt: r.reviewed_at ?? null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at)
+    };
+  }
+  /**
+   * Creates a pending Mobile Money SMS pool purchase request.
+   * Deliberately does NOT require existing pool credits (works for new churches at 0).
+   * Always derives credits, priceMinor, and currency strictly from the server-side bundle catalog.
+   */
+  async createMomoPoolOrder(params) {
+    const cleanRef = String(params.momoReference || "").trim();
+    if (cleanRef.length < 4) {
+      throw new SmsCreditsError(
+        "INVALID_MOMO_REFERENCE",
+        "Please enter your Mobile Money transaction or reference ID."
+      );
+    }
+    const bundles = await this.listBundles(params.orgId, false);
+    const bundle = bundles.find((b) => b.id === params.bundleId || b.code === params.bundleId);
+    if (!bundle || !bundle.isActive) {
+      throw new SmsCreditsError("BUNDLE_NOT_FOUND", "Selected SMS bundle is not available.", 404);
+    }
+    const paymentSettings = await this.getResellerPaymentSettings();
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const orderRef = `momo_${Date.now().toString(36)}_${(0, import_crypto6.randomUUID)().slice(0, 8)}`;
+    if (this.supabase) {
+      try {
+        const { data: existingDup } = await this.supabase.from("sms_momo_pool_orders").select("*").eq("organization_id", params.orgId).eq("idempotency_key", params.idempotencyKey).maybeSingle();
+        if (existingDup) {
+          return { duplicate: true, order: this.mapMomoOrderRow(existingDup) };
+        }
+        const { data: inserted, error } = await this.supabase.from("sms_momo_pool_orders").insert({
+          organization_id: params.orgId,
+          organization_name: params.organizationName || null,
+          requested_by_user_id: params.requestedByUserId,
+          requested_by_name: params.requestedByName || null,
+          requested_by_email: params.requestedByEmail || null,
+          bundle_id: bundle.id,
+          bundle_code: bundle.code,
+          bundle_name: bundle.name,
+          credits: bundle.credits,
+          amount_minor: bundle.priceMinor,
+          currency: bundle.currency,
+          reference: orderRef,
+          idempotency_key: params.idempotencyKey,
+          momo_number_sent_to: paymentSettings.momoNumber,
+          momo_network: paymentSettings.momoNetwork,
+          momo_sender_phone: params.momoSenderPhone?.trim() || null,
+          momo_reference: cleanRef,
+          note: params.note?.trim() || null,
+          status: "pending",
+          created_at: now,
+          updated_at: now
+        }).select("*").single();
+        if (!error && inserted) {
+          return { duplicate: false, order: this.mapMomoOrderRow(inserted) };
+        }
+      } catch {
+      }
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const list = this.momoOrdersByOrg.get(params.orgId) || [];
+      const dup = list.find((o) => o.idempotencyKey === params.idempotencyKey);
+      if (dup) {
+        return { duplicate: true, order: { ...dup } };
+      }
+      const row = {
+        id: (0, import_crypto6.randomUUID)(),
+        organizationId: params.orgId,
+        organizationName: params.organizationName || null,
+        requestedByUserId: params.requestedByUserId,
+        requestedByName: params.requestedByName || null,
+        requestedByEmail: params.requestedByEmail || null,
+        bundleId: bundle.id,
+        bundleCode: bundle.code,
+        bundleName: bundle.name,
+        credits: bundle.credits,
+        amountMinor: bundle.priceMinor,
+        currency: bundle.currency,
+        reference: orderRef,
+        idempotencyKey: params.idempotencyKey,
+        momoNumberSentTo: paymentSettings.momoNumber,
+        momoNetwork: paymentSettings.momoNetwork,
+        momoSenderPhone: params.momoSenderPhone?.trim() || null,
+        momoReference: cleanRef,
+        note: params.note?.trim() || null,
+        status: "pending",
+        reviewNote: null,
+        reviewedBy: null,
+        reviewedAt: null,
+        createdAt: now,
+        updatedAt: now
+      };
+      list.unshift(row);
+      this.momoOrdersByOrg.set(params.orgId, list);
+      return { duplicate: false, order: { ...row } };
+    });
+  }
+  async listMomoPoolOrders(opts) {
+    const cleanOrg = opts?.organizationId?.trim().toLowerCase();
+    if (this.supabase) {
+      try {
+        let q = this.supabase.from("sms_momo_pool_orders").select("*").order("created_at", { ascending: false }).limit(200);
+        if (cleanOrg) q = q.eq("organization_id", cleanOrg);
+        if (opts?.status) q = q.eq("status", opts.status);
+        const { data, error } = await q;
+        if (!error && Array.isArray(data)) {
+          return data.map((r) => this.mapMomoOrderRow(r));
+        }
+      } catch {
+      }
+    }
+    const out = [];
+    if (cleanOrg) {
+      out.push(...this.momoOrdersByOrg.get(cleanOrg) || []);
+    } else {
+      for (const list of this.momoOrdersByOrg.values()) {
+        out.push(...list);
+      }
+    }
+    return out.filter((o) => !opts?.status ? true : o.status === opts.status).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map((o) => ({ ...o }));
+  }
+  findMomoOrderMem(reference) {
+    for (const [orgId, list] of this.momoOrdersByOrg.entries()) {
+      const found = list.find((o) => o.reference === reference);
+      if (found) return { orgId, order: found };
+    }
+    return null;
+  }
+  async approveMomoPoolOrder(params) {
+    let targetOrgId = null;
+    let currentOrder = null;
+    if (this.supabase) {
+      try {
+        const { data, error } = await this.supabase.from("sms_momo_pool_orders").select("*").eq("reference", params.reference).maybeSingle();
+        if (!error && data) {
+          currentOrder = this.mapMomoOrderRow(data);
+          targetOrgId = currentOrder.organizationId;
+        }
+      } catch {
+      }
+    }
+    if (!currentOrder) {
+      const found = this.findMomoOrderMem(params.reference);
+      if (!found) {
+        throw new SmsCreditsError("ORDER_NOT_FOUND", "Mobile Money order not found.", 404);
+      }
+      targetOrgId = found.orgId;
+      currentOrder = found.order;
+    }
+    if (currentOrder.status === "paid") {
+      const pool = await this.getPoolSummary(targetOrgId);
+      return { order: { ...currentOrder }, pool, alreadyPaid: true };
+    }
+    if (currentOrder.status === "failed") {
+      throw new SmsCreditsError(
+        "ORDER_ALREADY_REJECTED",
+        "This Mobile Money order was already rejected.",
+        409
+      );
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const note = params.reviewNote?.trim() || `MoMo verified (${currentOrder.momoReference})`;
+    if (this.supabase) {
+      try {
+        const { data: updatedRows, error: updErr } = await this.supabase.from("sms_momo_pool_orders").update({
+          status: "paid",
+          review_note: note,
+          reviewed_by: params.actorId,
+          reviewed_at: now,
+          updated_at: now
+        }).eq("reference", params.reference).eq("status", "pending").select("*");
+        if (!updErr && Array.isArray(updatedRows)) {
+          if (updatedRows.length === 0) {
+            const { data: fresh } = await this.supabase.from("sms_momo_pool_orders").select("*").eq("reference", params.reference).single();
+            const pool = await this.getPoolSummary(targetOrgId);
+            return { order: this.mapMomoOrderRow(fresh), pool, alreadyPaid: true };
+          }
+          const updatedOrder2 = this.mapMomoOrderRow(updatedRows[0]);
+          const topup2 = await this.topupPool({
+            orgId: updatedOrder2.organizationId,
+            adminId: params.actorId,
+            credits: updatedOrder2.credits,
+            reason: `MoMo Bundle Purchase: ${updatedOrder2.bundleName} (${updatedOrder2.momoReference})`,
+            reference: updatedOrder2.momoReference,
+            idempotencyKey: `momo_approve_${updatedOrder2.reference}`
+          });
+          return { order: updatedOrder2, pool: topup2.pool };
+        }
+      } catch {
+      }
+    }
+    const updatedOrder = await this.withOrgLock(targetOrgId, () => {
+      const list = this.momoOrdersByOrg.get(targetOrgId) || [];
+      const row = list.find((o) => o.reference === params.reference);
+      if (!row) throw new SmsCreditsError("ORDER_NOT_FOUND", "Mobile Money order not found.", 404);
+      if (row.status === "paid") return { row: { ...row }, alreadyPaid: true };
+      row.status = "paid";
+      row.reviewNote = note;
+      row.reviewedBy = params.actorId;
+      row.reviewedAt = now;
+      row.updatedAt = now;
+      return { row: { ...row }, alreadyPaid: false };
+    });
+    const topup = await this.topupPool({
+      orgId: updatedOrder.row.organizationId,
+      adminId: params.actorId,
+      credits: updatedOrder.row.credits,
+      reason: `MoMo Bundle Purchase: ${updatedOrder.row.bundleName} (${updatedOrder.row.momoReference})`,
+      reference: updatedOrder.row.momoReference,
+      idempotencyKey: `momo_approve_${updatedOrder.row.reference}`
+    });
+    return {
+      order: updatedOrder.row,
+      pool: topup.pool,
+      alreadyPaid: updatedOrder.alreadyPaid
+    };
+  }
+  async rejectMomoPoolOrder(params) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const note = params.reviewNote?.trim() || "Payment could not be verified on Mobile Money.";
+    if (this.supabase) {
+      try {
+        const { data, error } = await this.supabase.from("sms_momo_pool_orders").update({
+          status: "failed",
+          review_note: note,
+          reviewed_by: params.actorId,
+          reviewed_at: now,
+          updated_at: now
+        }).eq("reference", params.reference).eq("status", "pending").select("*").maybeSingle();
+        if (!error && data) {
+          return this.mapMomoOrderRow(data);
+        }
+      } catch {
+      }
+    }
+    const found = this.findMomoOrderMem(params.reference);
+    if (!found) {
+      throw new SmsCreditsError("ORDER_NOT_FOUND", "Mobile Money order not found.", 404);
+    }
+    return this.withOrgLock(found.orgId, () => {
+      if (found.order.status === "paid") {
+        throw new SmsCreditsError(
+          "ORDER_ALREADY_PAID",
+          "Approved Mobile Money orders cannot be rejected.",
+          409
+        );
+      }
+      found.order.status = "failed";
+      found.order.reviewNote = note;
+      found.order.reviewedBy = params.actorId;
+      found.order.reviewedAt = now;
+      found.order.updatedAt = now;
+      return { ...found.order };
+    });
+  }
+  /**
+   * Atomically checks and debits credits from a church's SMS pool when sending
+   * service notifications or broadcasts via the Creator's Arkesel reseller account.
+   */
+  async debitPoolForBroadcast(params) {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      return { pool: await this.getPoolSummary(params.orgId) };
+    }
+    if (this.supabase) {
+      try {
+        await this.supabase.from("sms_credit_pool").upsert({ organization_id: params.orgId }, { onConflict: "organization_id", ignoreDuplicates: true });
+        const { data: poolRow } = await this.supabase.from("sms_credit_pool").select("available_credits, reserved_credits").eq("organization_id", params.orgId).single();
+        const avail = Number(poolRow?.available_credits ?? 0);
+        if (avail < params.credits) {
+          throw new SmsCreditsError(
+            "POOL_INSUFFICIENT",
+            `Insufficient SMS credits (${avail.toLocaleString()} available, ${params.credits.toLocaleString()} needed). Please top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`,
+            402
+          );
+        }
+        const nextAvail = avail - params.credits;
+        const { error: updErr } = await this.supabase.from("sms_credit_pool").update({ available_credits: nextAvail, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("organization_id", params.orgId).gte("available_credits", params.credits);
+        if (updErr) throw translateRpcError(updErr);
+        await this.supabase.from("sms_credit_ledger").insert({
+          organization_id: params.orgId,
+          entry_type: "broadcast_debit",
+          actor_id: params.actorId,
+          pool_available_delta: -params.credits,
+          pool_reserved_delta: 0,
+          wallet_manual_delta: 0,
+          wallet_purchased_delta: 0,
+          pool_available_after: nextAvail,
+          pool_reserved_after: Number(poolRow?.reserved_credits ?? 0),
+          reference_type: "broadcast",
+          reference_id: params.reference,
+          reason: params.reason,
+          idempotency_key: `bcast_${params.reference}`
+        });
+        return { pool: await this.getPoolSummary(params.orgId) };
+      } catch (err) {
+        if (err instanceof SmsCreditsError) throw err;
+      }
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const p = this.ensurePoolMem(params.orgId);
+      if (p.availableCredits < params.credits) {
+        throw new SmsCreditsError(
+          "POOL_INSUFFICIENT",
+          `Insufficient SMS credits (${p.availableCredits.toLocaleString()} available, ${params.credits.toLocaleString()} needed). Please top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`,
+          402
+        );
+      }
+      p.availableCredits -= params.credits;
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "broadcast_debit",
+        actorId: params.actorId,
+        targetUserId: null,
+        poolAvailableDelta: -params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: "broadcast",
+        referenceId: params.reference,
+        reason: params.reason,
+        idempotencyKey: `bcast_${params.reference}`
+      });
+      return { pool: this.toPoolSummary(p) };
+    });
+  }
+  async refundPoolForBroadcast(params) {
+    if (!Number.isInteger(params.credits) || params.credits <= 0) {
+      return this.getPoolSummary(params.orgId);
+    }
+    if (this.supabase) {
+      try {
+        const { data: poolRow } = await this.supabase.from("sms_credit_pool").select("available_credits, reserved_credits").eq("organization_id", params.orgId).single();
+        const nextAvail = Number(poolRow?.available_credits ?? 0) + params.credits;
+        await this.supabase.from("sms_credit_pool").update({ available_credits: nextAvail, updated_at: (/* @__PURE__ */ new Date()).toISOString() }).eq("organization_id", params.orgId);
+        await this.supabase.from("sms_credit_ledger").insert({
+          organization_id: params.orgId,
+          entry_type: "broadcast_refund",
+          actor_id: params.actorId,
+          pool_available_delta: params.credits,
+          pool_reserved_delta: 0,
+          wallet_manual_delta: 0,
+          wallet_purchased_delta: 0,
+          pool_available_after: nextAvail,
+          pool_reserved_after: Number(poolRow?.reserved_credits ?? 0),
+          reference_type: "broadcast_refund",
+          reference_id: params.reference,
+          reason: params.reason,
+          idempotency_key: `bcast_ref_${params.reference}`
+        });
+        return this.getPoolSummary(params.orgId);
+      } catch {
+      }
+    }
+    return this.withOrgLock(params.orgId, () => {
+      const p = this.ensurePoolMem(params.orgId);
+      p.availableCredits += params.credits;
+      p.updatedAt = (/* @__PURE__ */ new Date()).toISOString();
+      this.appendLedgerMem({
+        organizationId: params.orgId,
+        entryType: "broadcast_refund",
+        actorId: params.actorId,
+        targetUserId: null,
+        poolAvailableDelta: params.credits,
+        poolReservedDelta: 0,
+        walletManualDelta: 0,
+        walletPurchasedDelta: 0,
+        poolAvailableAfter: p.availableCredits,
+        poolReservedAfter: p.reservedCredits,
+        walletBalanceAfter: null,
+        referenceType: "broadcast_refund",
+        referenceId: params.reference,
+        reason: params.reason,
+        idempotencyKey: `bcast_ref_${params.reference}`
+      });
+      return this.toPoolSummary(p);
+    });
+  }
 };
 var smsCreditsStore = new SmsCreditsStore();
 
@@ -20412,6 +20887,22 @@ var resolveUnknownSchema = import_zod2.z.object({
   organizationId: import_zod2.z.string().trim().uuid().optional(),
   outcome: import_zod2.z.enum(["delivered", "failed_refund"]),
   note: import_zod2.z.string().trim().min(3, "Resolution note is required").max(400)
+});
+var momoPoolOrderSchema = import_zod2.z.object({
+  bundleId: import_zod2.z.string().trim().min(1, "Select an SMS bundle.").max(120),
+  momoSenderPhone: import_zod2.z.string().trim().max(32).optional(),
+  momoReference: import_zod2.z.string().trim().min(4, "Enter the Mobile Money transaction ID or reference.").max(120),
+  note: import_zod2.z.string().trim().max(280).optional(),
+  idempotencyKey: import_zod2.z.string().trim().min(8, "Unique request key is required").max(140)
+});
+var momoSettingsSchema = import_zod2.z.object({
+  momoNumber: import_zod2.z.string().trim().min(7, "Enter a valid Mobile Money number.").max(32).optional(),
+  momoNetwork: import_zod2.z.string().trim().min(2).max(60).optional(),
+  momoAccountName: import_zod2.z.string().trim().min(2).max(120).optional(),
+  instructions: import_zod2.z.string().trim().max(400).optional()
+});
+var momoReviewSchema = import_zod2.z.object({
+  note: import_zod2.z.string().trim().max(300).optional()
 });
 async function verifyAndSettleOrder(params) {
   const order = await smsCreditsStore.getOrderByReference(params.orgId, params.reference);
@@ -21132,6 +21623,158 @@ function createSmsCreditsRouter(options) {
           note: parsed.data.note
         });
         return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.get("/reseller-payment-info", requireUser, async (_req, res) => {
+    try {
+      const settings = await smsCreditsStore.getResellerPaymentSettings();
+      return res.status(200).json({ settings });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.get(
+    "/pool-orders/momo",
+    requireUser,
+    enforceOrganizationScope,
+    async (req, res) => {
+      try {
+        const orgId = getOrgId(req);
+        const orders = await smsCreditsStore.listMomoPoolOrders({ organizationId: orgId });
+        return res.status(200).json({ orders });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.post(
+    "/pool-orders/momo",
+    requireUser,
+    enforceOrganizationScope,
+    async (req, res) => {
+      try {
+        const role = String(req.user?.role || "").toLowerCase();
+        const isAllowed = isCreatorClaim(req.user) || ["admin", "pastor", "finance", "super_admin", "creator"].includes(role);
+        if (!isAllowed) {
+          return res.status(403).json({
+            error: "forbidden",
+            message: "Only church admins, pastors, or finance officers can submit SMS pool payments."
+          });
+        }
+        const parsed = momoPoolOrderSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid Mobile Money payment details."
+          });
+        }
+        const orgId = getOrgId(req);
+        let organizationName = null;
+        try {
+          const settingsRes = await platformStore.getSystemSettings(orgId);
+          organizationName = settingsRes?.settings?.churchName || null;
+        } catch {
+          organizationName = null;
+        }
+        const result = await smsCreditsStore.createMomoPoolOrder({
+          orgId,
+          organizationName,
+          requestedByUserId: getUserId(req),
+          requestedByName: req.user?.name || null,
+          requestedByEmail: req.user?.email || null,
+          bundleId: parsed.data.bundleId,
+          momoSenderPhone: parsed.data.momoSenderPhone || null,
+          momoReference: parsed.data.momoReference,
+          note: parsed.data.note || null,
+          idempotencyKey: parsed.data.idempotencyKey
+        });
+        return res.status(result.duplicate ? 200 : 201).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.patch(
+    "/admin/reseller-payment-info",
+    requireCreatorAuth,
+    async (req, res) => {
+      try {
+        const parsed = momoSettingsSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid Mobile Money settings."
+          });
+        }
+        const settings = await smsCreditsStore.updateResellerPaymentSettings(parsed.data);
+        return res.status(200).json({ settings });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.get("/admin/momo-orders", requireCreatorAuth, async (req, res) => {
+    try {
+      const orgFilter = typeof req.query?.organizationId === "string" && req.query.organizationId.trim() ? req.query.organizationId.trim().toLowerCase() : void 0;
+      const statusFilter = req.query?.status === "pending" || req.query?.status === "paid" || req.query?.status === "failed" ? req.query.status : void 0;
+      const [orders, settings] = await Promise.all([
+        smsCreditsStore.listMomoPoolOrders({
+          organizationId: orgFilter,
+          status: statusFilter
+        }),
+        smsCreditsStore.getResellerPaymentSettings()
+      ]);
+      return res.status(200).json({ orders, settings });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+  router.post(
+    "/admin/momo-orders/:reference/approve",
+    requireCreatorAuth,
+    async (req, res) => {
+      try {
+        const parsed = momoReviewSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid approval payload."
+          });
+        }
+        const reference = String(req.params.reference || "").trim();
+        const result = await smsCreditsStore.approveMomoPoolOrder({
+          reference,
+          actorId: getUserId(req),
+          reviewNote: parsed.data.note || null
+        });
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+  router.post(
+    "/admin/momo-orders/:reference/reject",
+    requireCreatorAuth,
+    async (req, res) => {
+      try {
+        const parsed = momoReviewSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: "validation_error",
+            message: parsed.error.issues[0]?.message || "Invalid rejection payload."
+          });
+        }
+        const reference = String(req.params.reference || "").trim();
+        const order = await smsCreditsStore.rejectMomoPoolOrder({
+          reference,
+          actorId: getUserId(req),
+          reviewNote: parsed.data.note || null
+        });
+        return res.status(200).json({ order });
       } catch (err) {
         return handleError(res, err);
       }
@@ -24132,9 +24775,1283 @@ function createFinanceRouter() {
   return router;
 }
 
-// src/server/programOutlinesStore.ts
+// src/server/prayerRouter.ts
+var import_express4 = require("express");
+var import_zod4 = require("zod");
+
+// src/shared/prayer.ts
+var DEFAULT_PRAYER_PREFERENCES = {
+  reminderEnabled: false,
+  reminderTime: "06:00",
+  defaultTimerMinutes: 10,
+  preferredFocusMode: "acts"
+};
+var STARTER_DEVOTIONALS = [
+  {
+    title: "Led Beside Still Waters",
+    scriptureRef: "Psalm 23:1\u20133",
+    scriptureText: "The Lord cares for me like a shepherd, guiding me toward rest and renewing my strength.",
+    reflection: "Busy days tempt us to rush past God before our hearts settle. Take two unhurried minutes to remember that you are guided and cared for rather than carrying everything alone.",
+    prayerPrompt: "Lord, slow my pace today. Lead my thoughts toward quiet trust and renew my strength for the people I will serve."
+  },
+  {
+    title: "Strength for the Next Step",
+    scriptureRef: "Isaiah 40:29\u201331",
+    scriptureText: "Those who place their hope in God receive fresh strength even when the road feels long.",
+    reflection: "We rarely receive tomorrow\u2019s energy today. God meets us in the present hour, offering steady courage for the single faithful step right in front of us.",
+    prayerPrompt: "Father, I surrender my fatigue to You. Give me steady grace for the conversations, decisions, and duties before me today."
+  },
+  {
+    title: "Peace That Guards the Heart",
+    scriptureRef: "Philippians 4:6\u20137",
+    scriptureText: "Bring every concern to God with gratitude, and His peace will guard your heart and mind.",
+    reflection: "Prayer trades anxious repetition for honest conversation. Name the specific concern weighing on you, pair it with one gratitude, and release the outcome into God\u2019s hands.",
+    prayerPrompt: "Lord, I hand over what I cannot control. Keep my mind calm and my spirit anchored in Your faithfulness."
+  },
+  {
+    title: "Wisdom Without Measure",
+    scriptureRef: "James 1:5",
+    scriptureText: "When anyone lacks wisdom, God gladly invites them to ask Him without hesitation.",
+    reflection: "Seeking guidance is not a sign of weakness \u2014 it is the posture of a disciple. Before choosing a direction today, invite God into the details and wait patiently for clarity.",
+    prayerPrompt: "Lord, clarify what matters most this week. Close doors that distract me and give me courage to walk through the right ones."
+  },
+  {
+    title: "Daily Bread and Mercy",
+    scriptureRef: "Lamentations 3:22\u201323",
+    scriptureText: "God\u2019s steadfast love never runs out; every sunrise arrives with fresh mercy.",
+    reflection: "Yesterday\u2019s mistakes do not cancel today\u2019s grace. Step into this morning knowing that mercy is already waiting for you and for everyone around you.",
+    prayerPrompt: "Thank You, Lord, for starting today with fresh compassion. Help me extend that same patience and forgiveness to others."
+  },
+  {
+    title: "Light Along the Path",
+    scriptureRef: "Psalm 119:105",
+    scriptureText: "God\u2019s word serves as a steady lamp for the next step and a light along the road ahead.",
+    reflection: "A lamp rarely illuminates the whole journey at once \u2014 it reveals the next safe foothold. Trusting scripture daily builds quiet confidence one step at a time.",
+    prayerPrompt: "Lord, shape my choices today through Your truth. Let Your word stay warm in my memory throughout the day."
+  },
+  {
+    title: "Carrying One Another in Prayer",
+    scriptureRef: "Galatians 6:2",
+    scriptureText: "Stand beside one another by helping carry heavy burdens, reflecting the love of Christ.",
+    reflection: "Intercession turns lonely pain into shared strength. As you pray for your own needs today, lift up an anonymous brother or sister in the congregation who may feel weary.",
+    prayerPrompt: "Lord, surround those in our church carrying unspoken burdens today. Comfort them, encourage them, and meet their practical needs."
+  },
+  {
+    title: "Anchored in Quiet Hope",
+    scriptureRef: "Romans 12:12",
+    scriptureText: "Stay joyful in hope, steady in hardship, and faithful in ongoing prayer.",
+    reflection: "Hope is not denial of hardship; it is choosing to stay connected to God while waiting for His answer. Keep returning to prayer with simple persistence.",
+    prayerPrompt: "Lord, steady my heart while I wait on unanswered prayers. Help me stay hopeful, attentive, and thankful in the waiting."
+  },
+  {
+    title: "A Heart Ready to Listen",
+    scriptureRef: "1 Samuel 3:10",
+    scriptureText: "Speak gently, Lord \u2014 Your servant is ready to listen and respond.",
+    reflection: "Good prayer leaves room for silence. Spend part of today\u2019s quiet time simply listening without rushing to fill every moment with words.",
+    prayerPrompt: "Quiet my heart, Lord. Make me attentive to Your gentle promptings and willing to obey with joy."
+  },
+  {
+    title: "Rooted in Gratitude",
+    scriptureRef: "1 Thessalonians 5:16\u201318",
+    scriptureText: "Practice joy, keep praying continuously, and cultivate gratitude in every season.",
+    reflection: "Gratitude reframes our attention around God\u2019s faithfulness. Even on hard days, naming small gifts steadies the soul and renews expectation.",
+    prayerPrompt: "Thank You, Lord, for breath, community, and grace today. Teach me to notice Your goodness in ordinary moments."
+  }
+];
+function getTodayIsoLocal(date = /* @__PURE__ */ new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+function getStarterDevotionalForDate(dateIso) {
+  const parsed = /* @__PURE__ */ new Date(`${dateIso}T00:00:00Z`);
+  const dayIndex = Number.isNaN(parsed.getTime()) ? 0 : Math.abs(Math.floor(parsed.getTime() / 864e5));
+  const seed = STARTER_DEVOTIONALS[dayIndex % STARTER_DEVOTIONALS.length];
+  return {
+    id: `starter-${dateIso}`,
+    devotionalDate: dateIso,
+    title: seed.title,
+    scriptureRef: seed.scriptureRef,
+    scriptureText: seed.scriptureText,
+    reflection: seed.reflection,
+    prayerPrompt: seed.prayerPrompt,
+    isChurchAuthored: false,
+    publishedByName: null
+  };
+}
+function computeConsecutiveStreak(dateStrings, refDateIso) {
+  const unique = new Set(dateStrings.map((d) => String(d).slice(0, 10)).filter(Boolean));
+  if (unique.size === 0) return 0;
+  const parseUtc = (iso) => {
+    const [y, m, d] = iso.split("-").map(Number);
+    return new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  };
+  const fmtUtc = (dt) => `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}-${String(
+    dt.getUTCDate()
+  ).padStart(2, "0")}`;
+  let cursor = parseUtc(refDateIso);
+  if (!unique.has(fmtUtc(cursor))) {
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+    if (!unique.has(fmtUtc(cursor))) return 0;
+  }
+  let streak = 0;
+  while (unique.has(fmtUtc(cursor))) {
+    streak += 1;
+    cursor.setUTCDate(cursor.getUTCDate() - 1);
+  }
+  return streak;
+}
+
+// src/server/prayerStore.ts
 var import_supabase_js5 = require("@supabase/supabase-js");
 var import_crypto9 = require("crypto");
+var PrayerStoreError = class extends Error {
+  constructor(code, message, status = 400) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+};
+function mapSupabasePrayerRow(r) {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    authorId: String(r.author_id),
+    authorNameSnapshot: r.author_name_snapshot ?? null,
+    authorEmailSnapshot: r.author_email_snapshot ?? null,
+    authorPhoneSnapshot: r.author_phone_snapshot ?? null,
+    title: String(r.title || ""),
+    body: String(r.body || ""),
+    category: String(r.category || "Guidance"),
+    visibility: r.visibility || "private",
+    shareIdentity: Boolean(r.share_identity),
+    identitySharedAt: r.identity_shared_at ?? null,
+    isUrgent: Boolean(r.is_urgent),
+    status: r.status || "active",
+    pastoralStatus: r.pastoral_status || "new",
+    pastoralNote: r.pastoral_note ?? null,
+    answeredAt: r.answered_at ?? null,
+    testimonyText: r.testimony_text ?? null,
+    isTestimonyShared: Boolean(r.is_testimony_shared),
+    shareTestimonyIdentity: Boolean(r.share_testimony_identity),
+    supportCount: Math.max(0, Number(r.support_count || 0)),
+    createdAt: String(r.created_at || (/* @__PURE__ */ new Date()).toISOString()),
+    updatedAt: String(r.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+  };
+}
+function mapSupabaseDevotionalRow(r) {
+  return {
+    id: String(r.id),
+    organizationId: String(r.organization_id),
+    devotionalDate: String(r.devotional_date).slice(0, 10),
+    title: String(r.title || ""),
+    scriptureRef: String(r.scripture_ref || ""),
+    scriptureText: String(r.scripture_text || ""),
+    reflection: String(r.reflection || ""),
+    prayerPrompt: String(r.prayer_prompt || ""),
+    publishedBy: r.published_by ?? null,
+    publishedByName: r.published_by_name ?? null,
+    createdAt: String(r.created_at || (/* @__PURE__ */ new Date()).toISOString()),
+    updatedAt: String(r.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+  };
+}
+function toAuthorView(row, hasPrayed = false) {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    authorId: row.authorId,
+    authorName: row.authorNameSnapshot || "Member",
+    title: row.title,
+    body: row.body,
+    category: row.category,
+    visibility: row.visibility,
+    shareIdentity: row.shareIdentity,
+    identitySharedAt: row.identitySharedAt,
+    isUrgent: row.isUrgent,
+    status: row.status,
+    pastoralStatus: row.pastoralStatus,
+    answeredAt: row.answeredAt,
+    testimonyText: row.testimonyText,
+    isTestimonyShared: row.isTestimonyShared,
+    shareTestimonyIdentity: row.shareTestimonyIdentity,
+    supportCount: row.supportCount,
+    hasPrayed,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  };
+}
+function toWallView(row, viewerUserId, hasPrayed) {
+  const isMine = row.authorId === viewerUserId;
+  const displayAuthor = row.shareIdentity && row.authorNameSnapshot ? row.authorNameSnapshot : "Anonymous Member";
+  const displayTestimonyAuthor = row.shareTestimonyIdentity && row.authorNameSnapshot ? row.authorNameSnapshot : "Anonymous Member";
+  return {
+    id: row.id,
+    title: row.title,
+    body: row.body,
+    category: row.category,
+    visibility: "church_wall",
+    shareIdentity: row.shareIdentity,
+    displayAuthor,
+    isMine,
+    isUrgent: row.isUrgent,
+    status: row.status,
+    answeredAt: row.answeredAt,
+    testimonyText: row.isTestimonyShared ? row.testimonyText : null,
+    isTestimonyShared: row.isTestimonyShared,
+    shareTestimonyIdentity: row.shareTestimonyIdentity,
+    displayTestimonyAuthor,
+    supportCount: row.supportCount,
+    hasPrayed,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  };
+}
+function toPastoralView(row) {
+  const allowIdentity = row.shareIdentity === true;
+  return {
+    id: row.id,
+    title: row.title,
+    body: row.body,
+    category: row.category,
+    visibility: row.visibility === "church_wall" ? "church_wall" : "pastors_only",
+    shareIdentity: allowIdentity,
+    displayAuthor: allowIdentity && row.authorNameSnapshot ? row.authorNameSnapshot : "Anonymous Member",
+    contactEmail: allowIdentity ? row.authorEmailSnapshot : null,
+    contactPhone: allowIdentity ? row.authorPhoneSnapshot : null,
+    isUrgent: row.isUrgent,
+    status: row.status,
+    pastoralStatus: row.pastoralStatus,
+    pastoralNote: row.pastoralNote,
+    supportCount: row.supportCount,
+    answeredAt: row.answeredAt,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  };
+}
+var PrayerStore = class {
+  constructor() {
+    this.itemsByOrg = /* @__PURE__ */ new Map();
+    this.supportsByOrg = /* @__PURE__ */ new Map();
+    // `${prayerId}::${userId}`
+    this.devotionalsByOrg = /* @__PURE__ */ new Map();
+    this.readsByOrg = /* @__PURE__ */ new Map();
+    // `${userId}::${dateIso}`
+    this.sessionsByOrg = /* @__PURE__ */ new Map();
+    this.prefsByOrg = /* @__PURE__ */ new Map();
+    const isTest = process.env.VITEST === "true" || process.env.NODE_ENV === "test" || Boolean(process.env.VITEST_WORKER_ID);
+    const url = process.env.SUPABASE_URL?.trim();
+    const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
+    this.supabase = !isTest && url && key ? (0, import_supabase_js5.createClient)(url, key, { auth: { persistSession: false } }) : null;
+  }
+  resetForTests() {
+    this.itemsByOrg.clear();
+    this.supportsByOrg.clear();
+    this.devotionalsByOrg.clear();
+    this.readsByOrg.clear();
+    this.sessionsByOrg.clear();
+    this.prefsByOrg.clear();
+  }
+  isMissingTable(err) {
+    return /does not exist|schema cache|42P01|PGRST205/i.test(String(err?.message || ""));
+  }
+  orgItems(orgId) {
+    let list = this.itemsByOrg.get(orgId);
+    if (!list) {
+      list = [];
+      this.itemsByOrg.set(orgId, list);
+    }
+    return list;
+  }
+  orgSupports(orgId) {
+    let s = this.supportsByOrg.get(orgId);
+    if (!s) {
+      s = /* @__PURE__ */ new Set();
+      this.supportsByOrg.set(orgId, s);
+    }
+    return s;
+  }
+  orgDevotionals(orgId) {
+    let list = this.devotionalsByOrg.get(orgId);
+    if (!list) {
+      list = [];
+      this.devotionalsByOrg.set(orgId, list);
+    }
+    return list;
+  }
+  orgReads(orgId) {
+    let s = this.readsByOrg.get(orgId);
+    if (!s) {
+      s = /* @__PURE__ */ new Set();
+      this.readsByOrg.set(orgId, s);
+    }
+    return s;
+  }
+  orgSessions(orgId) {
+    let list = this.sessionsByOrg.get(orgId);
+    if (!list) {
+      list = [];
+      this.sessionsByOrg.set(orgId, list);
+    }
+    return list;
+  }
+  orgPrefs(orgId) {
+    let map = this.prefsByOrg.get(orgId);
+    if (!map) {
+      map = /* @__PURE__ */ new Map();
+      this.prefsByOrg.set(orgId, map);
+    }
+    return map;
+  }
+  async fetchAllOrgRows(orgId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_items").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(500);
+      if (!error && Array.isArray(data)) {
+        return data.map(mapSupabasePrayerRow);
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    return [...this.orgItems(orgId)].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+  async fetchSupportSetForUser(orgId, userId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_supports").select("prayer_id").eq("organization_id", orgId).eq("user_id", userId);
+      if (!error && Array.isArray(data)) {
+        return new Set(data.map((r) => String(r.prayer_id)));
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const result = /* @__PURE__ */ new Set();
+    const prefix = `::${userId}`;
+    for (const key of this.orgSupports(orgId)) {
+      if (key.endsWith(prefix)) {
+        result.add(key.slice(0, key.length - prefix.length));
+      }
+    }
+    return result;
+  }
+  async fetchReadDatesForUser(orgId, userId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_devotional_reads").select("devotional_date").eq("organization_id", orgId).eq("user_id", userId).order("devotional_date", { ascending: false }).limit(365);
+      if (!error && Array.isArray(data)) {
+        return data.map((r) => String(r.devotional_date).slice(0, 10));
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const prefix = `${userId}::`;
+    const dates = [];
+    for (const key of this.orgReads(orgId)) {
+      if (key.startsWith(prefix)) dates.push(key.slice(prefix.length));
+    }
+    return dates;
+  }
+  async fetchSessionsForUser(orgId, userId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_sessions").select("*").eq("organization_id", orgId).eq("user_id", userId).order("completed_at", { ascending: false }).limit(200);
+      if (!error && Array.isArray(data)) {
+        return data.map((r) => ({
+          id: String(r.id),
+          durationMinutes: Number(r.duration_minutes || 0),
+          mode: r.mode || "acts",
+          prayerId: r.prayer_id ?? null,
+          completedAt: String(r.completed_at)
+        }));
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    return this.orgSessions(orgId).filter((s) => s.userId === userId).sort((a, b) => b.completedAt.localeCompare(a.completedAt)).map(({ userId: _u, ...rest }) => rest);
+  }
+  // =========================================================================
+  // PREFERENCES & DEVOTIONALS
+  // =========================================================================
+  async getPreferences(orgId, userId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_preferences").select("*").eq("organization_id", orgId).eq("user_id", userId).maybeSingle();
+      if (!error && data) {
+        return {
+          reminderEnabled: Boolean(data.reminder_enabled),
+          reminderTime: String(data.reminder_time || "06:00"),
+          defaultTimerMinutes: Number(data.default_timer_minutes || 10),
+          preferredFocusMode: data.preferred_focus_mode || "acts"
+        };
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    return this.orgPrefs(orgId).get(userId) || { ...DEFAULT_PRAYER_PREFERENCES };
+  }
+  async updatePreferences(orgId, userId, patch) {
+    const current = await this.getPreferences(orgId, userId);
+    const next = {
+      reminderEnabled: patch.reminderEnabled !== void 0 ? Boolean(patch.reminderEnabled) : current.reminderEnabled,
+      reminderTime: patch.reminderTime && /^\d{2}:\d{2}$/.test(patch.reminderTime) ? patch.reminderTime : current.reminderTime,
+      defaultTimerMinutes: patch.defaultTimerMinutes !== void 0 ? Math.max(1, Math.min(120, Math.round(patch.defaultTimerMinutes))) : current.defaultTimerMinutes,
+      preferredFocusMode: patch.preferredFocusMode || current.preferredFocusMode
+    };
+    if (this.supabase) {
+      const { error } = await this.supabase.from("prayer_preferences").upsert(
+        {
+          organization_id: orgId,
+          user_id: userId,
+          reminder_enabled: next.reminderEnabled,
+          reminder_time: next.reminderTime,
+          default_timer_minutes: next.defaultTimerMinutes,
+          preferred_focus_mode: next.preferredFocusMode,
+          updated_at: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        { onConflict: "organization_id,user_id" }
+      );
+      if (!error) return next;
+      if (!this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    this.orgPrefs(orgId).set(userId, next);
+    return next;
+  }
+  async getDevotional(orgId, userId, dateIso) {
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(dateIso) ? dateIso : getTodayIsoLocal();
+    const readDates = new Set(await this.fetchReadDatesForUser(orgId, userId));
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_devotionals").select("*").eq("organization_id", orgId).eq("devotional_date", cleanDate).maybeSingle();
+      if (!error && data) {
+        const row = mapSupabaseDevotionalRow(data);
+        return {
+          id: row.id,
+          devotionalDate: row.devotionalDate,
+          title: row.title,
+          scriptureRef: row.scriptureRef,
+          scriptureText: row.scriptureText,
+          reflection: row.reflection,
+          prayerPrompt: row.prayerPrompt,
+          isChurchAuthored: true,
+          publishedByName: row.publishedByName,
+          isRead: readDates.has(cleanDate)
+        };
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const custom = this.orgDevotionals(orgId).find((d) => d.devotionalDate === cleanDate);
+    if (custom) {
+      return {
+        id: custom.id,
+        devotionalDate: custom.devotionalDate,
+        title: custom.title,
+        scriptureRef: custom.scriptureRef,
+        scriptureText: custom.scriptureText,
+        reflection: custom.reflection,
+        prayerPrompt: custom.prayerPrompt,
+        isChurchAuthored: true,
+        publishedByName: custom.publishedByName,
+        isRead: readDates.has(cleanDate)
+      };
+    }
+    const starter = getStarterDevotionalForDate(cleanDate);
+    return { ...starter, isRead: readDates.has(cleanDate) };
+  }
+  async markDevotionalRead(orgId, userId, dateIso) {
+    const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(dateIso) ? dateIso : getTodayIsoLocal();
+    if (this.supabase) {
+      const { error } = await this.supabase.from("prayer_devotional_reads").upsert(
+        {
+          organization_id: orgId,
+          user_id: userId,
+          devotional_date: cleanDate,
+          read_at: (/* @__PURE__ */ new Date()).toISOString()
+        },
+        { onConflict: "organization_id,user_id,devotional_date" }
+      );
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    } else {
+      this.orgReads(orgId).add(`${userId}::${cleanDate}`);
+    }
+    const streakDays = await this.computeUserStreak(orgId, userId, getTodayIsoLocal());
+    return { devotionalDate: cleanDate, streakDays };
+  }
+  async listChurchDevotionals(orgId) {
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_devotionals").select("*").eq("organization_id", orgId).order("devotional_date", { ascending: false }).limit(60);
+      if (!error && Array.isArray(data)) {
+        return data.map((r) => {
+          const row = mapSupabaseDevotionalRow(r);
+          return {
+            id: row.id,
+            devotionalDate: row.devotionalDate,
+            title: row.title,
+            scriptureRef: row.scriptureRef,
+            scriptureText: row.scriptureText,
+            reflection: row.reflection,
+            prayerPrompt: row.prayerPrompt,
+            isChurchAuthored: true,
+            publishedByName: row.publishedByName,
+            isRead: false
+          };
+        });
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    return [...this.orgDevotionals(orgId)].sort((a, b) => b.devotionalDate.localeCompare(a.devotionalDate)).map((row) => ({
+      id: row.id,
+      devotionalDate: row.devotionalDate,
+      title: row.title,
+      scriptureRef: row.scriptureRef,
+      scriptureText: row.scriptureText,
+      reflection: row.reflection,
+      prayerPrompt: row.prayerPrompt,
+      isChurchAuthored: true,
+      publishedByName: row.publishedByName,
+      isRead: false
+    }));
+  }
+  async upsertChurchDevotional(orgId, input, actor) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_devotionals").upsert(
+        {
+          organization_id: orgId,
+          devotional_date: input.devotionalDate,
+          title: input.title,
+          scripture_ref: input.scriptureRef,
+          scripture_text: input.scriptureText,
+          reflection: input.reflection,
+          prayer_prompt: input.prayerPrompt,
+          published_by: actor.id,
+          published_by_name: actor.name,
+          updated_at: now
+        },
+        { onConflict: "organization_id,devotional_date" }
+      ).select("*").single();
+      if (!error && data) {
+        const row2 = mapSupabaseDevotionalRow(data);
+        return {
+          id: row2.id,
+          devotionalDate: row2.devotionalDate,
+          title: row2.title,
+          scriptureRef: row2.scriptureRef,
+          scriptureText: row2.scriptureText,
+          reflection: row2.reflection,
+          prayerPrompt: row2.prayerPrompt,
+          isChurchAuthored: true,
+          publishedByName: row2.publishedByName,
+          isRead: false
+        };
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const list = this.orgDevotionals(orgId);
+    const idx = list.findIndex((d) => d.devotionalDate === input.devotionalDate);
+    const row = {
+      id: idx >= 0 ? list[idx].id : (0, import_crypto9.randomUUID)(),
+      organizationId: orgId,
+      devotionalDate: input.devotionalDate,
+      title: input.title,
+      scriptureRef: input.scriptureRef,
+      scriptureText: input.scriptureText,
+      reflection: input.reflection,
+      prayerPrompt: input.prayerPrompt,
+      publishedBy: actor.id,
+      publishedByName: actor.name,
+      createdAt: idx >= 0 ? list[idx].createdAt : now,
+      updatedAt: now
+    };
+    if (idx >= 0) list[idx] = row;
+    else list.push(row);
+    return {
+      id: row.id,
+      devotionalDate: row.devotionalDate,
+      title: row.title,
+      scriptureRef: row.scriptureRef,
+      scriptureText: row.scriptureText,
+      reflection: row.reflection,
+      prayerPrompt: row.prayerPrompt,
+      isChurchAuthored: true,
+      publishedByName: row.publishedByName,
+      isRead: false
+    };
+  }
+  async computeUserStreak(orgId, userId, todayIso) {
+    const readDates = await this.fetchReadDatesForUser(orgId, userId);
+    const sessions = await this.fetchSessionsForUser(orgId, userId);
+    const sessionDates = sessions.map((s) => String(s.completedAt).slice(0, 10));
+    return computeConsecutiveStreak([...readDates, ...sessionDates], todayIso);
+  }
+  // =========================================================================
+  // OVERVIEW & SESSIONS
+  // =========================================================================
+  async getOverview(orgId, userId) {
+    const todayIso = getTodayIsoLocal();
+    const [devotional, preferences, rows, sessions, streakDays] = await Promise.all([
+      this.getDevotional(orgId, userId, todayIso),
+      this.getPreferences(orgId, userId),
+      this.fetchAllOrgRows(orgId),
+      this.fetchSessionsForUser(orgId, userId),
+      this.computeUserStreak(orgId, userId, todayIso)
+    ]);
+    const myRows = rows.filter((r) => r.authorId === userId && r.status !== "archived");
+    const wallRows = rows.filter((r) => r.visibility === "church_wall" && r.status !== "archived");
+    const totalMinutesPrayed = sessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+    const weekAgo = Date.now() - 7 * 864e5;
+    const weeklyMinutesPrayed = sessions.filter((s) => new Date(s.completedAt).getTime() >= weekAgo).reduce((sum, s) => sum + s.durationMinutes, 0);
+    return {
+      todayDate: todayIso,
+      devotional,
+      streakDays,
+      totalMinutesPrayed,
+      weeklyMinutesPrayed,
+      activeClosetCount: myRows.filter((r) => r.status === "active").length,
+      answeredCount: myRows.filter((r) => r.status === "answered").length,
+      sentToPastorsCount: myRows.filter((r) => r.visibility === "pastors_only").length,
+      wallPrayerCount: wallRows.length,
+      preferences
+    };
+  }
+  async logSession(orgId, userId, input) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const duration = Math.max(1, Math.min(240, Math.round(input.durationMinutes)));
+    let session = {
+      id: (0, import_crypto9.randomUUID)(),
+      durationMinutes: duration,
+      mode: input.mode,
+      prayerId: input.prayerId || null,
+      completedAt: now
+    };
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_sessions").insert({
+        organization_id: orgId,
+        user_id: userId,
+        duration_minutes: duration,
+        mode: input.mode,
+        prayer_id: input.prayerId || null,
+        completed_at: now
+      }).select("*").single();
+      if (!error && data) {
+        session = {
+          id: String(data.id),
+          durationMinutes: Number(data.duration_minutes || duration),
+          mode: data.mode || input.mode,
+          prayerId: data.prayer_id ?? null,
+          completedAt: String(data.completed_at || now)
+        };
+      } else if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      } else {
+        this.orgSessions(orgId).push({ ...session, userId });
+      }
+    } else {
+      this.orgSessions(orgId).push({ ...session, userId });
+    }
+    const sessions = await this.fetchSessionsForUser(orgId, userId);
+    const totalMinutesPrayed = sessions.reduce((sum, s) => sum + s.durationMinutes, 0);
+    const streakDays = await this.computeUserStreak(orgId, userId, getTodayIsoLocal());
+    return { session, streakDays, totalMinutesPrayed };
+  }
+  // =========================================================================
+  // MEMBER PRAYER ITEMS (MY CLOSET + WALL)
+  // =========================================================================
+  async listMyItems(orgId, userId) {
+    const [rows, supported] = await Promise.all([
+      this.fetchAllOrgRows(orgId),
+      this.fetchSupportSetForUser(orgId, userId)
+    ]);
+    return rows.filter((r) => r.authorId === userId).map((r) => toAuthorView(r, supported.has(r.id)));
+  }
+  async listWallItems(orgId, viewerUserId, filters) {
+    const [rows, supported] = await Promise.all([
+      this.fetchAllOrgRows(orgId),
+      this.fetchSupportSetForUser(orgId, viewerUserId)
+    ]);
+    return rows.filter((r) => {
+      if (r.status === "archived") return false;
+      if (filters?.tab === "testimonies") {
+        return r.isTestimonyShared && Boolean(r.testimonyText);
+      }
+      return r.visibility === "church_wall" && r.status === "active";
+    }).filter((r) => {
+      if (!filters?.category || filters.category === "all") return true;
+      return r.category.toLowerCase() === filters.category.toLowerCase();
+    }).map((r) => toWallView(r, viewerUserId, supported.has(r.id)));
+  }
+  async createItem(orgId, actor, input) {
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const allowShare = input.visibility !== "private" && input.shareIdentity === true;
+    const identitySharedAt = allowShare ? now : null;
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_items").insert({
+        organization_id: orgId,
+        author_id: actor.id,
+        author_name_snapshot: actor.name || null,
+        author_email_snapshot: actor.email || null,
+        author_phone_snapshot: actor.phone || null,
+        title: input.title,
+        body: input.body,
+        category: input.category,
+        visibility: input.visibility,
+        share_identity: allowShare,
+        identity_shared_at: identitySharedAt,
+        is_urgent: Boolean(input.isUrgent),
+        status: "active",
+        pastoral_status: "new",
+        support_count: 0,
+        created_at: now,
+        updated_at: now
+      }).select("*").single();
+      if (!error && data) {
+        return toAuthorView(mapSupabasePrayerRow(data), false);
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const row = {
+      id: (0, import_crypto9.randomUUID)(),
+      organizationId: orgId,
+      authorId: actor.id,
+      authorNameSnapshot: actor.name || null,
+      authorEmailSnapshot: actor.email || null,
+      authorPhoneSnapshot: actor.phone || null,
+      title: input.title,
+      body: input.body,
+      category: input.category,
+      visibility: input.visibility,
+      shareIdentity: allowShare,
+      identitySharedAt,
+      isUrgent: Boolean(input.isUrgent),
+      status: "active",
+      pastoralStatus: "new",
+      pastoralNote: null,
+      answeredAt: null,
+      testimonyText: null,
+      isTestimonyShared: false,
+      shareTestimonyIdentity: false,
+      supportCount: 0,
+      createdAt: now,
+      updatedAt: now
+    };
+    this.orgItems(orgId).unshift(row);
+    return toAuthorView(row, false);
+  }
+  async updateMyItem(orgId, userId, itemId, patch) {
+    const rows = await this.fetchAllOrgRows(orgId);
+    const existing = rows.find((r) => r.id === itemId);
+    if (!existing) throw new PrayerStoreError("NOT_FOUND", "Prayer item not found.", 404);
+    if (existing.authorId !== userId) {
+      throw new PrayerStoreError("FORBIDDEN", "You can only update your own prayer items.", 403);
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const nextVisibility = patch.visibility ?? existing.visibility;
+    const requestedShare = patch.shareIdentity !== void 0 ? patch.shareIdentity : existing.shareIdentity;
+    const nextShare = nextVisibility !== "private" && requestedShare === true;
+    const nextIdentitySharedAt = nextShare && !existing.shareIdentity ? now : nextShare ? existing.identitySharedAt || now : null;
+    const updated = {
+      ...existing,
+      title: patch.title ?? existing.title,
+      body: patch.body ?? existing.body,
+      category: patch.category ?? existing.category,
+      visibility: nextVisibility,
+      shareIdentity: nextShare,
+      identitySharedAt: nextIdentitySharedAt,
+      isUrgent: patch.isUrgent !== void 0 ? patch.isUrgent : existing.isUrgent,
+      status: patch.status ?? existing.status,
+      updatedAt: now
+    };
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_items").update({
+        title: updated.title,
+        body: updated.body,
+        category: updated.category,
+        visibility: updated.visibility,
+        share_identity: updated.shareIdentity,
+        identity_shared_at: updated.identitySharedAt,
+        is_urgent: updated.isUrgent,
+        status: updated.status,
+        updated_at: now
+      }).eq("organization_id", orgId).eq("id", itemId).eq("author_id", userId).select("*").single();
+      if (!error && data) {
+        return toAuthorView(mapSupabasePrayerRow(data), false);
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const list = this.orgItems(orgId);
+    const idx = list.findIndex((r) => r.id === itemId);
+    if (idx >= 0) list[idx] = updated;
+    return toAuthorView(updated, false);
+  }
+  async markItemAnswered(orgId, userId, itemId, input) {
+    const rows = await this.fetchAllOrgRows(orgId);
+    const existing = rows.find((r) => r.id === itemId);
+    if (!existing) throw new PrayerStoreError("NOT_FOUND", "Prayer item not found.", 404);
+    if (existing.authorId !== userId) {
+      throw new PrayerStoreError("FORBIDDEN", "You can only update your own prayer items.", 403);
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const hasTestimony = Boolean(input.testimonyText?.trim());
+    const isTestimonyShared = hasTestimony && input.shareTestimony === true;
+    const shareTestimonyIdentity = isTestimonyShared && input.shareTestimonyIdentity === true;
+    const updated = {
+      ...existing,
+      status: "answered",
+      pastoralStatus: "answered",
+      answeredAt: now,
+      testimonyText: hasTestimony ? input.testimonyText.trim() : existing.testimonyText,
+      isTestimonyShared,
+      shareTestimonyIdentity,
+      updatedAt: now
+    };
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_items").update({
+        status: "answered",
+        pastoral_status: "answered",
+        answered_at: now,
+        testimony_text: updated.testimonyText,
+        is_testimony_shared: updated.isTestimonyShared,
+        share_testimony_identity: updated.shareTestimonyIdentity,
+        updated_at: now
+      }).eq("organization_id", orgId).eq("id", itemId).eq("author_id", userId).select("*").single();
+      if (!error && data) {
+        return toAuthorView(mapSupabasePrayerRow(data), false);
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const list = this.orgItems(orgId);
+    const idx = list.findIndex((r) => r.id === itemId);
+    if (idx >= 0) list[idx] = updated;
+    return toAuthorView(updated, false);
+  }
+  async deleteMyItem(orgId, userId, itemId) {
+    const rows = await this.fetchAllOrgRows(orgId);
+    const existing = rows.find((r) => r.id === itemId);
+    if (!existing) throw new PrayerStoreError("NOT_FOUND", "Prayer item not found.", 404);
+    if (existing.authorId !== userId) {
+      throw new PrayerStoreError("FORBIDDEN", "You can only delete your own prayer items.", 403);
+    }
+    if (this.supabase) {
+      const { error } = await this.supabase.from("prayer_items").delete().eq("organization_id", orgId).eq("id", itemId).eq("author_id", userId);
+      if (!error) return;
+      if (!this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const list = this.orgItems(orgId);
+    const idx = list.findIndex((r) => r.id === itemId);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+  async toggleSupport(orgId, userId, itemId) {
+    const rows = await this.fetchAllOrgRows(orgId);
+    const existing = rows.find((r) => r.id === itemId);
+    if (!existing) throw new PrayerStoreError("NOT_FOUND", "Prayer request not found.", 404);
+    if (existing.visibility !== "church_wall" && !existing.isTestimonyShared) {
+      throw new PrayerStoreError("FORBIDDEN", "This prayer is not shared on the church wall.", 403);
+    }
+    if (this.supabase) {
+      const { data: existingSup } = await this.supabase.from("prayer_supports").select("id").eq("organization_id", orgId).eq("prayer_id", itemId).eq("user_id", userId).maybeSingle();
+      let hasPrayed2;
+      if (existingSup?.id) {
+        await this.supabase.from("prayer_supports").delete().eq("id", existingSup.id);
+        hasPrayed2 = false;
+      } else {
+        const { error: insErr } = await this.supabase.from("prayer_supports").insert({
+          organization_id: orgId,
+          prayer_id: itemId,
+          user_id: userId
+        });
+        if (insErr && !this.isMissingTable(insErr)) {
+          throw new PrayerStoreError("DB_ERROR", insErr.message, 500);
+        }
+        hasPrayed2 = true;
+      }
+      const { count } = await this.supabase.from("prayer_supports").select("*", { count: "exact", head: true }).eq("organization_id", orgId).eq("prayer_id", itemId);
+      const nextCount2 = Math.max(0, Number(count || 0));
+      await this.supabase.from("prayer_items").update({ support_count: nextCount2 }).eq("organization_id", orgId).eq("id", itemId);
+      return { itemId, hasPrayed: hasPrayed2, supportCount: nextCount2 };
+    }
+    const supports = this.orgSupports(orgId);
+    const key = `${itemId}::${userId}`;
+    let hasPrayed;
+    if (supports.has(key)) {
+      supports.delete(key);
+      hasPrayed = false;
+    } else {
+      supports.add(key);
+      hasPrayed = true;
+    }
+    const nextCount = Math.max(
+      0,
+      Array.from(supports).filter((k) => k.startsWith(`${itemId}::`)).length
+    );
+    const list = this.orgItems(orgId);
+    const idx = list.findIndex((r) => r.id === itemId);
+    if (idx >= 0) list[idx] = { ...list[idx], supportCount: nextCount };
+    return { itemId, hasPrayed, supportCount: nextCount };
+  }
+  // =========================================================================
+  // PASTORAL CARE QUEUE (NEVER EXPOSES PRIVATE ITEMS OR UNAPPROVED NAMES)
+  // =========================================================================
+  async listPastoralRequests(orgId, pastoralStatusFilter) {
+    const rows = await this.fetchAllOrgRows(orgId);
+    return rows.filter((r) => r.visibility === "pastors_only" || r.visibility === "church_wall").filter((r) => r.status !== "archived").filter((r) => {
+      if (!pastoralStatusFilter || pastoralStatusFilter === "all") return true;
+      return r.pastoralStatus === pastoralStatusFilter;
+    }).map(toPastoralView);
+  }
+  async updatePastoralRequest(orgId, itemId, patch) {
+    const rows = await this.fetchAllOrgRows(orgId);
+    const existing = rows.find((r) => r.id === itemId);
+    if (!existing || existing.visibility === "private") {
+      throw new PrayerStoreError("NOT_FOUND", "Prayer request not found.", 404);
+    }
+    const now = (/* @__PURE__ */ new Date()).toISOString();
+    const updated = {
+      ...existing,
+      pastoralStatus: patch.pastoralStatus ?? existing.pastoralStatus,
+      pastoralNote: patch.pastoralNote !== void 0 ? patch.pastoralNote : existing.pastoralNote,
+      status: patch.pastoralStatus === "answered" ? "answered" : existing.status,
+      answeredAt: patch.pastoralStatus === "answered" ? existing.answeredAt || now : existing.answeredAt,
+      updatedAt: now
+    };
+    if (this.supabase) {
+      const { data, error } = await this.supabase.from("prayer_items").update({
+        pastoral_status: updated.pastoralStatus,
+        pastoral_note: updated.pastoralNote,
+        status: updated.status,
+        answered_at: updated.answeredAt,
+        updated_at: now
+      }).eq("organization_id", orgId).eq("id", itemId).neq("visibility", "private").select("*").single();
+      if (!error && data) {
+        return toPastoralView(mapSupabasePrayerRow(data));
+      }
+      if (error && !this.isMissingTable(error)) {
+        throw new PrayerStoreError("DB_ERROR", error.message, 500);
+      }
+    }
+    const list = this.orgItems(orgId);
+    const idx = list.findIndex((r) => r.id === itemId);
+    if (idx >= 0) list[idx] = updated;
+    return toPastoralView(updated);
+  }
+};
+var prayerStore = new PrayerStore();
+
+// src/server/prayerRouter.ts
+var visibilityEnum = import_zod4.z.enum(["private", "pastors_only", "church_wall"]);
+var focusModeEnum = import_zod4.z.enum(["acts", "quiet", "scripture"]);
+var statusEnum = import_zod4.z.enum(["active", "answered", "archived"]);
+var pastoralStatusEnum = import_zod4.z.enum(["new", "praying", "follow_up", "answered"]);
+var createPrayerSchema = import_zod4.z.object({
+  title: import_zod4.z.string().trim().min(2, "Please add a short title.").max(140),
+  body: import_zod4.z.string().trim().min(3, "Please write your prayer request.").max(2e3),
+  category: import_zod4.z.string().trim().min(2).max(60).default("Guidance"),
+  visibility: visibilityEnum.default("private"),
+  // Privacy mandate: defaults strictly to false unless explicitly approved by member.
+  shareIdentity: import_zod4.z.boolean().optional().default(false),
+  isUrgent: import_zod4.z.boolean().optional().default(false)
+});
+var updatePrayerSchema = import_zod4.z.object({
+  title: import_zod4.z.string().trim().min(2).max(140).optional(),
+  body: import_zod4.z.string().trim().min(3).max(2e3).optional(),
+  category: import_zod4.z.string().trim().min(2).max(60).optional(),
+  visibility: visibilityEnum.optional(),
+  shareIdentity: import_zod4.z.boolean().optional(),
+  isUrgent: import_zod4.z.boolean().optional(),
+  status: statusEnum.optional()
+});
+var answerPrayerSchema = import_zod4.z.object({
+  testimonyText: import_zod4.z.string().trim().max(2e3).nullable().optional(),
+  shareTestimony: import_zod4.z.boolean().optional().default(false),
+  // Separate explicit opt-in consent for showing name on testimony (defaults to false).
+  shareTestimonyIdentity: import_zod4.z.boolean().optional().default(false)
+});
+var preferencesSchema = import_zod4.z.object({
+  reminderEnabled: import_zod4.z.boolean().optional(),
+  reminderTime: import_zod4.z.string().regex(/^\d{2}:\d{2}$/, "Use HH:MM format.").optional(),
+  defaultTimerMinutes: import_zod4.z.number().int().min(1).max(120).optional(),
+  preferredFocusMode: focusModeEnum.optional()
+});
+var sessionSchema = import_zod4.z.object({
+  durationMinutes: import_zod4.z.number().int().min(1).max(240),
+  mode: focusModeEnum.default("acts"),
+  prayerId: import_zod4.z.string().trim().max(120).nullable().optional()
+});
+var pastoralUpdateSchema = import_zod4.z.object({
+  pastoralStatus: pastoralStatusEnum.optional(),
+  pastoralNote: import_zod4.z.string().trim().max(1e3).nullable().optional()
+});
+var devotionalUpsertSchema = import_zod4.z.object({
+  devotionalDate: import_zod4.z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD format."),
+  title: import_zod4.z.string().trim().min(2).max(140),
+  scriptureRef: import_zod4.z.string().trim().min(2).max(100),
+  scriptureText: import_zod4.z.string().trim().min(3).max(1e3),
+  reflection: import_zod4.z.string().trim().min(3).max(2e3),
+  prayerPrompt: import_zod4.z.string().trim().min(3).max(1e3)
+});
+function handleError3(res, err) {
+  if (err instanceof PrayerStoreError) {
+    return res.status(err.status).json({
+      error: err.code.toLowerCase(),
+      message: err.message
+    });
+  }
+  const message = err instanceof Error ? err.message : "Prayer Closet request failed.";
+  return res.status(500).json({ error: "prayer_error", message });
+}
+function createPrayerRouter() {
+  const router = (0, import_express4.Router)();
+  const memberAuth = [requireUser, enforceOrganizationScope, requireActiveLicense];
+  const pastoralAuth = [
+    requireUser,
+    enforceOrganizationScope,
+    requireActiveLicense,
+    requireRoles("pastor", "admin", "super_admin", "creator")
+  ];
+  router.get("/overview", ...memberAuth, async (req, res) => {
+    try {
+      const overview = await prayerStore.getOverview(req.organizationId, req.user.id);
+      return res.status(200).json(overview);
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.get("/devotionals", ...memberAuth, async (req, res) => {
+    try {
+      const dateParam = typeof req.query.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? req.query.date : getTodayIsoLocal();
+      const devotional = await prayerStore.getDevotional(req.organizationId, req.user.id, dateParam);
+      return res.status(200).json({ devotional });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.post("/devotionals/:date/read", ...memberAuth, async (req, res) => {
+    try {
+      const dateParam = String(req.params.date || getTodayIsoLocal());
+      const result = await prayerStore.markDevotionalRead(req.organizationId, req.user.id, dateParam);
+      return res.status(200).json(result);
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.patch("/preferences", ...memberAuth, async (req, res) => {
+    const parsed = preferencesSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid preferences."
+      });
+    }
+    try {
+      const preferences = await prayerStore.updatePreferences(
+        req.organizationId,
+        req.user.id,
+        parsed.data
+      );
+      return res.status(200).json({ preferences });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.post("/sessions", ...memberAuth, async (req, res) => {
+    const parsed = sessionSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid prayer session."
+      });
+    }
+    try {
+      const result = await prayerStore.logSession(req.organizationId, req.user.id, parsed.data);
+      return res.status(201).json(result);
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.get("/items/mine", ...memberAuth, async (req, res) => {
+    try {
+      const items = await prayerStore.listMyItems(req.organizationId, req.user.id);
+      return res.status(200).json({ items });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.get("/wall", ...memberAuth, async (req, res) => {
+    try {
+      const category = typeof req.query.category === "string" ? req.query.category : void 0;
+      const tab = req.query.tab === "testimonies" ? "testimonies" : "prayers";
+      const items = await prayerStore.listWallItems(req.organizationId, req.user.id, {
+        category,
+        tab
+      });
+      return res.status(200).json({ items });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.post("/items", ...memberAuth, async (req, res) => {
+    const parsed = createPrayerSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid prayer entry."
+      });
+    }
+    try {
+      const item = await prayerStore.createItem(
+        req.organizationId,
+        {
+          id: req.user.id,
+          name: String(req.user?.name || req.user?.email || "Church Member").trim(),
+          email: req.user?.email || null,
+          phone: null
+        },
+        parsed.data
+      );
+      return res.status(201).json({ item });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.patch("/items/:id", ...memberAuth, async (req, res) => {
+    const parsed = updatePrayerSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid update."
+      });
+    }
+    try {
+      const item = await prayerStore.updateMyItem(
+        req.organizationId,
+        req.user.id,
+        String(req.params.id || ""),
+        parsed.data
+      );
+      return res.status(200).json({ item });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.post("/items/:id/answer", ...memberAuth, async (req, res) => {
+    const parsed = answerPrayerSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid testimony payload."
+      });
+    }
+    try {
+      const item = await prayerStore.markItemAnswered(
+        req.organizationId,
+        req.user.id,
+        String(req.params.id || ""),
+        parsed.data
+      );
+      return res.status(200).json({ item });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.delete("/items/:id", ...memberAuth, async (req, res) => {
+    try {
+      await prayerStore.deleteMyItem(req.organizationId, req.user.id, String(req.params.id || ""));
+      return res.status(200).json({ ok: true });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.post("/items/:id/pray", ...memberAuth, async (req, res) => {
+    try {
+      const result = await prayerStore.toggleSupport(
+        req.organizationId,
+        req.user.id,
+        String(req.params.id || "")
+      );
+      return res.status(200).json(result);
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.get("/pastoral/requests", ...pastoralAuth, async (req, res) => {
+    try {
+      const status = typeof req.query.status === "string" ? req.query.status : void 0;
+      const requests = await prayerStore.listPastoralRequests(req.organizationId, status);
+      return res.status(200).json({ requests });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.patch("/pastoral/requests/:id", ...pastoralAuth, async (req, res) => {
+    const parsed = pastoralUpdateSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid pastoral update."
+      });
+    }
+    try {
+      const request = await prayerStore.updatePastoralRequest(
+        req.organizationId,
+        String(req.params.id || ""),
+        parsed.data
+      );
+      return res.status(200).json({ request });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.get("/pastoral/devotionals", ...pastoralAuth, async (req, res) => {
+    try {
+      const devotionals = await prayerStore.listChurchDevotionals(req.organizationId);
+      return res.status(200).json({ devotionals });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  router.post("/pastoral/devotionals", ...pastoralAuth, async (req, res) => {
+    const parsed = devotionalUpsertSchema.safeParse(req.body || {});
+    if (!parsed.success) {
+      return res.status(400).json({
+        error: "validation_error",
+        message: parsed.error.issues[0]?.message || "Invalid devotional details."
+      });
+    }
+    try {
+      const devotional = await prayerStore.upsertChurchDevotional(
+        req.organizationId,
+        parsed.data,
+        {
+          id: req.user.id,
+          name: String(req.user?.name || req.user?.email || "Pastor").trim()
+        }
+      );
+      return res.status(200).json({ devotional });
+    } catch (err) {
+      return handleError3(res, err);
+    }
+  });
+  return router;
+}
+
+// src/server/programOutlinesStore.ts
+var import_supabase_js6 = require("@supabase/supabase-js");
+var import_crypto10 = require("crypto");
 
 // src/shared/programOutlinePresets.ts
 var DEFAULT_DISPLAY_OPTIONS = {
@@ -24170,7 +26087,7 @@ function buildServiceClient2() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
   if (!url || !key) return null;
-  return (0, import_supabase_js5.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return (0, import_supabase_js6.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 function sanitizeDisplayOptions(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -24292,7 +26209,7 @@ var ProgramOutlinesStore = class {
   }
   async createOutline(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX5.test(input.id) ? input.id : (0, import_crypto9.randomUUID)();
+    const id = input.id && UUID_REGEX5.test(input.id) ? input.id : (0, import_crypto10.randomUUID)();
     const tpl = input.templateId && VALID_TEMPLATES.has(input.templateId) ? input.templateId : "royal_navy";
     const fmt = input.format && VALID_FORMATS.has(input.format) ? input.format : "a4_portrait";
     const fontStyle = input.fontStyle === "modern_sans" ? "modern_sans" : "editorial_serif";
@@ -24484,8 +26401,8 @@ var ProgramOutlinesStore = class {
 var programOutlinesStore = new ProgramOutlinesStore();
 
 // src/server/annualCalendarStore.ts
-var import_supabase_js6 = require("@supabase/supabase-js");
-var import_crypto10 = require("crypto");
+var import_supabase_js7 = require("@supabase/supabase-js");
+var import_crypto11 = require("crypto");
 
 // src/shared/annualCalendar.ts
 var CALENDAR_CATEGORIES = [
@@ -24624,7 +26541,7 @@ function buildServiceClient3() {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "").trim();
   const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY || "").trim();
   if (!url || !key) return null;
-  return (0, import_supabase_js6.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+  return (0, import_supabase_js7.createClient)(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
 }
 function sanitizeRecurrence(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
@@ -24712,7 +26629,7 @@ var AnnualCalendarStore = class {
   }
   buildActivityRecord(organizationId, input) {
     const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-    const id = input.id && UUID_REGEX6.test(input.id) ? input.id : (0, import_crypto10.randomUUID)();
+    const id = input.id && UUID_REGEX6.test(input.id) ? input.id : (0, import_crypto11.randomUUID)();
     const category = input.category && VALID_CATEGORIES2.has(input.category) ? input.category : "ministry_program";
     const visibility = input.visibility && VALID_VISIBILITIES.has(input.visibility) ? input.visibility : "members";
     const status = input.status && VALID_STATUSES.has(input.status) ? input.status : "planned";
@@ -25426,7 +27343,7 @@ function generateMemberImportTemplate(options) {
 }
 
 // src/server/mediaProxy.ts
-var import_crypto11 = require("crypto");
+var import_crypto12 = require("crypto");
 var import_promises = __toESM(require("dns/promises"), 1);
 var import_net = __toESM(require("net"), 1);
 
@@ -25827,7 +27744,7 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
   }
 }
 function computeEtag(buffer) {
-  const hash = (0, import_crypto11.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
+  const hash = (0, import_crypto12.createHash)("sha1").update(buffer).digest("hex").slice(0, 20);
   return `"${hash}"`;
 }
 async function proxyExternalImage(rawUrl, options = {}) {
@@ -25940,10 +27857,10 @@ registerUserOrganizationResolver(async (user) => {
 var __filename = typeof define_import_meta_default !== "undefined" && typeof define_import_meta_default.url === "string" && define_import_meta_default.url ? (0, import_url.fileURLToPath)(define_import_meta_default.url) : import_path.default.resolve(process.cwd(), "server.ts");
 var __dirname = import_path.default.dirname(__filename);
 var PORT = 3e3;
-var app = (0, import_express4.default)();
+var app = (0, import_express5.default)();
 app.set("trust proxy", 1);
 app.use(
-  import_express4.default.json({
+  import_express5.default.json({
     limit: "2mb",
     verify: (req, _res, buf) => {
       req.rawBody = buf;
@@ -25954,6 +27871,7 @@ app.use(expressOrganizationMiddleware);
 app.use("/api/console", consoleRouter);
 app.use("/api/sms-credits", createSmsCreditsRouter());
 app.use("/api/finance", createFinanceRouter());
+app.use("/api/prayer", createPrayerRouter());
 function getClientIpKey(req) {
   try {
     const xff = req.headers?.["x-forwarded-for"];
@@ -26050,61 +27968,61 @@ var authSessionLimiter = (0, import_express_rate_limit3.default)({
     message: "Too many session exchange requests. Please wait a moment."
   }
 });
-var loginRequestSchema = import_zod4.z.object({
-  identifier: import_zod4.z.string().trim().min(1).max(160).optional(),
-  email: import_zod4.z.string().trim().min(1).max(160).optional(),
-  password: import_zod4.z.string().min(1, "Password is required.").max(256),
-  organizationId: import_zod4.z.string().trim().uuid().optional(),
-  organizationSlug: import_zod4.z.string().trim().max(80).optional()
+var loginRequestSchema = import_zod5.z.object({
+  identifier: import_zod5.z.string().trim().min(1).max(160).optional(),
+  email: import_zod5.z.string().trim().min(1).max(160).optional(),
+  password: import_zod5.z.string().min(1, "Password is required.").max(256),
+  organizationId: import_zod5.z.string().trim().uuid().optional(),
+  organizationSlug: import_zod5.z.string().trim().max(80).optional()
 }).refine((data) => Boolean((data.identifier || data.email || "").trim()), {
   message: "Email, phone, or username is required."
 });
-var changePasswordSchema = import_zod4.z.object({
-  currentPassword: import_zod4.z.string().min(1, "Current password is required.").max(256),
-  newPassword: import_zod4.z.string().min(8, "New password must be at least 8 characters long.").max(256),
-  confirmPassword: import_zod4.z.string().max(256).optional()
+var changePasswordSchema = import_zod5.z.object({
+  currentPassword: import_zod5.z.string().min(1, "Current password is required.").max(256),
+  newPassword: import_zod5.z.string().min(8, "New password must be at least 8 characters long.").max(256),
+  confirmPassword: import_zod5.z.string().max(256).optional()
 });
-var registerRequestSchema = import_zod4.z.object({
-  firstName: import_zod4.z.string().trim().min(1, "First name is required.").max(80),
-  lastName: import_zod4.z.string().trim().min(1, "Last name is required.").max(80),
-  email: import_zod4.z.string().trim().email("Invalid email address.").max(160).optional().or(import_zod4.z.literal("")),
-  phone: import_zod4.z.string().trim().min(7).max(32).optional().or(import_zod4.z.literal("")),
-  password: import_zod4.z.string().min(8, "Password must be at least 8 characters long.").max(256),
-  organizationId: import_zod4.z.string().trim().uuid().optional(),
-  organizationSlug: import_zod4.z.string().trim().max(80).optional(),
-  groupName: import_zod4.z.string().trim().max(120).optional(),
-  autoCheckinOptedIn: import_zod4.z.boolean().optional()
+var registerRequestSchema = import_zod5.z.object({
+  firstName: import_zod5.z.string().trim().min(1, "First name is required.").max(80),
+  lastName: import_zod5.z.string().trim().min(1, "Last name is required.").max(80),
+  email: import_zod5.z.string().trim().email("Invalid email address.").max(160).optional().or(import_zod5.z.literal("")),
+  phone: import_zod5.z.string().trim().min(7).max(32).optional().or(import_zod5.z.literal("")),
+  password: import_zod5.z.string().min(8, "Password must be at least 8 characters long.").max(256),
+  organizationId: import_zod5.z.string().trim().uuid().optional(),
+  organizationSlug: import_zod5.z.string().trim().max(80).optional(),
+  groupName: import_zod5.z.string().trim().max(120).optional(),
+  autoCheckinOptedIn: import_zod5.z.boolean().optional()
 }).refine((data) => Boolean((data.email || "").trim() || (data.phone || "").trim()), {
   message: "Either a valid email address or phone number is required."
 });
-var bootstrapCreatorSchema = import_zod4.z.object({
-  email: import_zod4.z.string().trim().email("A valid Creator email address is required.").max(160),
-  password: import_zod4.z.string().min(8, "Creator password must be at least 8 characters long.").max(256),
-  username: import_zod4.z.string().trim().min(2).max(80).optional().or(import_zod4.z.literal("")),
-  phone: import_zod4.z.string().trim().min(7).max(32).optional().or(import_zod4.z.literal("")),
-  name: import_zod4.z.string().trim().min(2).max(160).optional().or(import_zod4.z.literal("")),
-  organizationId: import_zod4.z.string().trim().uuid().optional().or(import_zod4.z.literal("")),
-  bootstrapSecret: import_zod4.z.string().trim().min(1).max(256).optional()
+var bootstrapCreatorSchema = import_zod5.z.object({
+  email: import_zod5.z.string().trim().email("A valid Creator email address is required.").max(160),
+  password: import_zod5.z.string().min(8, "Creator password must be at least 8 characters long.").max(256),
+  username: import_zod5.z.string().trim().min(2).max(80).optional().or(import_zod5.z.literal("")),
+  phone: import_zod5.z.string().trim().min(7).max(32).optional().or(import_zod5.z.literal("")),
+  name: import_zod5.z.string().trim().min(2).max(160).optional().or(import_zod5.z.literal("")),
+  organizationId: import_zod5.z.string().trim().uuid().optional().or(import_zod5.z.literal("")),
+  bootstrapSecret: import_zod5.z.string().trim().min(1).max(256).optional()
 });
-var registerOrganisationSchema = import_zod4.z.object({
-  organizationName: import_zod4.z.string().trim().min(2, "Organisation / church name is required.").max(160),
-  orgType: import_zod4.z.enum(["church", "organisation"]).default("church"),
-  city: import_zod4.z.string().trim().max(100).optional(),
-  country: import_zod4.z.string().trim().max(100).optional(),
-  adminFirstName: import_zod4.z.string().trim().min(1, "Administrator first name is required.").max(80),
-  adminLastName: import_zod4.z.string().trim().min(1, "Administrator last name is required.").max(80),
-  email: import_zod4.z.string().trim().email("A valid email address is required.").max(160),
-  phone: import_zod4.z.string().trim().max(32).optional().or(import_zod4.z.literal("")),
-  password: import_zod4.z.string().min(8, "Password must be at least 8 characters long.").max(256),
-  trialPlan: import_zod4.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]).default("grace_starter")
+var registerOrganisationSchema = import_zod5.z.object({
+  organizationName: import_zod5.z.string().trim().min(2, "Organisation / church name is required.").max(160),
+  orgType: import_zod5.z.enum(["church", "organisation"]).default("church"),
+  city: import_zod5.z.string().trim().max(100).optional(),
+  country: import_zod5.z.string().trim().max(100).optional(),
+  adminFirstName: import_zod5.z.string().trim().min(1, "Administrator first name is required.").max(80),
+  adminLastName: import_zod5.z.string().trim().min(1, "Administrator last name is required.").max(80),
+  email: import_zod5.z.string().trim().email("A valid email address is required.").max(160),
+  phone: import_zod5.z.string().trim().max(32).optional().or(import_zod5.z.literal("")),
+  password: import_zod5.z.string().min(8, "Password must be at least 8 characters long.").max(256),
+  trialPlan: import_zod5.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]).default("grace_starter")
 });
-var upgradeOrganisationSchema = import_zod4.z.object({
-  tier: import_zod4.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]),
-  billingCycle: import_zod4.z.enum(["monthly", "annual", "lifetime"]).default("annual"),
-  paymentMethod: import_zod4.z.enum(["momo", "bank", "cash"]).default("momo"),
-  paymentReference: import_zod4.z.string().trim().min(2, "Payment reference is required.").max(160),
-  currency: import_zod4.z.enum(["GHS", "USD"]).default("USD"),
-  notes: import_zod4.z.string().trim().max(400).optional()
+var upgradeOrganisationSchema = import_zod5.z.object({
+  tier: import_zod5.z.enum(["grace_starter", "ministry_pro", "cathedral_enterprise"]),
+  billingCycle: import_zod5.z.enum(["monthly", "annual", "lifetime"]).default("annual"),
+  paymentMethod: import_zod5.z.enum(["momo", "bank", "cash"]).default("momo"),
+  paymentReference: import_zod5.z.string().trim().min(2, "Payment reference is required.").max(160),
+  currency: import_zod5.z.enum(["GHS", "USD"]).default("USD"),
+  notes: import_zod5.z.string().trim().max(400).optional()
 });
 function requireAuthRole(...allowedRoles) {
   const roleGuard = requireRoles(...allowedRoles);
@@ -26718,7 +28636,7 @@ app.post(
     const providedSecret = ((typeof headerSecretRaw === "string" ? headerSecretRaw : "") || parsed.data.bootstrapSecret || "").trim();
     const expectedBuf = Buffer.from(expectedSecret, "utf8");
     const providedBuf = Buffer.from(providedSecret, "utf8");
-    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto12.timingSafeEqual)(providedBuf, expectedBuf);
+    const matches = providedBuf.length === expectedBuf.length && (0, import_crypto13.timingSafeEqual)(providedBuf, expectedBuf);
     if (!matches) {
       return res.status(403).json({
         error: "forbidden",
@@ -26787,15 +28705,15 @@ var landingLeadSubmissionLimiter = (0, import_express_rate_limit3.default)({
     message: "Too many submissions from this network. Please wait a few minutes and try again."
   }
 });
-var publicLandingLeadSchema = import_zod4.z.object({
-  leadType: import_zod4.z.enum(["demo_request", "contact_inquiry", "quick_interest", "trial_intent"]).optional().default("demo_request"),
-  email: import_zod4.z.string().trim().email("Please provide a valid email address.").max(160),
-  fullName: import_zod4.z.string().trim().max(140).optional(),
-  phone: import_zod4.z.string().trim().max(40).optional(),
-  churchName: import_zod4.z.string().trim().max(160).optional().default(""),
-  interest: import_zod4.z.string().trim().max(160).optional(),
-  message: import_zod4.z.string().trim().max(2e3).optional(),
-  sourceSection: import_zod4.z.string().trim().max(100).optional()
+var publicLandingLeadSchema = import_zod5.z.object({
+  leadType: import_zod5.z.enum(["demo_request", "contact_inquiry", "quick_interest", "trial_intent"]).optional().default("demo_request"),
+  email: import_zod5.z.string().trim().email("Please provide a valid email address.").max(160),
+  fullName: import_zod5.z.string().trim().max(140).optional(),
+  phone: import_zod5.z.string().trim().max(40).optional(),
+  churchName: import_zod5.z.string().trim().max(160).optional().default(""),
+  interest: import_zod5.z.string().trim().max(160).optional(),
+  message: import_zod5.z.string().trim().max(2e3).optional(),
+  sourceSection: import_zod5.z.string().trim().max(100).optional()
 });
 app.get(["/api/landing-config", "/api/public/landing-overview"], async (_req, res) => {
   try {
@@ -26899,18 +28817,18 @@ ${lead.message}` : null,
     }
   }
 );
-var publicDataDeletionSchema = import_zod4.z.object({
-  fullName: import_zod4.z.string().trim().min(2, "Please provide your full name.").max(140),
-  email: import_zod4.z.string().trim().email("Please provide a valid email address.").max(160),
-  phone: import_zod4.z.string().trim().max(40).optional(),
-  churchName: import_zod4.z.string().trim().max(160).optional().default(""),
-  deletionScope: import_zod4.z.enum([
+var publicDataDeletionSchema = import_zod5.z.object({
+  fullName: import_zod5.z.string().trim().min(2, "Please provide your full name.").max(140),
+  email: import_zod5.z.string().trim().email("Please provide a valid email address.").max(160),
+  phone: import_zod5.z.string().trim().max(40).optional(),
+  churchName: import_zod5.z.string().trim().max(160).optional().default(""),
+  deletionScope: import_zod5.z.enum([
     "full_account_and_profile",
     "attendance_and_geofence_logs",
     "communications_and_sms_logs",
     "member_directory_only"
   ]).optional().default("full_account_and_profile"),
-  message: import_zod4.z.string().trim().max(2e3).optional()
+  message: import_zod5.z.string().trim().max(2e3).optional()
 });
 var DELETION_SCOPE_LABELS = {
   full_account_and_profile: "Complete account, member profile & check-in records",
@@ -27112,68 +29030,68 @@ function computeDistanceMeters(lat1, lon1, lat2, lon2) {
 }
 var uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var MAX_ACCURACY_M = 100;
-var EventSchema = import_zod4.z.object({
-  clientEventId: import_zod4.z.string().regex(uuidRegex, "Invalid UUID"),
-  siteId: import_zod4.z.string().regex(uuidRegex, "Invalid UUID").default(PRIMARY_CAMPUS_SITE_ID),
-  organizationId: import_zod4.z.string().regex(uuidRegex, "Invalid UUID").optional(),
-  personId: import_zod4.z.string().min(1).max(128).optional(),
-  personName: import_zod4.z.string().min(1).max(160).optional(),
-  serviceInstanceId: import_zod4.z.string().max(128).optional(),
-  type: import_zod4.z.enum(["enter", "exit", "manual_in", "manual_out"]),
-  source: import_zod4.z.enum(["geofence", "manual", "web"]),
-  platform: import_zod4.z.enum(["android", "web", "ios"]).default("web"),
-  lat: import_zod4.z.number().min(-90).max(90).nullable(),
-  lng: import_zod4.z.number().min(-180).max(180).nullable(),
-  accuracyM: import_zod4.z.number().nonnegative().nullable(),
-  isMock: import_zod4.z.boolean().default(false),
-  deviceTime: import_zod4.z.string().datetime()
+var EventSchema = import_zod5.z.object({
+  clientEventId: import_zod5.z.string().regex(uuidRegex, "Invalid UUID"),
+  siteId: import_zod5.z.string().regex(uuidRegex, "Invalid UUID").default(PRIMARY_CAMPUS_SITE_ID),
+  organizationId: import_zod5.z.string().regex(uuidRegex, "Invalid UUID").optional(),
+  personId: import_zod5.z.string().min(1).max(128).optional(),
+  personName: import_zod5.z.string().min(1).max(160).optional(),
+  serviceInstanceId: import_zod5.z.string().max(128).optional(),
+  type: import_zod5.z.enum(["enter", "exit", "manual_in", "manual_out"]),
+  source: import_zod5.z.enum(["geofence", "manual", "web"]),
+  platform: import_zod5.z.enum(["android", "web", "ios"]).default("web"),
+  lat: import_zod5.z.number().min(-90).max(90).nullable(),
+  lng: import_zod5.z.number().min(-180).max(180).nullable(),
+  accuracyM: import_zod5.z.number().nonnegative().nullable(),
+  isMock: import_zod5.z.boolean().default(false),
+  deviceTime: import_zod5.z.string().datetime()
 });
-var PremiseConfigSchema = import_zod4.z.object({
-  siteId: import_zod4.z.string().regex(uuidRegex, "Invalid site UUID").optional(),
-  churchName: import_zod4.z.preprocess(
+var PremiseConfigSchema = import_zod5.z.object({
+  siteId: import_zod5.z.string().regex(uuidRegex, "Invalid site UUID").optional(),
+  churchName: import_zod5.z.preprocess(
     (val) => typeof val === "string" ? val.trim() : "",
-    import_zod4.z.string().max(300).default("")
+    import_zod5.z.string().max(300).default("")
   ),
-  campusName: import_zod4.z.preprocess(
+  campusName: import_zod5.z.preprocess(
     (val) => typeof val === "string" && val.trim().length > 0 ? val.trim() : "Main Campus",
-    import_zod4.z.string().max(300).default("Main Campus")
+    import_zod5.z.string().max(300).default("Main Campus")
   ),
-  campusAddress: import_zod4.z.preprocess(
+  campusAddress: import_zod5.z.preprocess(
     (val) => typeof val === "string" ? val.trim() : "",
-    import_zod4.z.string().max(500).default("")
+    import_zod5.z.string().max(500).default("")
   ),
-  lat: import_zod4.z.preprocess((val) => {
+  lat: import_zod5.z.preprocess((val) => {
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? num : NaN;
-  }, import_zod4.z.number().min(-90).max(90)),
-  lng: import_zod4.z.preprocess((val) => {
+  }, import_zod5.z.number().min(-90).max(90)),
+  lng: import_zod5.z.preprocess((val) => {
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? num : NaN;
-  }, import_zod4.z.number().min(-180).max(180)),
-  accuracyM: import_zod4.z.preprocess((val) => {
+  }, import_zod5.z.number().min(-180).max(180)),
+  accuracyM: import_zod5.z.preprocess((val) => {
     if (val == null || val === "") return null;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(0, num) : null;
-  }, import_zod4.z.number().nullable().default(null)),
-  innerGeofenceMeters: import_zod4.z.preprocess((val) => {
+  }, import_zod5.z.number().nullable().default(null)),
+  innerGeofenceMeters: import_zod5.z.preprocess((val) => {
     if (val == null || val === "") return 50;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(10, Math.min(5e3, Math.round(num))) : 50;
-  }, import_zod4.z.number().default(50)),
-  outerGeofenceMeters: import_zod4.z.preprocess((val) => {
+  }, import_zod5.z.number().default(50)),
+  outerGeofenceMeters: import_zod5.z.preprocess((val) => {
     if (val == null || val === "") return 300;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(25, Math.min(1e4, Math.round(num))) : 300;
-  }, import_zod4.z.number().default(300)),
-  dwellTimeMinutes: import_zod4.z.preprocess((val) => {
+  }, import_zod5.z.number().default(300)),
+  dwellTimeMinutes: import_zod5.z.preprocess((val) => {
     if (val == null || val === "") return 5;
     const num = typeof val === "number" ? val : parseFloat(String(val));
     return Number.isFinite(num) ? Math.max(1, Math.min(120, Math.round(num))) : 5;
-  }, import_zod4.z.number().default(5)),
-  geofenceEnabled: import_zod4.z.boolean().optional().default(true),
-  updatedBy: import_zod4.z.preprocess(
+  }, import_zod5.z.number().default(5)),
+  geofenceEnabled: import_zod5.z.boolean().optional().default(true),
+  updatedBy: import_zod5.z.preprocess(
     (val) => typeof val === "string" && val.trim().length > 0 ? val.trim() : "Administrator",
-    import_zod4.z.string().max(200).default("Administrator")
+    import_zod5.z.string().max(200).default("Administrator")
   )
 });
 function computeTelemetrySummaryFromEvents(events, includeNamedSignals = true) {
@@ -27336,114 +29254,114 @@ app.delete(
     });
   }
 );
-var SystemSettingsPatchSchema = import_zod4.z.object({
-  churchName: import_zod4.z.string().trim().max(300).optional(),
-  churchLogoUrl: import_zod4.z.string().trim().max(4e4).optional(),
-  campusName: import_zod4.z.string().trim().max(300).optional(),
-  campusAddress: import_zod4.z.string().trim().max(500).optional(),
-  campusLatitude: import_zod4.z.number().min(-90).max(90).nullable().optional(),
-  campusLongitude: import_zod4.z.number().min(-180).max(180).nullable().optional(),
-  campusLocationAccuracyM: import_zod4.z.number().min(0).nullable().optional(),
-  campusLocationUpdatedAt: import_zod4.z.string().max(100).nullable().optional(),
-  seniorPastor: import_zod4.z.string().trim().max(200).optional(),
-  contactEmail: import_zod4.z.string().trim().max(200).optional(),
-  contactPhone: import_zod4.z.string().trim().max(64).optional(),
-  timezone: import_zod4.z.string().trim().max(120).optional(),
-  currency: import_zod4.z.string().trim().max(80).optional(),
-  outerGeofenceMeters: import_zod4.z.number().min(25).max(1e4).optional(),
-  innerGeofenceMeters: import_zod4.z.number().min(10).max(5e3).optional(),
-  dwellTimeMinutes: import_zod4.z.number().min(1).max(120).optional(),
-  geofenceEnabled: import_zod4.z.boolean().optional(),
-  serviceWindowBeforeMinutes: import_zod4.z.number().min(0).max(240).optional(),
-  serviceWindowAfterMinutes: import_zod4.z.number().min(0).max(240).optional(),
-  bleBeaconRssiThreshold: import_zod4.z.number().min(-100).max(-20).optional(),
-  driveByProtection: import_zod4.z.boolean().optional(),
-  absenteeThresholdServices: import_zod4.z.number().min(1).max(12).optional(),
-  firstTimerFollowupHours: import_zod4.z.number().min(1).max(336).optional(),
-  autoAssignCellLeaders: import_zod4.z.boolean().optional(),
-  autoMessageAbsentMembers: import_zod4.z.boolean().optional(),
-  absentMemberMessageChannel: import_zod4.z.enum(["sms", "email", "sms_and_email"]).optional(),
-  absentMemberMessageTemplate: import_zod4.z.string().trim().max(1e3).optional(),
-  autoMessageAttendedMembers: import_zod4.z.boolean().optional(),
-  checkinWelcomeChannel: import_zod4.z.enum(["sms", "email", "sms_and_email"]).optional(),
-  checkinWelcomeMemberTemplate: import_zod4.z.string().trim().max(1e3).optional(),
-  checkinWelcomeVisitorTemplate: import_zod4.z.string().trim().max(1e3).optional(),
-  autoSendLeaderCareReminders: import_zod4.z.boolean().optional(),
-  leaderCareReminderTemplate: import_zod4.z.string().trim().max(1e3).optional(),
-  customMessageTemplates: import_zod4.z.array(
-    import_zod4.z.object({
-      id: import_zod4.z.string().trim().min(1).max(80),
-      name: import_zod4.z.string().trim().min(1).max(80),
-      category: import_zod4.z.enum(["announcement", "service_reminder", "visitor_followup", "pastoral", "event", "giving"]).optional(),
-      channel: import_zod4.z.enum(["all", "push", "sms", "email"]).optional(),
-      audience: import_zod4.z.string().trim().max(120).optional(),
-      subject: import_zod4.z.string().trim().min(1).max(160),
-      body: import_zod4.z.string().trim().min(1).max(1500),
-      updatedAt: import_zod4.z.string().trim().max(40).optional()
+var SystemSettingsPatchSchema = import_zod5.z.object({
+  churchName: import_zod5.z.string().trim().max(300).optional(),
+  churchLogoUrl: import_zod5.z.string().trim().max(4e4).optional(),
+  campusName: import_zod5.z.string().trim().max(300).optional(),
+  campusAddress: import_zod5.z.string().trim().max(500).optional(),
+  campusLatitude: import_zod5.z.number().min(-90).max(90).nullable().optional(),
+  campusLongitude: import_zod5.z.number().min(-180).max(180).nullable().optional(),
+  campusLocationAccuracyM: import_zod5.z.number().min(0).nullable().optional(),
+  campusLocationUpdatedAt: import_zod5.z.string().max(100).nullable().optional(),
+  seniorPastor: import_zod5.z.string().trim().max(200).optional(),
+  contactEmail: import_zod5.z.string().trim().max(200).optional(),
+  contactPhone: import_zod5.z.string().trim().max(64).optional(),
+  timezone: import_zod5.z.string().trim().max(120).optional(),
+  currency: import_zod5.z.string().trim().max(80).optional(),
+  outerGeofenceMeters: import_zod5.z.number().min(25).max(1e4).optional(),
+  innerGeofenceMeters: import_zod5.z.number().min(10).max(5e3).optional(),
+  dwellTimeMinutes: import_zod5.z.number().min(1).max(120).optional(),
+  geofenceEnabled: import_zod5.z.boolean().optional(),
+  serviceWindowBeforeMinutes: import_zod5.z.number().min(0).max(240).optional(),
+  serviceWindowAfterMinutes: import_zod5.z.number().min(0).max(240).optional(),
+  bleBeaconRssiThreshold: import_zod5.z.number().min(-100).max(-20).optional(),
+  driveByProtection: import_zod5.z.boolean().optional(),
+  absenteeThresholdServices: import_zod5.z.number().min(1).max(12).optional(),
+  firstTimerFollowupHours: import_zod5.z.number().min(1).max(336).optional(),
+  autoAssignCellLeaders: import_zod5.z.boolean().optional(),
+  autoMessageAbsentMembers: import_zod5.z.boolean().optional(),
+  absentMemberMessageChannel: import_zod5.z.enum(["sms", "email", "sms_and_email"]).optional(),
+  absentMemberMessageTemplate: import_zod5.z.string().trim().max(1e3).optional(),
+  autoMessageAttendedMembers: import_zod5.z.boolean().optional(),
+  checkinWelcomeChannel: import_zod5.z.enum(["sms", "email", "sms_and_email"]).optional(),
+  checkinWelcomeMemberTemplate: import_zod5.z.string().trim().max(1e3).optional(),
+  checkinWelcomeVisitorTemplate: import_zod5.z.string().trim().max(1e3).optional(),
+  autoSendLeaderCareReminders: import_zod5.z.boolean().optional(),
+  leaderCareReminderTemplate: import_zod5.z.string().trim().max(1e3).optional(),
+  customMessageTemplates: import_zod5.z.array(
+    import_zod5.z.object({
+      id: import_zod5.z.string().trim().min(1).max(80),
+      name: import_zod5.z.string().trim().min(1).max(80),
+      category: import_zod5.z.enum(["announcement", "service_reminder", "visitor_followup", "pastoral", "event", "giving"]).optional(),
+      channel: import_zod5.z.enum(["all", "push", "sms", "email"]).optional(),
+      audience: import_zod5.z.string().trim().max(120).optional(),
+      subject: import_zod5.z.string().trim().min(1).max(160),
+      body: import_zod5.z.string().trim().min(1).max(1500),
+      updatedAt: import_zod5.z.string().trim().max(40).optional()
     })
   ).max(30).optional(),
-  requireExplicitConsent: import_zod4.z.boolean().optional(),
-  auditLogRetentionDays: import_zod4.z.number().min(7).max(3650).optional(),
-  sessionTimeoutMinutes: import_zod4.z.number().min(0).max(480).optional(),
-  smsGatewayProvider: import_zod4.z.string().trim().min(1).max(120).optional(),
-  smsSenderId: import_zod4.z.string().trim().min(1).max(11).optional(),
-  emailGatewayProvider: import_zod4.z.string().trim().min(1).max(120).optional(),
-  emailFromAddress: import_zod4.z.string().trim().max(200).optional(),
-  emailSenderName: import_zod4.z.string().trim().max(160).optional(),
-  enablePushNotifications: import_zod4.z.boolean().optional(),
-  customGroupCategories: import_zod4.z.array(
-    import_zod4.z.object({
-      id: import_zod4.z.string().trim().max(64).optional(),
-      label: import_zod4.z.string().trim().min(1).max(48),
-      pluralLabel: import_zod4.z.string().trim().max(56).optional(),
-      description: import_zod4.z.string().trim().max(100).optional(),
-      color: import_zod4.z.enum(["indigo", "emerald", "sky", "violet", "amber", "rose", "teal"]).optional(),
-      isBuiltIn: import_zod4.z.boolean().optional(),
-      createdAt: import_zod4.z.string().trim().max(40).optional()
+  requireExplicitConsent: import_zod5.z.boolean().optional(),
+  auditLogRetentionDays: import_zod5.z.number().min(7).max(3650).optional(),
+  sessionTimeoutMinutes: import_zod5.z.number().min(0).max(480).optional(),
+  smsGatewayProvider: import_zod5.z.string().trim().min(1).max(120).optional(),
+  smsSenderId: import_zod5.z.string().trim().min(1).max(11).optional(),
+  emailGatewayProvider: import_zod5.z.string().trim().min(1).max(120).optional(),
+  emailFromAddress: import_zod5.z.string().trim().max(200).optional(),
+  emailSenderName: import_zod5.z.string().trim().max(160).optional(),
+  enablePushNotifications: import_zod5.z.boolean().optional(),
+  customGroupCategories: import_zod5.z.array(
+    import_zod5.z.object({
+      id: import_zod5.z.string().trim().max(64).optional(),
+      label: import_zod5.z.string().trim().min(1).max(48),
+      pluralLabel: import_zod5.z.string().trim().max(56).optional(),
+      description: import_zod5.z.string().trim().max(100).optional(),
+      color: import_zod5.z.enum(["indigo", "emerald", "sky", "violet", "amber", "rose", "teal"]).optional(),
+      isBuiltIn: import_zod5.z.boolean().optional(),
+      createdAt: import_zod5.z.string().trim().max(40).optional()
     })
   ).max(50).optional()
 });
-var TestSmsGatewaySchema = import_zod4.z.object({
-  provider: import_zod4.z.string().trim().min(1, "SMS gateway provider is required.").max(120),
-  senderId: import_zod4.z.string().trim().min(1, "SMS Sender ID is required.").max(11, "SMS Sender ID must be 11 characters or fewer."),
-  recipientPhone: import_zod4.z.string().trim().max(40).optional(),
-  message: import_zod4.z.string().trim().max(480).optional()
+var TestSmsGatewaySchema = import_zod5.z.object({
+  provider: import_zod5.z.string().trim().min(1, "SMS gateway provider is required.").max(120),
+  senderId: import_zod5.z.string().trim().min(1, "SMS Sender ID is required.").max(11, "SMS Sender ID must be 11 characters or fewer."),
+  recipientPhone: import_zod5.z.string().trim().max(40).optional(),
+  message: import_zod5.z.string().trim().max(480).optional()
 });
-var TestEmailGatewaySchema = import_zod4.z.object({
-  provider: import_zod4.z.string().trim().min(1).max(120).default("Resend Email"),
-  fromEmail: import_zod4.z.string().trim().email("Valid From email address is required.").optional(),
-  fromName: import_zod4.z.string().trim().max(160).optional(),
-  recipientEmail: import_zod4.z.string().trim().email("Valid test recipient email address is required."),
-  subject: import_zod4.z.string().trim().max(200).optional(),
-  message: import_zod4.z.string().trim().max(2e3).optional()
+var TestEmailGatewaySchema = import_zod5.z.object({
+  provider: import_zod5.z.string().trim().min(1).max(120).default("Resend Email"),
+  fromEmail: import_zod5.z.string().trim().email("Valid From email address is required.").optional(),
+  fromName: import_zod5.z.string().trim().max(160).optional(),
+  recipientEmail: import_zod5.z.string().trim().email("Valid test recipient email address is required."),
+  subject: import_zod5.z.string().trim().max(200).optional(),
+  message: import_zod5.z.string().trim().max(2e3).optional()
 });
-var BroadcastDispatchSchema = import_zod4.z.object({
-  channel: import_zod4.z.enum(["push", "sms", "email"]),
-  audience: import_zod4.z.string().trim().min(1).max(160),
-  subject: import_zod4.z.string().trim().min(1, "Subject is required.").max(200),
-  body: import_zod4.z.string().trim().min(1, "Message body is required.").max(4e3)
+var BroadcastDispatchSchema = import_zod5.z.object({
+  channel: import_zod5.z.enum(["push", "sms", "email"]),
+  audience: import_zod5.z.string().trim().min(1).max(160),
+  subject: import_zod5.z.string().trim().min(1, "Subject is required.").max(200),
+  body: import_zod5.z.string().trim().min(1, "Message body is required.").max(4e3)
 });
-var ChurchGroupCategorySchema = import_zod4.z.string().trim().min(1, "Group category is required.").max(64, "Group category must be 64 characters or fewer.").transform((val) => normalizeIncomingGroupCategory(val) || "").refine((val) => isValidGroupCategorySlug(val), {
+var ChurchGroupCategorySchema = import_zod5.z.string().trim().min(1, "Group category is required.").max(64, "Group category must be 64 characters or fewer.").transform((val) => normalizeIncomingGroupCategory(val) || "").refine((val) => isValidGroupCategorySlug(val), {
   message: "Group category must contain letters, numbers, hyphens, or underscores."
 });
-var ChurchGroupCreateSchema = import_zod4.z.object({
-  name: import_zod4.z.string().trim().min(1, "Group name is required.").max(160),
+var ChurchGroupCreateSchema = import_zod5.z.object({
+  name: import_zod5.z.string().trim().min(1, "Group name is required.").max(160),
   category: ChurchGroupCategorySchema,
-  leaderName: import_zod4.z.string().trim().min(1, "Primary leader name is required.").max(160),
-  leaderMemberId: import_zod4.z.string().trim().max(120).optional().nullable(),
-  leaderPhone: import_zod4.z.string().trim().max(64).optional().nullable(),
-  leaderEmail: import_zod4.z.string().trim().max(160).optional().nullable(),
-  assistantLeader: import_zod4.z.string().trim().max(160).optional().nullable(),
-  assistantLeaderMemberId: import_zod4.z.string().trim().max(120).optional().nullable(),
-  meetingDay: import_zod4.z.string().trim().max(100).optional().nullable(),
-  meetingTime: import_zod4.z.string().trim().max(100).optional().nullable(),
-  meetingLocation: import_zod4.z.string().trim().max(240).optional().nullable(),
-  targetDemographic: import_zod4.z.string().trim().max(160).optional().nullable(),
-  description: import_zod4.z.string().trim().max(1e3).optional().default(""),
-  active: import_zod4.z.boolean().optional().default(true)
+  leaderName: import_zod5.z.string().trim().min(1, "Primary leader name is required.").max(160),
+  leaderMemberId: import_zod5.z.string().trim().max(120).optional().nullable(),
+  leaderPhone: import_zod5.z.string().trim().max(64).optional().nullable(),
+  leaderEmail: import_zod5.z.string().trim().max(160).optional().nullable(),
+  assistantLeader: import_zod5.z.string().trim().max(160).optional().nullable(),
+  assistantLeaderMemberId: import_zod5.z.string().trim().max(120).optional().nullable(),
+  meetingDay: import_zod5.z.string().trim().max(100).optional().nullable(),
+  meetingTime: import_zod5.z.string().trim().max(100).optional().nullable(),
+  meetingLocation: import_zod5.z.string().trim().max(240).optional().nullable(),
+  targetDemographic: import_zod5.z.string().trim().max(160).optional().nullable(),
+  description: import_zod5.z.string().trim().max(1e3).optional().default(""),
+  active: import_zod5.z.boolean().optional().default(true)
 });
 var ChurchGroupUpdateSchema = ChurchGroupCreateSchema.partial().extend({
-  leadershipChangeReason: import_zod4.z.string().trim().max(300).optional().nullable()
+  leadershipChangeReason: import_zod5.z.string().trim().max(300).optional().nullable()
 });
 app.get(
   "/api/system-settings",
@@ -27579,23 +29497,23 @@ app.post(
     }
   }
 );
-var TenantGatewayKeysPatchSchema = import_zod4.z.object({
-  arkeselApiKey: import_zod4.z.string().trim().max(300).optional(),
-  clearArkeselApiKey: import_zod4.z.boolean().optional(),
-  resendApiKey: import_zod4.z.string().trim().max(300).refine(
+var TenantGatewayKeysPatchSchema = import_zod5.z.object({
+  arkeselApiKey: import_zod5.z.string().trim().max(300).optional(),
+  clearArkeselApiKey: import_zod5.z.boolean().optional(),
+  resendApiKey: import_zod5.z.string().trim().max(300).refine(
     (val) => !val || /^re_[a-zA-Z0-9_-]{8,}$/.test(val),
     "Resend API Key must start with re_ followed by your Resend key characters."
   ).optional(),
-  clearResendApiKey: import_zod4.z.boolean().optional(),
-  paystackPublicKey: import_zod4.z.string().trim().max(300).refine(
+  clearResendApiKey: import_zod5.z.boolean().optional(),
+  paystackPublicKey: import_zod5.z.string().trim().max(300).refine(
     (val) => !val || /^pk_(live|test)_[a-zA-Z0-9]+$/.test(val) || val.length >= 8,
     "Paystack Public Key should start with pk_live_ or pk_test_."
   ).optional(),
-  paystackSecretKey: import_zod4.z.string().trim().max(300).refine(
+  paystackSecretKey: import_zod5.z.string().trim().max(300).refine(
     (val) => !val || /^sk_(live|test)_[a-zA-Z0-9]+$/.test(val) || val.length >= 8,
     "Paystack Secret Key should start with sk_live_ or sk_test_."
   ).optional(),
-  clearPaystackKeys: import_zod4.z.boolean().optional()
+  clearPaystackKeys: import_zod5.z.boolean().optional()
 });
 app.get(
   "/api/system-settings/gateways",
@@ -27920,13 +29838,19 @@ app.get(
   requireActiveLicense,
   async (req, res) => {
     const baseStatus = getCommunicationGatewayStatus();
-    const tenantSummary = await platformStore.getTenantGatewayConfigSummary(req.organizationId);
+    const [tenantSummary, platformArkesel] = await Promise.all([
+      platformStore.getTenantGatewayConfigSummary(req.organizationId),
+      platformStore.getResolvedPlatformArkeselConfig().catch(() => null)
+    ]);
     const isAdminOrFinance = ["admin", "finance", "super_admin", "creator"].includes(req.user.role);
+    const hasPlatformResellerArkesel = Boolean(
+      platformArkesel?.apiKey && (platformArkesel.source === "platform_saved" || platformArkesel.source === "platform_env")
+    );
     return res.status(200).json({
       success: true,
       ...baseStatus,
-      arkeselConfigured: tenantSummary.arkeselConfigured,
-      arkeselSource: tenantSummary.arkeselSource,
+      arkeselConfigured: hasPlatformResellerArkesel || tenantSummary.arkeselConfigured,
+      arkeselSource: hasPlatformResellerArkesel ? platformArkesel.source : tenantSummary.arkeselSource,
       arkeselKeyMasked: isAdminOrFinance ? tenantSummary.arkeselKeyMasked : null,
       resendConfigured: tenantSummary.resendConfigured,
       resendSource: tenantSummary.resendSource,
@@ -27953,12 +29877,21 @@ app.post(
     }
     try {
       const orgId = req.organizationId;
-      const [orgMembers, settingsRes, resolvedArkesel, resolvedResend] = await Promise.all([
+      const [orgMembers, settingsRes, platformArkesel, tenantArkesel, resolvedResend] = await Promise.all([
         platformStore.getMembers(orgId),
         platformStore.getSystemSettings(orgId),
+        platformStore.getResolvedPlatformArkeselConfig().catch(() => ({
+          apiKey: "",
+          source: "none",
+          senderId: "EKKLESPHERE"
+        })),
         platformStore.getResolvedArkeselApiKey(orgId),
         platformStore.getResolvedResendApiKey(orgId)
       ]);
+      const usingCreatorResellerKey = Boolean(
+        platformArkesel?.apiKey && (platformArkesel.source === "platform_saved" || platformArkesel.source === "platform_env")
+      );
+      const resolvedArkesel = usingCreatorResellerKey ? { apiKey: platformArkesel.apiKey, source: platformArkesel.source } : tenantArkesel;
       const settings = settingsRes.settings;
       const threshold = Math.max(1, Number(settings.absenteeThresholdServices) || 2);
       const audience = parsed.data.audience.trim();
@@ -27996,6 +29929,48 @@ app.post(
           member: m,
           phone: String(m.phoneE164 || m.phoneNumber || "").trim()
         })).filter((item) => Boolean(item.phone));
+        const broadcastRef = `svc_sms_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+        let preDebitedCredits = 0;
+        let poolSummaryAfter = null;
+        if (usingCreatorResellerKey && recipientsWithPhones.length > 0) {
+          for (const { member } of recipientsWithPhones) {
+            const firstName = String(member.firstName || "").trim() || String(member.lastName || "").trim() || "Friend";
+            const fullName = `${String(member.firstName || "").trim()} ${String(member.lastName || "").trim()}`.trim() || firstName;
+            const pSubj = interpolateBroadcastTemplate(orgSubject, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName
+            });
+            const pBody = interpolateBroadcastTemplate(orgBody, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName
+            });
+            const smsText2 = pSubj && !pBody.startsWith(pSubj) ? `${pSubj}: ${pBody}` : pBody;
+            preDebitedCredits += estimateSmsCredits(smsText2, 1);
+          }
+          try {
+            const debited = await smsCreditsStore.debitPoolForBroadcast({
+              orgId,
+              actorId: req.user?.id || "system",
+              credits: preDebitedCredits,
+              reference: broadcastRef,
+              reason: `Service/Broadcast SMS: ${(orgSubject || "Church Notice").slice(0, 80)} (${recipientsWithPhones.length} recipient${recipientsWithPhones.length === 1 ? "" : "s"})`
+            });
+            poolSummaryAfter = debited.pool;
+          } catch (poolErr) {
+            return res.status(poolErr?.status || 402).json({
+              success: false,
+              error: "insufficient_sms_pool",
+              channel: "sms",
+              provider: "Arkesel SMS (Creator Reseller)",
+              matchedMembersCount: targetMembers.length,
+              message: poolErr?.message || `Insufficient SMS pool credits. Top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`
+            });
+          }
+        }
         if (needsPerRecipientPersonalization && recipientsWithPhones.length > 0) {
           let totalSent = 0;
           let totalInvalid = 0;
@@ -28042,6 +30017,15 @@ app.post(
               if (!smsResult2.configured) break;
             }
           }
+          if (usingCreatorResellerKey && preDebitedCredits > totalCredits) {
+            poolSummaryAfter = await smsCreditsStore.refundPoolForBroadcast({
+              orgId,
+              actorId: req.user?.id || "system",
+              credits: preDebitedCredits - totalCredits,
+              reference: broadcastRef,
+              reason: `Refund unused SMS credits for ${broadcastRef}`
+            });
+          }
           if (!anyOk) {
             return res.status(firstFailureStatus).json({
               success: false,
@@ -28049,6 +30033,7 @@ app.post(
               channel: "sms",
               provider: "Arkesel SMS",
               matchedMembersCount: targetMembers.length,
+              pool: poolSummaryAfter,
               message: firstFailureMsg || "SMS delivery failed."
             });
           }
@@ -28077,6 +30062,9 @@ app.post(
             success: true,
             channel: "sms",
             provider: "Arkesel SMS",
+            keySource: resolvedArkesel.source,
+            creditsUsed: totalCredits,
+            pool: poolSummaryAfter,
             sentCount: totalSent,
             matchedMembersCount: targetMembers.length,
             message: lastMessage || `Sent personalized SMS to ${totalSent} recipient(s).`
@@ -28090,6 +30078,16 @@ app.post(
           recipients: phones,
           message: smsText
         });
+        const actualCreditsUsed = smsResult.ok ? estimateSmsCredits(smsText, smsResult.sentCount) : 0;
+        if (usingCreatorResellerKey && preDebitedCredits > actualCreditsUsed) {
+          poolSummaryAfter = await smsCreditsStore.refundPoolForBroadcast({
+            orgId,
+            actorId: req.user?.id || "system",
+            credits: preDebitedCredits - actualCreditsUsed,
+            reference: broadcastRef,
+            reason: smsResult.ok ? `Refund partial unused SMS credits for ${broadcastRef}` : `Full refund after failed Arkesel send (${broadcastRef})`
+          });
+        }
         if (!smsResult.ok) {
           return res.status(smsResult.configured ? 502 : 400).json({
             success: false,
@@ -28097,6 +30095,7 @@ app.post(
             channel: "sms",
             provider: smsResult.provider,
             matchedMembersCount: targetMembers.length,
+            pool: poolSummaryAfter,
             message: smsResult.message
           });
         }
@@ -28115,7 +30114,7 @@ app.post(
             audience,
             subject: orgSubject,
             messagePreview: smsText.slice(0, 140),
-            creditsUsed: estimateSmsCredits(smsText, smsResult.sentCount),
+            creditsUsed: actualCreditsUsed,
             sentCount: smsResult.sentCount,
             invalidCount: smsResult.invalidCount
           },
@@ -28125,6 +30124,9 @@ app.post(
           success: true,
           channel: "sms",
           provider: "Arkesel SMS",
+          keySource: resolvedArkesel.source,
+          creditsUsed: actualCreditsUsed,
+          pool: poolSummaryAfter,
           sentCount: smsResult.sentCount,
           matchedMembersCount: targetMembers.length,
           message: smsResult.message
@@ -28322,15 +30324,15 @@ app.post(
     }
   }
 );
-var ArkeselPurchaseSchema = import_zod4.z.object({
-  purchasedAt: import_zod4.z.string().trim().max(64).optional(),
-  packageName: import_zod4.z.string().trim().min(2).max(120),
-  creditsAdded: import_zod4.z.coerce.number().int().min(1).max(1e7),
-  amountPaid: import_zod4.z.coerce.number().min(0).max(1e7),
-  currency: import_zod4.z.string().trim().min(3).max(6).default("GHS"),
-  paymentMethod: import_zod4.z.string().trim().min(2).max(64).default("Mobile Money"),
-  reference: import_zod4.z.string().trim().max(120).optional(),
-  notes: import_zod4.z.string().trim().max(300).optional()
+var ArkeselPurchaseSchema = import_zod5.z.object({
+  purchasedAt: import_zod5.z.string().trim().max(64).optional(),
+  packageName: import_zod5.z.string().trim().min(2).max(120),
+  creditsAdded: import_zod5.z.coerce.number().int().min(1).max(1e7),
+  amountPaid: import_zod5.z.coerce.number().min(0).max(1e7),
+  currency: import_zod5.z.string().trim().min(3).max(6).default("GHS"),
+  paymentMethod: import_zod5.z.string().trim().min(2).max(64).default("Mobile Money"),
+  reference: import_zod5.z.string().trim().max(120).optional(),
+  notes: import_zod5.z.string().trim().max(300).optional()
 });
 app.get(
   "/api/communications/arkesel/overview",
@@ -30504,50 +32506,50 @@ app.post(
     }
   }
 );
-var optionalIsoDateSchema = import_zod4.z.string().trim().refine(
+var optionalIsoDateSchema = import_zod5.z.string().trim().refine(
   (v) => v === "" || /^\d{4}-\d{2}-\d{2}$/.test(v),
   "Date must be formatted as YYYY-MM-DD"
 ).optional();
-var updateOwnProfileSchema = import_zod4.z.object({
-  firstName: import_zod4.z.string().trim().min(1, "First name is required").max(80).optional(),
-  middleName: import_zod4.z.string().trim().max(80).optional(),
-  lastName: import_zod4.z.string().trim().min(1, "Last name is required").max(80).optional(),
-  preferredName: import_zod4.z.string().trim().max(120).optional(),
-  email: import_zod4.z.string().trim().max(160).refine(
+var updateOwnProfileSchema = import_zod5.z.object({
+  firstName: import_zod5.z.string().trim().min(1, "First name is required").max(80).optional(),
+  middleName: import_zod5.z.string().trim().max(80).optional(),
+  lastName: import_zod5.z.string().trim().min(1, "Last name is required").max(80).optional(),
+  preferredName: import_zod5.z.string().trim().max(120).optional(),
+  email: import_zod5.z.string().trim().max(160).refine(
     (v) => v === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v),
     "Please provide a valid email address"
   ).optional(),
-  phoneE164: import_zod4.z.string().trim().max(32).optional(),
-  phoneNumber: import_zod4.z.string().trim().max(32).optional(),
-  gender: import_zod4.z.enum(["male", "female", "other"]).optional(),
+  phoneE164: import_zod5.z.string().trim().max(32).optional(),
+  phoneNumber: import_zod5.z.string().trim().max(32).optional(),
+  gender: import_zod5.z.enum(["male", "female", "other"]).optional(),
   dateOfBirth: optionalIsoDateSchema,
-  monthOfBirth: import_zod4.z.string().trim().max(32).optional(),
-  birthMonthGroup: import_zod4.z.string().trim().max(64).optional(),
-  placeOfResidence: import_zod4.z.string().trim().max(160).optional(),
-  specificLocation: import_zod4.z.string().trim().max(160).optional(),
-  residentialDigitalAddress: import_zod4.z.string().trim().max(64).optional(),
-  hometown: import_zod4.z.string().trim().max(120).optional(),
-  occupation: import_zod4.z.string().trim().max(120).optional(),
-  maritalStatus: import_zod4.z.string().trim().max(40).optional(),
-  spouseName: import_zod4.z.string().trim().max(120).optional(),
-  numberOfChildren: import_zod4.z.coerce.number().int().min(0).max(50).optional(),
-  emergencyContactPerson: import_zod4.z.string().trim().max(120).optional(),
-  emergencyContactPhone: import_zod4.z.string().trim().max(32).optional(),
-  groupName: import_zod4.z.string().trim().max(120).optional(),
-  homeCellGroup: import_zod4.z.string().trim().max(120).optional(),
-  department: import_zod4.z.string().trim().max(500).optional(),
-  departments: import_zod4.z.array(import_zod4.z.string().trim().max(120)).max(25).optional(),
-  squads: import_zod4.z.string().trim().max(240).optional(),
+  monthOfBirth: import_zod5.z.string().trim().max(32).optional(),
+  birthMonthGroup: import_zod5.z.string().trim().max(64).optional(),
+  placeOfResidence: import_zod5.z.string().trim().max(160).optional(),
+  specificLocation: import_zod5.z.string().trim().max(160).optional(),
+  residentialDigitalAddress: import_zod5.z.string().trim().max(64).optional(),
+  hometown: import_zod5.z.string().trim().max(120).optional(),
+  occupation: import_zod5.z.string().trim().max(120).optional(),
+  maritalStatus: import_zod5.z.string().trim().max(40).optional(),
+  spouseName: import_zod5.z.string().trim().max(120).optional(),
+  numberOfChildren: import_zod5.z.coerce.number().int().min(0).max(50).optional(),
+  emergencyContactPerson: import_zod5.z.string().trim().max(120).optional(),
+  emergencyContactPhone: import_zod5.z.string().trim().max(32).optional(),
+  groupName: import_zod5.z.string().trim().max(120).optional(),
+  homeCellGroup: import_zod5.z.string().trim().max(120).optional(),
+  department: import_zod5.z.string().trim().max(500).optional(),
+  departments: import_zod5.z.array(import_zod5.z.string().trim().max(120)).max(25).optional(),
+  squads: import_zod5.z.string().trim().max(240).optional(),
   dateOfSalvation: optionalIsoDateSchema,
   dateOfBaptism: optionalIsoDateSchema,
   dateOfMarriage: optionalIsoDateSchema,
-  remarks: import_zod4.z.string().trim().max(500).optional(),
-  notes: import_zod4.z.string().trim().max(500).optional(),
-  imageUrl: import_zod4.z.string().trim().max(6e5, "Uploaded image is too large (max ~450KB)").refine(
+  remarks: import_zod5.z.string().trim().max(500).optional(),
+  notes: import_zod5.z.string().trim().max(500).optional(),
+  imageUrl: import_zod5.z.string().trim().max(6e5, "Uploaded image is too large (max ~450KB)").refine(
     (v) => v === "" || v.startsWith("data:image/") || v.startsWith("https://") || v.startsWith("http://"),
     "Photo must be a valid uploaded image or http(s) URL"
   ).nullable().optional(),
-  autoCheckinOptedIn: import_zod4.z.boolean().optional()
+  autoCheckinOptedIn: import_zod5.z.boolean().optional()
 });
 app.get(
   "/api/members/me/profile",
@@ -30693,11 +32695,11 @@ app.delete(
     }
   }
 );
-var createWallPostSchema = import_zod4.z.object({
-  message: import_zod4.z.string().trim().min(1, "Please enter a birthday greeting or celebration note").max(600),
-  category: import_zod4.z.enum(["birthday", "testimony", "celebration"]).optional().default("birthday"),
-  targetMemberId: import_zod4.z.string().trim().max(120).optional(),
-  targetMemberName: import_zod4.z.string().trim().max(120).optional()
+var createWallPostSchema = import_zod5.z.object({
+  message: import_zod5.z.string().trim().min(1, "Please enter a birthday greeting or celebration note").max(600),
+  category: import_zod5.z.enum(["birthday", "testimony", "celebration"]).optional().default("birthday"),
+  targetMemberId: import_zod5.z.string().trim().max(120).optional(),
+  targetMemberName: import_zod5.z.string().trim().max(120).optional()
 });
 app.get(
   "/api/church-wall",
@@ -30761,46 +32763,46 @@ app.post(
     }
   }
 );
-var programOutlineItemSchema = import_zod4.z.object({
-  id: import_zod4.z.string().trim().min(1).max(80),
-  type: import_zod4.z.enum(["segment", "divider"]).optional().default("segment"),
-  time: import_zod4.z.string().trim().max(40).optional().default(""),
-  durationMinutes: import_zod4.z.number().finite().min(0).max(600).optional(),
-  title: import_zod4.z.string().trim().min(1).max(160),
-  lead: import_zod4.z.string().trim().max(120).optional(),
-  category: import_zod4.z.string().trim().max(60).optional(),
-  scriptureOrSong: import_zod4.z.string().trim().max(160).optional(),
-  notes: import_zod4.z.string().trim().max(400).optional()
+var programOutlineItemSchema = import_zod5.z.object({
+  id: import_zod5.z.string().trim().min(1).max(80),
+  type: import_zod5.z.enum(["segment", "divider"]).optional().default("segment"),
+  time: import_zod5.z.string().trim().max(40).optional().default(""),
+  durationMinutes: import_zod5.z.number().finite().min(0).max(600).optional(),
+  title: import_zod5.z.string().trim().min(1).max(160),
+  lead: import_zod5.z.string().trim().max(120).optional(),
+  category: import_zod5.z.string().trim().max(60).optional(),
+  scriptureOrSong: import_zod5.z.string().trim().max(160).optional(),
+  notes: import_zod5.z.string().trim().max(400).optional()
 });
-var programOutlineAnnouncementSchema = import_zod4.z.object({
-  id: import_zod4.z.string().trim().min(1).max(80),
-  title: import_zod4.z.string().trim().max(120).optional().default(""),
-  detail: import_zod4.z.string().trim().max(400).optional().default("")
+var programOutlineAnnouncementSchema = import_zod5.z.object({
+  id: import_zod5.z.string().trim().min(1).max(80),
+  title: import_zod5.z.string().trim().max(120).optional().default(""),
+  detail: import_zod5.z.string().trim().max(400).optional().default("")
 });
-var programOutlineDisplayOptionsSchema = import_zod4.z.object({
-  showLogo: import_zod4.z.boolean().optional(),
-  showTimes: import_zod4.z.boolean().optional(),
-  showDurations: import_zod4.z.boolean().optional(),
-  showLeads: import_zod4.z.boolean().optional(),
-  showScriptureOrSong: import_zod4.z.boolean().optional(),
-  showBorderFrame: import_zod4.z.boolean().optional(),
-  showCheckinQr: import_zod4.z.boolean().optional(),
-  showAnnouncements: import_zod4.z.boolean().optional(),
-  showGivingInfo: import_zod4.z.boolean().optional(),
-  showFooterContact: import_zod4.z.boolean().optional()
+var programOutlineDisplayOptionsSchema = import_zod5.z.object({
+  showLogo: import_zod5.z.boolean().optional(),
+  showTimes: import_zod5.z.boolean().optional(),
+  showDurations: import_zod5.z.boolean().optional(),
+  showLeads: import_zod5.z.boolean().optional(),
+  showScriptureOrSong: import_zod5.z.boolean().optional(),
+  showBorderFrame: import_zod5.z.boolean().optional(),
+  showCheckinQr: import_zod5.z.boolean().optional(),
+  showAnnouncements: import_zod5.z.boolean().optional(),
+  showGivingInfo: import_zod5.z.boolean().optional(),
+  showFooterContact: import_zod5.z.boolean().optional()
 }).optional();
-var programOutlineWriteSchema = import_zod4.z.object({
-  serviceId: import_zod4.z.string().trim().max(120).nullable().optional(),
-  title: import_zod4.z.string().trim().min(1, "Program title is required.").max(180),
-  subtitle: import_zod4.z.string().trim().max(160).optional(),
-  theme: import_zod4.z.string().trim().max(200).optional(),
-  scriptureVerse: import_zod4.z.string().trim().max(200).optional(),
-  date: import_zod4.z.string().trim().max(32).optional(),
-  startTime: import_zod4.z.string().trim().max(20).optional(),
-  endTime: import_zod4.z.string().trim().max(20).optional(),
-  venue: import_zod4.z.string().trim().max(180).optional(),
-  officiatingMinister: import_zod4.z.string().trim().max(140).optional(),
-  templateId: import_zod4.z.enum([
+var programOutlineWriteSchema = import_zod5.z.object({
+  serviceId: import_zod5.z.string().trim().max(120).nullable().optional(),
+  title: import_zod5.z.string().trim().min(1, "Program title is required.").max(180),
+  subtitle: import_zod5.z.string().trim().max(160).optional(),
+  theme: import_zod5.z.string().trim().max(200).optional(),
+  scriptureVerse: import_zod5.z.string().trim().max(200).optional(),
+  date: import_zod5.z.string().trim().max(32).optional(),
+  startTime: import_zod5.z.string().trim().max(20).optional(),
+  endTime: import_zod5.z.string().trim().max(20).optional(),
+  venue: import_zod5.z.string().trim().max(180).optional(),
+  officiatingMinister: import_zod5.z.string().trim().max(140).optional(),
+  templateId: import_zod5.z.enum([
     "royal_navy",
     "ivory_classic",
     "ekklesphere_indigo",
@@ -30808,15 +32810,15 @@ var programOutlineWriteSchema = import_zod4.z.object({
     "burgundy_vespers",
     "midnight_worship"
   ]).optional(),
-  format: import_zod4.z.enum(["a4_portrait", "a5_card", "social_square", "story_vertical"]).optional(),
-  fontStyle: import_zod4.z.enum(["editorial_serif", "modern_sans"]).optional(),
-  items: import_zod4.z.array(programOutlineItemSchema).max(80).optional(),
-  announcements: import_zod4.z.array(programOutlineAnnouncementSchema).max(20).optional(),
-  givingNote: import_zod4.z.string().trim().max(400).optional(),
-  footerBlessing: import_zod4.z.string().trim().max(360).optional(),
-  contactLine: import_zod4.z.string().trim().max(220).optional(),
+  format: import_zod5.z.enum(["a4_portrait", "a5_card", "social_square", "story_vertical"]).optional(),
+  fontStyle: import_zod5.z.enum(["editorial_serif", "modern_sans"]).optional(),
+  items: import_zod5.z.array(programOutlineItemSchema).max(80).optional(),
+  announcements: import_zod5.z.array(programOutlineAnnouncementSchema).max(20).optional(),
+  givingNote: import_zod5.z.string().trim().max(400).optional(),
+  footerBlessing: import_zod5.z.string().trim().max(360).optional(),
+  contactLine: import_zod5.z.string().trim().max(220).optional(),
   displayOptions: programOutlineDisplayOptionsSchema,
-  status: import_zod4.z.enum(["draft", "ready", "archived"]).optional()
+  status: import_zod5.z.enum(["draft", "ready", "archived"]).optional()
 });
 app.get(
   "/api/program-outlines",
@@ -30908,18 +32910,18 @@ app.delete(
     }
   }
 );
-var calendarRecurrenceSchema = import_zod4.z.object({
-  frequency: import_zod4.z.enum(["none", "weekly", "monthly", "nth_weekday", "yearly"]).default("none"),
-  interval: import_zod4.z.number().int().min(1).max(52).optional(),
-  weekday: import_zod4.z.number().int().min(0).max(6).optional(),
-  ordinal: import_zod4.z.number().int().refine((v) => v === -1 || v >= 1 && v <= 4, "Ordinal must be 1\u20134 or -1 (Last).").optional(),
-  endDate: import_zod4.z.string().trim().max(16).optional(),
-  excludedDates: import_zod4.z.array(import_zod4.z.string().trim().max(16)).max(100).optional()
+var calendarRecurrenceSchema = import_zod5.z.object({
+  frequency: import_zod5.z.enum(["none", "weekly", "monthly", "nth_weekday", "yearly"]).default("none"),
+  interval: import_zod5.z.number().int().min(1).max(52).optional(),
+  weekday: import_zod5.z.number().int().min(0).max(6).optional(),
+  ordinal: import_zod5.z.number().int().refine((v) => v === -1 || v >= 1 && v <= 4, "Ordinal must be 1\u20134 or -1 (Last).").optional(),
+  endDate: import_zod5.z.string().trim().max(16).optional(),
+  excludedDates: import_zod5.z.array(import_zod5.z.string().trim().max(16)).max(100).optional()
 }).optional();
-var calendarActivityWriteSchema = import_zod4.z.object({
-  title: import_zod4.z.string().trim().min(1, "Activity title is required.").max(180),
-  description: import_zod4.z.string().trim().max(1e3).optional(),
-  category: import_zod4.z.enum([
+var calendarActivityWriteSchema = import_zod5.z.object({
+  title: import_zod5.z.string().trim().min(1, "Activity title is required.").max(180),
+  description: import_zod5.z.string().trim().max(1e3).optional(),
+  category: import_zod5.z.enum([
     "worship_service",
     "conference",
     "ministry_program",
@@ -30930,28 +32932,28 @@ var calendarActivityWriteSchema = import_zod4.z.object({
     "leadership",
     "giving_harvest"
   ]).optional(),
-  groupId: import_zod4.z.string().trim().max(120).nullable().optional(),
-  groupName: import_zod4.z.string().trim().max(120).nullable().optional(),
-  startDate: import_zod4.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD."),
-  endDate: import_zod4.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD.").optional(),
-  allDay: import_zod4.z.boolean().optional(),
-  startTime: import_zod4.z.string().trim().max(16).optional(),
-  endTime: import_zod4.z.string().trim().max(16).optional(),
-  venue: import_zod4.z.string().trim().max(180).optional(),
-  leadPerson: import_zod4.z.string().trim().max(140).optional(),
-  visibility: import_zod4.z.enum(["public", "members", "leaders"]).optional(),
-  status: import_zod4.z.enum(["planned", "confirmed", "cancelled"]).optional(),
+  groupId: import_zod5.z.string().trim().max(120).nullable().optional(),
+  groupName: import_zod5.z.string().trim().max(120).nullable().optional(),
+  startDate: import_zod5.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Start date must be YYYY-MM-DD."),
+  endDate: import_zod5.z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "End date must be YYYY-MM-DD.").optional(),
+  allDay: import_zod5.z.boolean().optional(),
+  startTime: import_zod5.z.string().trim().max(16).optional(),
+  endTime: import_zod5.z.string().trim().max(16).optional(),
+  venue: import_zod5.z.string().trim().max(180).optional(),
+  leadPerson: import_zod5.z.string().trim().max(140).optional(),
+  visibility: import_zod5.z.enum(["public", "members", "leaders"]).optional(),
+  status: import_zod5.z.enum(["planned", "confirmed", "cancelled"]).optional(),
   recurrence: calendarRecurrenceSchema,
-  linkedServiceId: import_zod4.z.string().trim().max(120).nullable().optional(),
-  linkedOutlineId: import_zod4.z.string().trim().max(120).nullable().optional()
+  linkedServiceId: import_zod5.z.string().trim().max(120).nullable().optional(),
+  linkedOutlineId: import_zod5.z.string().trim().max(120).nullable().optional()
 });
-var calendarBulkWriteSchema = import_zod4.z.object({
-  activities: import_zod4.z.array(calendarActivityWriteSchema).min(1).max(40)
+var calendarBulkWriteSchema = import_zod5.z.object({
+  activities: import_zod5.z.array(calendarActivityWriteSchema).min(1).max(40)
 });
-var calendarYearSettingsSchema = import_zod4.z.object({
-  themeTitle: import_zod4.z.string().trim().max(180).optional().default(""),
-  scriptureVerse: import_zod4.z.string().trim().max(260).optional(),
-  pastoralNote: import_zod4.z.string().trim().max(600).optional()
+var calendarYearSettingsSchema = import_zod5.z.object({
+  themeTitle: import_zod5.z.string().trim().max(180).optional().default(""),
+  scriptureVerse: import_zod5.z.string().trim().max(260).optional(),
+  pastoralNote: import_zod5.z.string().trim().max(600).optional()
 });
 function parseCalendarYear(raw) {
   const n = Number(raw);
@@ -31324,13 +33326,13 @@ app.post(
     });
   }
 );
-var createDonationSchema = import_zod4.z.object({
-  amountGhs: import_zod4.z.number().positive().max(1e6).optional(),
-  amountMinor: import_zod4.z.number().int().positive().max(1e8).optional(),
-  fundName: import_zod4.z.string().trim().min(1).max(100),
-  fundId: import_zod4.z.string().trim().max(100).optional(),
-  provider: import_zod4.z.enum(["MTN MoMo", "Telecel Cash", "Card", "Cash"]).optional().default("MTN MoMo"),
-  method: import_zod4.z.enum(["momo", "card", "cash", "bank"]).optional()
+var createDonationSchema = import_zod5.z.object({
+  amountGhs: import_zod5.z.number().positive().max(1e6).optional(),
+  amountMinor: import_zod5.z.number().int().positive().max(1e8).optional(),
+  fundName: import_zod5.z.string().trim().min(1).max(100),
+  fundId: import_zod5.z.string().trim().max(100).optional(),
+  provider: import_zod5.z.enum(["MTN MoMo", "Telecel Cash", "Card", "Cash"]).optional().default("MTN MoMo"),
+  method: import_zod5.z.enum(["momo", "card", "cash", "bank"]).optional()
 });
 app.get(
   "/api/donations",
@@ -31413,16 +33415,16 @@ app.post(
     }
   }
 );
-var PaystackInitializeSchema = import_zod4.z.object({
-  amountGhs: import_zod4.z.number().positive("Amount must be greater than zero."),
-  fundName: import_zod4.z.string().trim().min(1).max(120).default("Tithe"),
-  fundId: import_zod4.z.string().trim().max(120).optional(),
-  provider: import_zod4.z.enum(["MTN MoMo", "Telecel Cash", "Card"]).default("MTN MoMo"),
-  email: import_zod4.z.string().trim().email().optional(),
-  callbackUrl: import_zod4.z.string().trim().url().optional()
+var PaystackInitializeSchema = import_zod5.z.object({
+  amountGhs: import_zod5.z.number().positive("Amount must be greater than zero."),
+  fundName: import_zod5.z.string().trim().min(1).max(120).default("Tithe"),
+  fundId: import_zod5.z.string().trim().max(120).optional(),
+  provider: import_zod5.z.enum(["MTN MoMo", "Telecel Cash", "Card"]).default("MTN MoMo"),
+  email: import_zod5.z.string().trim().email().optional(),
+  callbackUrl: import_zod5.z.string().trim().url().optional()
 });
-var PaystackVerifySchema = import_zod4.z.object({
-  reference: import_zod4.z.string().trim().min(3, "Transaction reference is required.").max(140)
+var PaystackVerifySchema = import_zod5.z.object({
+  reference: import_zod5.z.string().trim().min(3, "Transaction reference is required.").max(140)
 });
 app.get(
   "/api/giving/paystack/config",
@@ -31648,40 +33650,40 @@ app.post(
     }
   }
 );
-var createFollowupSchema = import_zod4.z.object({
-  personId: import_zod4.z.string().trim().min(1, "Member ID is required"),
-  personName: import_zod4.z.string().trim().max(150).optional(),
-  personPhone: import_zod4.z.string().trim().max(40).optional(),
-  personEmail: import_zod4.z.string().trim().max(160).optional(),
-  groupName: import_zod4.z.string().trim().max(150).optional(),
-  reason: import_zod4.z.enum(["absent_2", "absent_3", "first_timer", "manual"]).default("manual"),
-  assignedToName: import_zod4.z.string().trim().max(150).optional(),
-  assignedToMemberId: import_zod4.z.string().trim().max(120).optional(),
-  assignedToRole: import_zod4.z.string().trim().max(120).optional(),
-  assignedToPhone: import_zod4.z.string().trim().max(40).optional(),
-  assignedToEmail: import_zod4.z.string().trim().max(160).optional(),
-  autoAssigned: import_zod4.z.boolean().optional(),
-  serviceEventId: import_zod4.z.string().trim().max(120).optional(),
-  serviceName: import_zod4.z.string().trim().max(200).optional(),
-  dueOn: import_zod4.z.string().trim().max(100).optional(),
-  notes: import_zod4.z.string().trim().max(1e3).optional()
+var createFollowupSchema = import_zod5.z.object({
+  personId: import_zod5.z.string().trim().min(1, "Member ID is required"),
+  personName: import_zod5.z.string().trim().max(150).optional(),
+  personPhone: import_zod5.z.string().trim().max(40).optional(),
+  personEmail: import_zod5.z.string().trim().max(160).optional(),
+  groupName: import_zod5.z.string().trim().max(150).optional(),
+  reason: import_zod5.z.enum(["absent_2", "absent_3", "first_timer", "manual"]).default("manual"),
+  assignedToName: import_zod5.z.string().trim().max(150).optional(),
+  assignedToMemberId: import_zod5.z.string().trim().max(120).optional(),
+  assignedToRole: import_zod5.z.string().trim().max(120).optional(),
+  assignedToPhone: import_zod5.z.string().trim().max(40).optional(),
+  assignedToEmail: import_zod5.z.string().trim().max(160).optional(),
+  autoAssigned: import_zod5.z.boolean().optional(),
+  serviceEventId: import_zod5.z.string().trim().max(120).optional(),
+  serviceName: import_zod5.z.string().trim().max(200).optional(),
+  dueOn: import_zod5.z.string().trim().max(100).optional(),
+  notes: import_zod5.z.string().trim().max(1e3).optional()
 });
-var autoAssignAbsenteesSchema = import_zod4.z.object({
-  unarrivedMemberIds: import_zod4.z.array(import_zod4.z.string().trim().min(1)).max(500).optional()
+var autoAssignAbsenteesSchema = import_zod5.z.object({
+  unarrivedMemberIds: import_zod5.z.array(import_zod5.z.string().trim().min(1)).max(500).optional()
 });
-var updateFollowupSchema = import_zod4.z.object({
-  status: import_zod4.z.enum(["open", "contacted", "resolved", "dismissed"]).optional(),
-  outcome: import_zod4.z.string().trim().max(500).optional(),
-  assignedToName: import_zod4.z.string().trim().max(150).optional(),
-  notes: import_zod4.z.string().trim().max(1e3).optional()
+var updateFollowupSchema = import_zod5.z.object({
+  status: import_zod5.z.enum(["open", "contacted", "resolved", "dismissed"]).optional(),
+  outcome: import_zod5.z.string().trim().max(500).optional(),
+  assignedToName: import_zod5.z.string().trim().max(150).optional(),
+  notes: import_zod5.z.string().trim().max(1e3).optional()
 });
-var runAbsenceSweepSchema = import_zod4.z.object({
-  eventId: import_zod4.z.string().trim().max(120).optional(),
-  force: import_zod4.z.boolean().optional()
+var runAbsenceSweepSchema = import_zod5.z.object({
+  eventId: import_zod5.z.string().trim().max(120).optional(),
+  force: import_zod5.z.boolean().optional()
 });
-var sendLeaderRemindersSchema = import_zod4.z.object({
-  taskId: import_zod4.z.string().trim().max(120).optional(),
-  leaderName: import_zod4.z.string().trim().max(160).optional()
+var sendLeaderRemindersSchema = import_zod5.z.object({
+  taskId: import_zod5.z.string().trim().max(120).optional(),
+  leaderName: import_zod5.z.string().trim().max(160).optional()
 });
 app.get(
   "/api/followup-tasks",
@@ -31992,11 +33994,11 @@ app.get(
     }
   }
 );
-var updateConsentsSchema = import_zod4.z.object({
-  autoCheckin: import_zod4.z.boolean(),
-  push: import_zod4.z.boolean(),
-  sms: import_zod4.z.boolean(),
-  email: import_zod4.z.boolean()
+var updateConsentsSchema = import_zod5.z.object({
+  autoCheckin: import_zod5.z.boolean(),
+  push: import_zod5.z.boolean(),
+  sms: import_zod5.z.boolean(),
+  email: import_zod5.z.boolean()
 });
 app.get(
   "/api/consents/me",
@@ -32048,10 +34050,10 @@ app.put(
     }
   }
 );
-var updateRsvpSchema = import_zod4.z.object({
-  eventTitle: import_zod4.z.string().trim().min(1, "Event title is required").max(200),
-  eventId: import_zod4.z.string().trim().max(120).optional(),
-  attending: import_zod4.z.boolean()
+var updateRsvpSchema = import_zod5.z.object({
+  eventTitle: import_zod5.z.string().trim().min(1, "Event title is required").max(200),
+  eventId: import_zod5.z.string().trim().max(120).optional(),
+  attending: import_zod5.z.boolean()
 });
 app.get(
   "/api/rsvps/me",
@@ -32098,9 +34100,9 @@ app.put(
     }
   }
 );
-var memberDataRequestSchema = import_zod4.z.object({
-  requestType: import_zod4.z.enum(["export", "deletion"]),
-  reason: import_zod4.z.string().trim().max(500).optional()
+var memberDataRequestSchema = import_zod5.z.object({
+  requestType: import_zod5.z.enum(["export", "deletion"]),
+  reason: import_zod5.z.string().trim().max(500).optional()
 });
 app.post(
   "/api/data-requests/me",
@@ -32131,13 +34133,13 @@ app.post(
     }
   }
 );
-var createStaffSchema = import_zod4.z.object({
-  fullName: import_zod4.z.string().trim().min(2, "Full name is required").max(150),
-  email: import_zod4.z.string().trim().email("Valid email address is required"),
-  phone: import_zod4.z.string().trim().max(40).optional(),
-  role: import_zod4.z.enum(["admin", "pastor", "usher", "group_leader", "finance", "super_admin"]),
-  designation: import_zod4.z.string().trim().max(120).optional(),
-  password: import_zod4.z.string().min(8, "Password must be at least 8 characters").optional()
+var createStaffSchema = import_zod5.z.object({
+  fullName: import_zod5.z.string().trim().min(2, "Full name is required").max(150),
+  email: import_zod5.z.string().trim().email("Valid email address is required"),
+  phone: import_zod5.z.string().trim().max(40).optional(),
+  role: import_zod5.z.enum(["admin", "pastor", "usher", "group_leader", "finance", "super_admin"]),
+  designation: import_zod5.z.string().trim().max(120).optional(),
+  password: import_zod5.z.string().min(8, "Password must be at least 8 characters").optional()
 });
 app.get(
   "/api/staff",
@@ -32193,17 +34195,17 @@ app.post(
     }
   }
 );
-var optionalTrimmedText = (maxLen) => import_zod4.z.preprocess(
+var optionalTrimmedText = (maxLen) => import_zod5.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod4.z.string().trim().max(maxLen).optional()
+  import_zod5.z.string().trim().max(maxLen).optional()
 );
-var optionalEmailField = import_zod4.z.preprocess(
+var optionalEmailField = import_zod5.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod4.z.string().trim().email("Valid email address is required").optional()
+  import_zod5.z.string().trim().email("Valid email address is required").optional()
 );
-var optionalPasswordField = import_zod4.z.preprocess(
+var optionalPasswordField = import_zod5.z.preprocess(
   (val) => typeof val === "string" && val.trim() === "" ? void 0 : val,
-  import_zod4.z.string().min(8, "Password must be at least 8 characters").optional()
+  import_zod5.z.string().min(8, "Password must be at least 8 characters").optional()
 );
 var USER_ROLES_ENUM = [
   "member",
@@ -32214,29 +34216,29 @@ var USER_ROLES_ENUM = [
   "admin",
   "super_admin"
 ];
-var optionalClearableEmailField = import_zod4.z.preprocess(
+var optionalClearableEmailField = import_zod5.z.preprocess(
   (val) => typeof val === "string" ? val.trim() : val,
-  import_zod4.z.union([import_zod4.z.literal(""), import_zod4.z.string().email("Valid email address is required")]).optional()
+  import_zod5.z.union([import_zod5.z.literal(""), import_zod5.z.string().email("Valid email address is required")]).optional()
 );
-var manageUserCredentialsSchema = import_zod4.z.object({
+var manageUserCredentialsSchema = import_zod5.z.object({
   credentialId: optionalTrimmedText(120),
   memberId: optionalTrimmedText(120),
   fullName: optionalTrimmedText(150),
   email: optionalEmailField,
   phone: optionalTrimmedText(40),
-  role: import_zod4.z.enum(USER_ROLES_ENUM).default("member"),
+  role: import_zod5.z.enum(USER_ROLES_ENUM).default("member"),
   designation: optionalTrimmedText(120),
   password: optionalPasswordField,
-  requirePasswordChange: import_zod4.z.boolean().optional()
+  requirePasswordChange: import_zod5.z.boolean().optional()
 }).refine((data) => Boolean(data.credentialId || data.memberId || data.email || data.phone), {
   message: "Select an enrolled member/user or provide an email address or phone number."
 });
-var updateUserAccountSchema = import_zod4.z.object({
+var updateUserAccountSchema = import_zod5.z.object({
   fullName: optionalTrimmedText(150),
   email: optionalClearableEmailField,
-  phone: import_zod4.z.string().trim().max(40).optional(),
-  role: import_zod4.z.enum(USER_ROLES_ENUM).optional(),
-  status: import_zod4.z.enum(["active", "suspended"]).optional(),
+  phone: import_zod5.z.string().trim().max(40).optional(),
+  role: import_zod5.z.enum(USER_ROLES_ENUM).optional(),
+  status: import_zod5.z.enum(["active", "suspended"]).optional(),
   designation: optionalTrimmedText(120)
 }).refine(
   (data) => Boolean(
@@ -32309,13 +34311,13 @@ app.post(
   }
 );
 var DEFAULT_PILOT_SMS_TEMPLATE = "Hello {{firstName}}, welcome to the {{churchName}} app pilot! Sign in at {{appUrl}} with Username/Phone: {{username}} and Temp Password: {{password}}. Please change your password after signing in.";
-var PilotCredentialSmsSchema = import_zod4.z.object({
-  audience: import_zod4.z.enum(["all_temp_password", "temp_and_unprovisioned", "selected"]).optional().default("all_temp_password"),
-  userIds: import_zod4.z.array(import_zod4.z.string().trim().min(1).max(120)).max(500).optional(),
-  autoProvisionMissing: import_zod4.z.boolean().optional().default(true),
-  resetActivePasswords: import_zod4.z.boolean().optional().default(false),
-  messageTemplate: import_zod4.z.string().trim().min(10).max(480).optional(),
-  appUrl: import_zod4.z.string().trim().max(300).refine(
+var PilotCredentialSmsSchema = import_zod5.z.object({
+  audience: import_zod5.z.enum(["all_temp_password", "temp_and_unprovisioned", "selected"]).optional().default("all_temp_password"),
+  userIds: import_zod5.z.array(import_zod5.z.string().trim().min(1).max(120)).max(500).optional(),
+  autoProvisionMissing: import_zod5.z.boolean().optional().default(true),
+  resetActivePasswords: import_zod5.z.boolean().optional().default(false),
+  messageTemplate: import_zod5.z.string().trim().min(10).max(480).optional(),
+  appUrl: import_zod5.z.string().trim().max(300).refine(
     (v) => v === "" || /^https?:\/\/[^\s/$.?#].[^\s]*$/i.test(v),
     "App URL must be a valid http:// or https:// web address."
   ).optional()
@@ -32762,7 +34764,7 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(import_express4.default.static(import_path.default.join(__dirname, "dist")));
+    app.use(import_express5.default.static(import_path.default.join(__dirname, "dist")));
     app.get("*", (_req, res) => {
       res.sendFile(import_path.default.join(__dirname, "dist", "index.html"));
     });

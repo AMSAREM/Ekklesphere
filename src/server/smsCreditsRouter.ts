@@ -256,6 +256,25 @@ const resolveUnknownSchema = z.object({
   note: z.string().trim().min(3, 'Resolution note is required').max(400),
 });
 
+const momoPoolOrderSchema = z.object({
+  bundleId: z.string().trim().min(1, 'Select an SMS bundle.').max(120),
+  momoSenderPhone: z.string().trim().max(32).optional(),
+  momoReference: z.string().trim().min(4, 'Enter the Mobile Money transaction ID or reference.').max(120),
+  note: z.string().trim().max(280).optional(),
+  idempotencyKey: z.string().trim().min(8, 'Unique request key is required').max(140),
+});
+
+const momoSettingsSchema = z.object({
+  momoNumber: z.string().trim().min(7, 'Enter a valid Mobile Money number.').max(32).optional(),
+  momoNetwork: z.string().trim().min(2).max(60).optional(),
+  momoAccountName: z.string().trim().min(2).max(120).optional(),
+  instructions: z.string().trim().max(400).optional(),
+});
+
+const momoReviewSchema = z.object({
+  note: z.string().trim().max(300).optional(),
+});
+
 async function verifyAndSettleOrder(params: {
   orgId: string;
   reference: string;
@@ -1103,6 +1122,181 @@ export function createSmsCreditsRouter(options?: {
           note: parsed.data.note,
         });
         return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  // =========================================================================
+  // DIRECT MOBILE MONEY POOL PURCHASES (Churches pay Creator MoMo 0551187045)
+  // Works even when a church's SMS pool balance is 0.
+  // =========================================================================
+  router.get('/reseller-payment-info', requireUser, async (_req: Request, res: Response) => {
+    try {
+      const settings = await smsCreditsStore.getResellerPaymentSettings();
+      return res.status(200).json({ settings });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  router.get(
+    '/pool-orders/momo',
+    requireUser,
+    enforceOrganizationScope,
+    async (req: Request, res: Response) => {
+      try {
+        const orgId = getOrgId(req);
+        const orders = await smsCreditsStore.listMomoPoolOrders({ organizationId: orgId });
+        return res.status(200).json({ orders });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/pool-orders/momo',
+    requireUser,
+    enforceOrganizationScope,
+    async (req: Request, res: Response) => {
+      try {
+        const role = String(req.user?.role || '').toLowerCase();
+        const isAllowed =
+          isCreatorClaim(req.user) ||
+          ['admin', 'pastor', 'finance', 'super_admin', 'creator'].includes(role);
+        if (!isAllowed) {
+          return res.status(403).json({
+            error: 'forbidden',
+            message: 'Only church admins, pastors, or finance officers can submit SMS pool payments.',
+          });
+        }
+
+        const parsed = momoPoolOrderSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Invalid Mobile Money payment details.',
+          });
+        }
+
+        const orgId = getOrgId(req);
+        let organizationName: string | null = null;
+        try {
+          const settingsRes = await platformStore.getSystemSettings(orgId);
+          organizationName = settingsRes?.settings?.churchName || null;
+        } catch {
+          organizationName = null;
+        }
+
+        const result = await smsCreditsStore.createMomoPoolOrder({
+          orgId,
+          organizationName,
+          requestedByUserId: getUserId(req),
+          requestedByName: req.user?.name || null,
+          requestedByEmail: req.user?.email || null,
+          bundleId: parsed.data.bundleId,
+          momoSenderPhone: parsed.data.momoSenderPhone || null,
+          momoReference: parsed.data.momoReference,
+          note: parsed.data.note || null,
+          idempotencyKey: parsed.data.idempotencyKey,
+        });
+
+        return res.status(result.duplicate ? 200 : 201).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  router.patch(
+    '/admin/reseller-payment-info',
+    requireCreatorAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = momoSettingsSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Invalid Mobile Money settings.',
+          });
+        }
+        const settings = await smsCreditsStore.updateResellerPaymentSettings(parsed.data);
+        return res.status(200).json({ settings });
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  router.get('/admin/momo-orders', requireCreatorAuth, async (req: Request, res: Response) => {
+    try {
+      const orgFilter =
+        typeof req.query?.organizationId === 'string' && req.query.organizationId.trim()
+          ? req.query.organizationId.trim().toLowerCase()
+          : undefined;
+      const statusFilter =
+        req.query?.status === 'pending' || req.query?.status === 'paid' || req.query?.status === 'failed'
+          ? req.query.status
+          : undefined;
+      const [orders, settings] = await Promise.all([
+        smsCreditsStore.listMomoPoolOrders({
+          organizationId: orgFilter,
+          status: statusFilter,
+        }),
+        smsCreditsStore.getResellerPaymentSettings(),
+      ]);
+      return res.status(200).json({ orders, settings });
+    } catch (err) {
+      return handleError(res, err);
+    }
+  });
+
+  router.post(
+    '/admin/momo-orders/:reference/approve',
+    requireCreatorAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = momoReviewSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Invalid approval payload.',
+          });
+        }
+        const reference = String(req.params.reference || '').trim();
+        const result = await smsCreditsStore.approveMomoPoolOrder({
+          reference,
+          actorId: getUserId(req),
+          reviewNote: parsed.data.note || null,
+        });
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(res, err);
+      }
+    }
+  );
+
+  router.post(
+    '/admin/momo-orders/:reference/reject',
+    requireCreatorAuth,
+    async (req: Request, res: Response) => {
+      try {
+        const parsed = momoReviewSchema.safeParse(req.body || {});
+        if (!parsed.success) {
+          return res.status(400).json({
+            error: 'validation_error',
+            message: parsed.error.issues[0]?.message || 'Invalid rejection payload.',
+          });
+        }
+        const reference = String(req.params.reference || '').trim();
+        const order = await smsCreditsStore.rejectMomoPoolOrder({
+          reference,
+          actorId: getUserId(req),
+          reviewNote: parsed.data.note || null,
+        });
+        return res.status(200).json({ order });
       } catch (err) {
         return handleError(res, err);
       }

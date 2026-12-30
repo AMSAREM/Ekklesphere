@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import {
   completeSupabaseOAuthCallback,
   ensureSupabaseBrowserClient,
@@ -698,6 +698,8 @@ interface EkklesphereContextType {
   refreshAuditLogs: () => Promise<void>;
   toastMessage: string | null;
   showToast: (msg: string) => void;
+  isFocusShieldActive: boolean;
+  setFocusShieldActive: (active: boolean) => void;
 
   // Platform View Navigation
   viewMode: AppViewMode;
@@ -2709,13 +2711,24 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [isFocusShieldActive, setIsFocusShieldActive] = useState(false);
+  const focusShieldRef = useRef(false);
 
-  const showToast = (msg: string) => {
+  const setFocusShieldActive = useCallback((active: boolean) => {
+    focusShieldRef.current = active;
+    setIsFocusShieldActive(active);
+    if (active) {
+      setToastMessage(null);
+    }
+  }, []);
+
+  const showToast = useCallback((msg: string) => {
+    if (focusShieldRef.current) return;
     setToastMessage(msg);
     setTimeout(() => {
       setToastMessage((current) => (current === msg ? null : current));
     }, 2800);
-  };
+  }, []);
 
   // Synchronize document classes and localStorage whenever theme changes
   useEffect(() => {
@@ -6840,6 +6853,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       refreshAuditLogs,
       toastMessage,
       showToast,
+      isFocusShieldActive,
+      setFocusShieldActive,
       viewMode,
       setViewMode,
       tenants,
@@ -6923,6 +6938,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       churchWallPosts,
       auditLogs,
       toastMessage,
+      isFocusShieldActive,
+      setFocusShieldActive,
       viewMode,
       tenants,
       licenses,

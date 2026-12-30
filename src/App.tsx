@@ -30,6 +30,7 @@ const EkklesphereMain: React.FC = () => {
     activePortal,
     isVerifyingSession,
     toastMessage,
+    isFocusShieldActive,
     viewMode,
     isChangePasswordModalOpen,
     setIsChangePasswordModalOpen,
@@ -180,7 +181,7 @@ const EkklesphereMain: React.FC = () => {
       {currentUser && <AppHeader />}
 
       {/* Reminder banner when signed in with temporary onboarding password */}
-      {currentUser?.mustChangePassword && !isChangePasswordModalOpen && (
+      {currentUser?.mustChangePassword && !isChangePasswordModalOpen && !isFocusShieldActive && (
         <div className="w-full bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 px-4 py-2.5">
           <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
             <span>
@@ -218,7 +219,7 @@ const EkklesphereMain: React.FC = () => {
       )}
 
       {/* Global Toast Notification */}
-      {toastMessage && (
+      {toastMessage && !isFocusShieldActive && (
         <div
           role="status"
           aria-live="polite"

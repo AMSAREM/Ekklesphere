@@ -14,7 +14,49 @@ export type SmsLedgerEntryType =
   | 'manual_reversal'
   | 'send_debit'
   | 'send_refund'
-  | 'unknown_resolve_refund';
+  | 'unknown_resolve_refund'
+  | 'broadcast_debit'
+  | 'broadcast_refund';
+
+export const DEFAULT_RESELLER_MOMO_NUMBER = '0551187045';
+export const DEFAULT_RESELLER_MOMO_NETWORK = 'MTN MoMo';
+export const DEFAULT_RESELLER_MOMO_ACCOUNT_NAME = 'Ekklesphere SMS Credits';
+
+export interface SmsResellerPaymentSettings {
+  momoNumber: string;
+  momoNetwork: string;
+  momoAccountName: string;
+  instructions?: string;
+  updatedAt?: string;
+}
+
+export interface SmsMomoPoolOrder {
+  id: string;
+  organizationId: string;
+  organizationName?: string | null;
+  requestedByUserId: string;
+  requestedByName?: string | null;
+  requestedByEmail?: string | null;
+  bundleId: string;
+  bundleCode: string;
+  bundleName: string;
+  credits: number;
+  amountMinor: number;
+  currency: string;
+  reference: string;
+  idempotencyKey: string;
+  momoNumberSentTo: string;
+  momoNetwork: string;
+  momoSenderPhone?: string | null;
+  momoReference: string;
+  note?: string | null;
+  status: 'pending' | 'paid' | 'failed';
+  reviewNote?: string | null;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface SmsSegmentEstimate {
   encoding: SmsEncoding;

@@ -46,7 +46,10 @@ import { requireActiveLicense } from './src/server/licenseMiddleware.ts';
 import { consoleRouter } from './src/server/consoleRouter.ts';
 import { createSmsCreditsRouter } from './src/server/smsCreditsRouter.ts';
 import { createFinanceRouter } from './src/server/financeRouter.ts';
+import { createPrayerRouter } from './src/server/prayerRouter.ts';
 import { financeStore } from './src/server/financeStore.ts';
+import { smsCreditsStore } from './src/server/smsCreditsStore.ts';
+import { DEFAULT_RESELLER_MOMO_NUMBER } from './src/shared/smsCredits.ts';
 import { churchWallStore } from './src/server/churchWallStore.ts';
 import { programOutlinesStore } from './src/server/programOutlinesStore.ts';
 import { annualCalendarStore } from './src/server/annualCalendarStore.ts';
@@ -132,6 +135,9 @@ app.use('/api/sms-credits', createSmsCreditsRouter());
 
 // Mount Church Finance & Stewardship API (/api/finance/*)
 app.use('/api/finance', createFinanceRouter());
+
+// Mount Member Prayer Booth & Prayer Closet API (/api/prayer/*)
+app.use('/api/prayer', createPrayerRouter());
 
 export function getClientIpKey(req: Request): string {
   try {
@@ -2431,14 +2437,21 @@ app.get(
   requireActiveLicense,
   async (req: Request, res: Response) => {
     const baseStatus = getCommunicationGatewayStatus();
-    const tenantSummary = await platformStore.getTenantGatewayConfigSummary(req.organizationId!);
+    const [tenantSummary, platformArkesel] = await Promise.all([
+      platformStore.getTenantGatewayConfigSummary(req.organizationId!),
+      platformStore.getResolvedPlatformArkeselConfig().catch(() => null),
+    ]);
     const isAdminOrFinance = ['admin', 'finance', 'super_admin', 'creator'].includes(req.user!.role);
+    const hasPlatformResellerArkesel = Boolean(
+      platformArkesel?.apiKey &&
+        (platformArkesel.source === 'platform_saved' || platformArkesel.source === 'platform_env')
+    );
 
     return res.status(200).json({
       success: true,
       ...baseStatus,
-      arkeselConfigured: tenantSummary.arkeselConfigured,
-      arkeselSource: tenantSummary.arkeselSource,
+      arkeselConfigured: hasPlatformResellerArkesel || tenantSummary.arkeselConfigured,
+      arkeselSource: hasPlatformResellerArkesel ? platformArkesel!.source : tenantSummary.arkeselSource,
       arkeselKeyMasked: isAdminOrFinance ? tenantSummary.arkeselKeyMasked : null,
       resendConfigured: tenantSummary.resendConfigured,
       resendSource: tenantSummary.resendSource,
@@ -2467,12 +2480,26 @@ app.post(
 
     try {
       const orgId = req.organizationId!;
-      const [orgMembers, settingsRes, resolvedArkesel, resolvedResend] = await Promise.all([
-        platformStore.getMembers(orgId),
-        platformStore.getSystemSettings(orgId),
-        platformStore.getResolvedArkeselApiKey(orgId),
-        platformStore.getResolvedResendApiKey(orgId),
-      ]);
+      const [orgMembers, settingsRes, platformArkesel, tenantArkesel, resolvedResend] =
+        await Promise.all([
+          platformStore.getMembers(orgId),
+          platformStore.getSystemSettings(orgId),
+          platformStore.getResolvedPlatformArkeselConfig().catch(() => ({
+            apiKey: '',
+            source: 'none' as const,
+            senderId: 'EKKLESPHERE',
+          })),
+          platformStore.getResolvedArkeselApiKey(orgId),
+          platformStore.getResolvedResendApiKey(orgId),
+        ]);
+      // Always prefer the Creator's reseller Arkesel API key for church broadcasts / service notices
+      const usingCreatorResellerKey = Boolean(
+        platformArkesel?.apiKey &&
+          (platformArkesel.source === 'platform_saved' || platformArkesel.source === 'platform_env')
+      );
+      const resolvedArkesel = usingCreatorResellerKey
+        ? { apiKey: platformArkesel.apiKey, source: platformArkesel.source }
+        : tenantArkesel;
       const settings = settingsRes.settings;
       const threshold = Math.max(1, Number(settings.absenteeThresholdServices) || 2);
       const audience = parsed.data.audience.trim();
@@ -2521,6 +2548,59 @@ app.post(
             phone: String(m.phoneE164 || m.phoneNumber || '').trim(),
           }))
           .filter((item) => Boolean(item.phone));
+
+        const broadcastRef = `svc_sms_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+
+        // Estimate credits upfront and debit from the church's SMS pool when using the Creator's Arkesel API
+        let preDebitedCredits = 0;
+        let poolSummaryAfter: any = null;
+        if (usingCreatorResellerKey && recipientsWithPhones.length > 0) {
+          for (const { member } of recipientsWithPhones) {
+            const firstName =
+              String(member.firstName || '').trim() ||
+              String(member.lastName || '').trim() ||
+              'Friend';
+            const fullName =
+              `${String(member.firstName || '').trim()} ${String(member.lastName || '').trim()}`.trim() ||
+              firstName;
+            const pSubj = interpolateBroadcastTemplate(orgSubject, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName,
+            });
+            const pBody = interpolateBroadcastTemplate(orgBody, {
+              churchName: orgDisplayName,
+              contactPhone: orgContactPhone,
+              firstName,
+              fullName,
+            });
+            const smsText = pSubj && !pBody.startsWith(pSubj) ? `${pSubj}: ${pBody}` : pBody;
+            preDebitedCredits += estimateSmsCredits(smsText, 1);
+          }
+
+          try {
+            const debited = await smsCreditsStore.debitPoolForBroadcast({
+              orgId,
+              actorId: req.user?.id || 'system',
+              credits: preDebitedCredits,
+              reference: broadcastRef,
+              reason: `Service/Broadcast SMS: ${(orgSubject || 'Church Notice').slice(0, 80)} (${recipientsWithPhones.length} recipient${recipientsWithPhones.length === 1 ? '' : 's'})`,
+            });
+            poolSummaryAfter = debited.pool;
+          } catch (poolErr: any) {
+            return res.status(poolErr?.status || 402).json({
+              success: false,
+              error: 'insufficient_sms_pool',
+              channel: 'sms',
+              provider: 'Arkesel SMS (Creator Reseller)',
+              matchedMembersCount: targetMembers.length,
+              message:
+                poolErr?.message ||
+                `Insufficient SMS pool credits. Top up by paying to Mobile Money ${DEFAULT_RESELLER_MOMO_NUMBER} in SMS Credits.`,
+            });
+          }
+        }
 
         if (needsPerRecipientPersonalization && recipientsWithPhones.length > 0) {
           let totalSent = 0;
@@ -2575,6 +2655,17 @@ app.post(
             }
           }
 
+          // Refund any unused pre-debited credits (failed/invalid recipients)
+          if (usingCreatorResellerKey && preDebitedCredits > totalCredits) {
+            poolSummaryAfter = await smsCreditsStore.refundPoolForBroadcast({
+              orgId,
+              actorId: req.user?.id || 'system',
+              credits: preDebitedCredits - totalCredits,
+              reference: broadcastRef,
+              reason: `Refund unused SMS credits for ${broadcastRef}`,
+            });
+          }
+
           if (!anyOk) {
             return res.status(firstFailureStatus).json({
               success: false,
@@ -2582,6 +2673,7 @@ app.post(
               channel: 'sms',
               provider: 'Arkesel SMS',
               matchedMembersCount: targetMembers.length,
+              pool: poolSummaryAfter,
               message: firstFailureMsg || 'SMS delivery failed.',
             });
           }
@@ -2612,6 +2704,9 @@ app.post(
             success: true,
             channel: 'sms',
             provider: 'Arkesel SMS',
+            keySource: resolvedArkesel.source,
+            creditsUsed: totalCredits,
+            pool: poolSummaryAfter,
             sentCount: totalSent,
             matchedMembersCount: targetMembers.length,
             message: lastMessage || `Sent personalized SMS to ${totalSent} recipient(s).`,
@@ -2628,6 +2723,21 @@ app.post(
           message: smsText,
         });
 
+        const actualCreditsUsed = smsResult.ok
+          ? estimateSmsCredits(smsText, smsResult.sentCount)
+          : 0;
+        if (usingCreatorResellerKey && preDebitedCredits > actualCreditsUsed) {
+          poolSummaryAfter = await smsCreditsStore.refundPoolForBroadcast({
+            orgId,
+            actorId: req.user?.id || 'system',
+            credits: preDebitedCredits - actualCreditsUsed,
+            reference: broadcastRef,
+            reason: smsResult.ok
+              ? `Refund partial unused SMS credits for ${broadcastRef}`
+              : `Full refund after failed Arkesel send (${broadcastRef})`,
+          });
+        }
+
         if (!smsResult.ok) {
           return res.status(smsResult.configured ? 502 : 400).json({
             success: false,
@@ -2635,6 +2745,7 @@ app.post(
             channel: 'sms',
             provider: smsResult.provider,
             matchedMembersCount: targetMembers.length,
+            pool: poolSummaryAfter,
             message: smsResult.message,
           });
         }
@@ -2654,7 +2765,7 @@ app.post(
             audience,
             subject: orgSubject,
             messagePreview: smsText.slice(0, 140),
-            creditsUsed: estimateSmsCredits(smsText, smsResult.sentCount),
+            creditsUsed: actualCreditsUsed,
             sentCount: smsResult.sentCount,
             invalidCount: smsResult.invalidCount,
           },
@@ -2665,6 +2776,9 @@ app.post(
           success: true,
           channel: 'sms',
           provider: 'Arkesel SMS',
+          keySource: resolvedArkesel.source,
+          creditsUsed: actualCreditsUsed,
+          pool: poolSummaryAfter,
           sentCount: smsResult.sentCount,
           matchedMembersCount: targetMembers.length,
           message: smsResult.message,

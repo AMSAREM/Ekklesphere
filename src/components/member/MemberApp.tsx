@@ -93,6 +93,7 @@ import {
   downloadIncomeReceiptPdf,
   downloadMemberStatementPdf,
 } from '../../utils/financeExports';
+import { PrayerClosetWorkspace } from '../prayer/PrayerClosetWorkspace';
 
 const PRIMARY_CAMPUS_SITE_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -152,8 +153,8 @@ export const MemberApp: React.FC = () => {
     resolveFollowupTask,
   } = useEkklesphere();
 
-  const [activeTab, setActiveTab] = useState<'home' | 'events' | 'give' | 'me'>('home');
-  usePageSeo(getMemberTabSeo(activeTab, systemSettings.churchName));
+  const [activeTab, setActiveTab] = useState<'home' | 'events' | 'give' | 'me' | 'pray'>('home');
+  usePageSeo(getMemberTabSeo(activeTab === 'pray' ? 'home' : activeTab, systemSettings.churchName));
   const [acknowledgingTaskId, setAcknowledgingTaskId] = useState<string | null>(null);
   const [isQrSheetOpen, setIsQrSheetOpen] = useState(false);
   const [qrInitialMode, setQrInitialMode] = useState<'scanner' | 'my_code'>('scanner');
@@ -2280,6 +2281,33 @@ export const MemberApp: React.FC = () => {
           </div>
         </div>
 
+        {/* Prayer Booth & Prayer Closet Sanctuary Entry Card */}
+        <button
+          type="button"
+          onClick={() => setActiveTab('pray')}
+          className="w-full text-left bg-[#EFEDFF] dark:bg-[#232050] border border-[#CBC6F7] dark:border-[#3B3B72] rounded-3xl p-5 flex items-center justify-between gap-4 hover:opacity-95 transition-opacity cursor-pointer"
+        >
+          <div className="flex items-start gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#6D5CF2] text-white flex items-center justify-center shrink-0">
+              <Sparkles className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#6D5CF2] dark:text-[#9D90FF]">
+                Daily Devotional &amp; Focus Timer
+              </div>
+              <h3 className="text-base font-bold text-[#1D1B3A] dark:text-[#F2F2FA] mt-0.5">
+                Enter Prayer Closet
+              </h3>
+              <p className="text-xs text-[#5B5F7A] dark:text-[#A9ACC8] mt-0.5 leading-relaxed">
+                Private prayer journal, guided ACTS focus timer, answered testimonies, and anonymous church prayer wall.
+              </p>
+            </div>
+          </div>
+          <span className="shrink-0 min-h-[40px] px-3.5 rounded-xl bg-white dark:bg-[#1D1D3D] text-[#6D5CF2] dark:text-[#F2F2FA] text-xs font-bold inline-flex items-center">
+            Open
+          </span>
+        </button>
+
         {/* My Ministry & Cell Group Connection Card */}
         <div className="bg-white dark:bg-[#1C1C3C] border border-[#E3E5F2] dark:border-[#2D2D55] rounded-3xl p-5 shadow-sm space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -3421,7 +3449,7 @@ export const MemberApp: React.FC = () => {
 
   return (
     <main className="relative max-w-[1360px] w-[calc(100%-12px)] sm:w-[calc(100%-24px)] lg:w-[calc(100%-32px)] mx-auto my-1.5 sm:my-3 lg:my-4 bg-[#F6F7FC] dark:bg-[#14142E] rounded-2xl sm:rounded-3xl lg:rounded-[36px] pt-4 sm:pt-6 pb-24 sm:pb-28 lg:pb-8 px-3 sm:px-6 lg:pl-[88px] lg:pr-8 shadow-lg lg:shadow-[0_20px_60px_rgba(60,50,140,0.12)] border border-[#E9EBF5] dark:border-[#2D2D55] min-h-[calc(100dvh-76px)] min-w-0 overflow-x-clip transition-colors duration-150">
-      {/* Navigation Bar - Responsive Floating Dock on Mobile & Signature Left Tab on Desktop */}
+      {/* Navigation Bar - Responsive 5-Button Floating Dock on Mobile & Left Rail on Desktop */}
       <aside
         aria-label="Member Navigation"
         className="fixed z-50 bottom-2 sm:bottom-4 left-1/2 -translate-x-1/2 lg:translate-x-0 lg:bottom-auto lg:top-20 lg:left-0 w-[calc(100%-16px)] max-w-md lg:w-[64px] bg-[#6D5CF2]/95 dark:bg-[#5E4EE0]/95 backdrop-blur-md rounded-2xl sm:rounded-full lg:rounded-r-[28px] lg:rounded-l-none grid grid-cols-5 lg:flex lg:flex-col items-center justify-items-center sm:justify-center lg:justify-start gap-1 sm:gap-2 lg:gap-2.5 px-2 py-1.5 sm:px-4 sm:py-2 lg:py-5 lg:px-0 pb-[max(0.375rem,env(safe-area-inset-bottom))] lg:pb-5 shadow-[0_12px_36px_rgba(40,30,120,0.35)] lg:shadow-[0_12px_32px_rgba(40,30,120,0.25)] border border-white/20 lg:border-none transition-colors duration-150 select-none touch-manipulation"
@@ -3429,11 +3457,12 @@ export const MemberApp: React.FC = () => {
         {/* 1. Home */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
+            type="button"
             onClick={() => setActiveTab('home')}
             aria-label="Home"
-            aria-current={activeTab === 'home' && !isQrSheetOpen ? 'page' : undefined}
+            aria-current={activeTab === 'home' ? 'page' : undefined}
             className={`w-full max-w-[56px] min-w-0 min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
-              activeTab === 'home' && !isQrSheetOpen
+              activeTab === 'home'
                 ? 'bg-white text-[#6D5CF2] shadow-[0_4px_12px_rgba(40,30,120,0.25)] font-bold'
                 : 'text-white/80 hover:text-white hover:bg-white/15'
             }`}
@@ -3449,6 +3478,7 @@ export const MemberApp: React.FC = () => {
         {/* 2. Services & Events */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
+            type="button"
             onClick={() => setActiveTab('events')}
             aria-label="Events"
             aria-current={activeTab === 'events' ? 'page' : undefined}
@@ -3466,9 +3496,31 @@ export const MemberApp: React.FC = () => {
           </span>
         </div>
 
-        {/* 3. Giving */}
+        {/* 3. Prayer Closet & Daily Devotional */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
+            type="button"
+            onClick={() => setActiveTab('pray')}
+            aria-label="Pray"
+            aria-current={activeTab === 'pray' ? 'page' : undefined}
+            className={`w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95 ${
+              activeTab === 'pray'
+                ? 'bg-white text-[#6D5CF2] shadow-[0_4px_12px_rgba(40,30,120,0.25)] font-bold'
+                : 'text-white/80 hover:text-white hover:bg-white/15'
+            }`}
+          >
+            <BookOpen className="w-4.5 h-4.5 sm:w-5 sm:h-5 shrink-0" />
+            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight whitespace-nowrap">Pray</span>
+          </button>
+          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-[#1D1B3A] dark:bg-[#F2F2FA] text-white dark:text-[#1D1B3A] text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50">
+            <span>Prayer Closet</span>
+          </span>
+        </div>
+
+        {/* 4. Giving */}
+        <div className="relative group w-full min-w-0 flex justify-center">
+          <button
+            type="button"
             onClick={() => setActiveTab('give')}
             aria-label="Give"
             aria-current={activeTab === 'give' ? 'page' : undefined}
@@ -3486,24 +3538,10 @@ export const MemberApp: React.FC = () => {
           </span>
         </div>
 
-        {/* 4. Scanner & Pass */}
-        <div className="relative group w-full min-w-0 flex justify-center">
-          <button
-            onClick={() => setIsQrSheetOpen(true)}
-            aria-label="Scan & Pass"
-            className="w-full max-w-[56px] min-h-[46px] lg:min-w-0 lg:w-11 lg:h-11 px-1 py-1 lg:px-0 rounded-xl sm:rounded-full lg:rounded-[14px] flex flex-col lg:flex-row items-center justify-center gap-0.5 text-white/80 hover:text-white hover:bg-white/15 transition-[transform,background-color,color] duration-150 cursor-pointer focus-visible:outline-2 focus-visible:outline-white focus-visible:outline-offset-2 active:scale-95"
-          >
-            <QrCode className="w-4.5 h-4.5 sm:w-5 sm:h-5 shrink-0" />
-            <span className="lg:hidden text-[10px] leading-tight font-semibold tracking-tight whitespace-nowrap">Scan</span>
-          </button>
-          <span className="hidden lg:group-hover:flex items-center gap-1.5 absolute left-[70px] top-1/2 -translate-y-1/2 px-2.5 py-1.5 bg-[#1D1B3A] dark:bg-[#F2F2FA] text-white dark:text-[#1D1B3A] text-xs font-bold rounded-xl shadow-xl pointer-events-none whitespace-nowrap z-50">
-            <span>Scan & Pass</span>
-          </span>
-        </div>
-
         {/* 5. Me (Digital Member Card & Profile) */}
         <div className="relative group w-full min-w-0 flex justify-center">
           <button
+            type="button"
             onClick={() => setActiveTab('me')}
             aria-label="Me"
             aria-current={activeTab === 'me' ? 'page' : undefined}
@@ -3530,6 +3568,9 @@ export const MemberApp: React.FC = () => {
             {activeTab === 'events' && renderEventsContent()}
             {activeTab === 'give' && renderGiveContent()}
             {activeTab === 'me' && renderMeContent()}
+            {activeTab === 'pray' && (
+              <PrayerClosetWorkspace onBackHome={() => setActiveTab('home')} />
+            )}
           </div>
         </div>
       </div>
