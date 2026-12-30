@@ -998,23 +998,47 @@ class PlatformStore {
   // ===========================================================================
 
   public async verifySupabaseAccessToken(accessToken: string): Promise<AuthUserPayload | null> {
+    const cleanToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+    if (!cleanToken || cleanToken.split('.').length !== 3) {
+      return null;
+    }
+
+    const VERIFY_TIMEOUT_MS = 5000;
     const sb = this.activeSupabase;
     let sbUser: any = null;
 
     if (sb) {
-      const { data, error } = await sb.auth.getUser(accessToken);
-      if (error || !data?.user) {
+      let timeoutId: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const result = await Promise.race([
+          sb.auth.getUser(cleanToken),
+          new Promise<{ data: null; error: Error }>((resolve) => {
+            timeoutId = setTimeout(
+              () => resolve({ data: null, error: new Error('Supabase auth verification timed out') }),
+              VERIFY_TIMEOUT_MS
+            );
+          }),
+        ]);
+        if (result?.error || !result?.data?.user) {
+          return null;
+        }
+        sbUser = result.data.user;
+      } catch {
         return null;
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
-      sbUser = data.user;
     } else if (!this.isTestRuntime && this.supabaseUrl && this.supabaseAuthKey) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), VERIFY_TIMEOUT_MS);
       try {
         const res = await fetch(`${this.supabaseUrl.replace(/\/+$/, '')}/auth/v1/user`, {
           method: 'GET',
           headers: {
             apikey: this.supabaseAuthKey,
-            Authorization: `Bearer ${accessToken}`,
+            Authorization: `Bearer ${cleanToken}`,
           },
+          signal: controller.signal,
         });
         if (!res.ok) return null;
         const payload = await res.json();
@@ -1022,6 +1046,8 @@ class PlatformStore {
         sbUser = payload;
       } catch {
         return null;
+      } finally {
+        clearTimeout(timeoutId);
       }
     } else {
       return null;

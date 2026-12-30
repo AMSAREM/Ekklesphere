@@ -29,6 +29,7 @@ import {
   requireUser,
   resolveVerifiedUserFromToken,
   revokeServerSession,
+  rotateServerSession,
   signSessionToken,
   signToken,
   verifyServiceQrToken,
@@ -931,7 +932,7 @@ app.post('/api/auth/session/keepalive', authSessionLimiter, requireUser, async (
     const effectiveTimeout = normalizeIdleTimeoutMinutes(orgTimeout);
 
     if (verifiedUser.sid) {
-      revokeServerSession(verifiedUser.sid);
+      rotateServerSession(verifiedUser.sid, 60_000);
     }
 
     const { token, idleTimeoutMinutes, expiresAt } = signSessionToken(
@@ -940,6 +941,7 @@ app.post('/api/auth/session/keepalive', authSessionLimiter, requireUser, async (
         email: verifiedUser.email,
         role: verifiedUser.role,
         name: verifiedUser.name,
+        designation: verifiedUser.designation,
         organization_id: orgId,
         tenant_id: orgId,
         campus_id: verifiedUser.campus_id,

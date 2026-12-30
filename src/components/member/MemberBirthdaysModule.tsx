@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import type { ChurchWallPost, Person } from '../../types/ekklesphere';
 import { MemberAvatar } from '../common/MemberAvatar';
+import { usePagination } from '../../hooks/usePagination';
+import { PaginationBar } from '../common/PaginationBar';
 
 export interface UpcomingBirthdayItem {
   member: Person;
@@ -225,6 +227,16 @@ export const MemberBirthdaysModule: React.FC<MemberBirthdaysModuleProps> = ({
     setShowDobForm(false);
   };
 
+  const upcomingPagination = usePagination(upcomingBirthdays, {
+    initialPageSize: 6,
+    resetKey: members.length,
+  });
+
+  const wallPostsPagination = usePagination(wallPosts, {
+    initialPageSize: 8,
+    resetKey: wallPosts.length,
+  });
+
   const showGreeting = section !== 'wall' && isTodayBirthday;
   const showWall = section !== 'greeting';
 
@@ -382,41 +394,55 @@ export const MemberBirthdaysModule: React.FC<MemberBirthdaysModuleProps> = ({
               No member birthdays listed in the next 14 days yet. Share a blessing on the Church Wall below.
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {upcomingBirthdays.slice(0, 6).map((item) => (
-                <div
-                  key={item.member.id}
-                  className="flex items-center justify-between gap-3 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50/70 dark:bg-black/20 p-3"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <MemberAvatar
-                      src={item.member.imageUrl}
-                      name={`${item.member.firstName} ${item.member.lastName}`}
-                      initials={item.member.avatarInitials || item.member.firstName.charAt(0)}
-                      sizeClass="w-9 h-9"
-                      textClass="text-xs font-bold"
-                      bgClass="bg-[#EEEBFF] dark:bg-[#2A2A55] text-[#6C5CE7] dark:text-[#8C7DFF]"
-                    />
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
-                        {item.member.firstName} {item.member.lastName}
-                      </p>
-                      <p className="text-[11px] text-[#5B5F7A] dark:text-[#A9ACC8]">
-                        {item.isToday
-                          ? 'Birthday today!'
-                          : `${item.monthDayLabel} · in ${item.daysUntil} day${item.daysUntil === 1 ? '' : 's'}`}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleQuickWish(item.member)}
-                    className="shrink-0 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer"
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {upcomingPagination.pageItems.map((item) => (
+                  <div
+                    key={item.member.id}
+                    className="flex items-center justify-between gap-3 rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50/70 dark:bg-black/20 p-3"
                   >
-                    Wish
-                  </button>
-                </div>
-              ))}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <MemberAvatar
+                        src={item.member.imageUrl}
+                        name={`${item.member.firstName} ${item.member.lastName}`}
+                        initials={item.member.avatarInitials || item.member.firstName.charAt(0)}
+                        sizeClass="w-9 h-9"
+                        textClass="text-xs font-bold"
+                        bgClass="bg-[#EEEBFF] dark:bg-[#2A2A55] text-[#6C5CE7] dark:text-[#8C7DFF]"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                          {item.member.firstName} {item.member.lastName}
+                        </p>
+                        <p className="text-[11px] text-[#5B5F7A] dark:text-[#A9ACC8]">
+                          {item.isToday
+                            ? 'Birthday today!'
+                            : `${item.monthDayLabel} · in ${item.daysUntil} day${item.daysUntil === 1 ? '' : 's'}`}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickWish(item.member)}
+                      className="shrink-0 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-700 dark:text-amber-300 px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer"
+                    >
+                      Wish
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <PaginationBar
+                currentPage={upcomingPagination.currentPage}
+                totalPages={upcomingPagination.totalPages}
+                totalItems={upcomingPagination.totalItems}
+                pageSize={upcomingPagination.pageSize}
+                startIndex={upcomingPagination.startIndex}
+                endIndex={upcomingPagination.endIndex}
+                onPageChange={upcomingPagination.setCurrentPage}
+                compact
+                itemLabel="birthdays"
+                className="rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55]"
+              />
             </div>
           )}
         </div>
@@ -473,70 +499,85 @@ export const MemberBirthdaysModule: React.FC<MemberBirthdaysModuleProps> = ({
               No birthday posts on the Church Wall yet. Be the first to celebrate!
             </p>
           ) : (
-            <ul className="space-y-2.5">
-              {wallPosts.slice(0, 8).map((post) => {
-                const reacted = post.amens.includes(currentActorId);
-                const authorMember = members.find((m) => m.id === post.authorId);
-                const authorAvatarSrc = post.authorAvatar || authorMember?.imageUrl;
-                return (
-                  <li
-                    key={post.id}
-                    className="rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50/70 dark:bg-black/20 p-3.5 space-y-2"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <MemberAvatar
-                          src={authorAvatarSrc}
-                          name={post.authorName}
-                          initials={post.authorInitials}
-                          sizeClass="w-8 h-8"
-                          textClass="text-[11px] font-bold"
-                          bgClass="bg-[#EEEBFF] dark:bg-[#2A2A55] text-[#6C5CE7] dark:text-[#8C7DFF]"
-                        />
-                        <div className="min-w-0">
-                          <p className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
-                            {post.authorName}
-                          </p>
-                          <p className="text-[11px] text-[#5B5F7A] dark:text-[#A9ACC8]">
-                            {new Date(post.createdAt).toLocaleDateString('en-GB', {
-                              day: 'numeric',
-                              month: 'short',
-                            })}
-                          </p>
+            <>
+              <ul className="space-y-2.5">
+                {wallPostsPagination.pageItems.map((post) => {
+                  const reacted = post.amens.includes(currentActorId);
+                  const authorMember = members.find((m) => m.id === post.authorId);
+                  const authorAvatarSrc = post.authorAvatar || authorMember?.imageUrl;
+                  return (
+                    <li
+                      key={post.id}
+                      className="rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55] bg-slate-50/70 dark:bg-black/20 p-3.5 space-y-2"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <MemberAvatar
+                            src={authorAvatarSrc}
+                            name={post.authorName}
+                            initials={post.authorInitials}
+                            sizeClass="w-8 h-8"
+                            textClass="text-[11px] font-bold"
+                            bgClass="bg-[#EEEBFF] dark:bg-[#2A2A55] text-[#6C5CE7] dark:text-[#8C7DFF]"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold text-[#1D1B3A] dark:text-[#F2F2FA] truncate">
+                              {post.authorName}
+                            </p>
+                            <p className="text-[11px] text-[#5B5F7A] dark:text-[#A9ACC8]">
+                              {new Date(post.createdAt).toLocaleDateString('en-GB', {
+                                day: 'numeric',
+                                month: 'short',
+                              })}
+                            </p>
+                          </div>
                         </div>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                          <Cake className="w-3 h-3" aria-hidden="true" />
+                          <span>Happy Birthday</span>
+                        </span>
                       </div>
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300">
-                        <Cake className="w-3 h-3" aria-hidden="true" />
-                        <span>Happy Birthday</span>
-                      </span>
-                    </div>
 
-                    <p className="text-xs sm:text-sm text-[#1D1B3A] dark:text-[#E5E7F5] leading-relaxed">
-                      {post.message}
-                    </p>
+                      <p className="text-xs sm:text-sm text-[#1D1B3A] dark:text-[#E5E7F5] leading-relaxed">
+                        {post.message}
+                      </p>
 
-                    <div className="flex items-center justify-end">
-                      <button
-                        type="button"
-                        onClick={() => onToggleAmen(post.id)}
-                        aria-pressed={reacted}
-                        className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1 text-xs font-bold transition-colors cursor-pointer ${
-                          reacted
-                            ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                            : 'bg-white dark:bg-[#14142E] text-[#5B5F7A] dark:text-[#A9ACC8] hover:text-rose-600 border border-[#E3E5F2] dark:border-[#2D2D55]'
-                        }`}
-                      >
-                        <Heart
-                          className={`w-3.5 h-3.5 ${reacted ? 'fill-current' : ''}`}
-                          aria-hidden="true"
-                        />
-                        <span>Celebrate ({post.amens.length})</span>
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+                      <div className="flex items-center justify-end">
+                        <button
+                          type="button"
+                          onClick={() => onToggleAmen(post.id)}
+                          aria-pressed={reacted}
+                          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1 text-xs font-bold transition-colors cursor-pointer ${
+                            reacted
+                              ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              : 'bg-white dark:bg-[#14142E] text-[#5B5F7A] dark:text-[#A9ACC8] hover:text-rose-600 border border-[#E3E5F2] dark:border-[#2D2D55]'
+                          }`}
+                        >
+                          <Heart
+                            className={`w-3.5 h-3.5 ${reacted ? 'fill-current' : ''}`}
+                            aria-hidden="true"
+                          />
+                          <span>Celebrate ({post.amens.length})</span>
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              <PaginationBar
+                currentPage={wallPostsPagination.currentPage}
+                totalPages={wallPostsPagination.totalPages}
+                totalItems={wallPostsPagination.totalItems}
+                pageSize={wallPostsPagination.pageSize}
+                startIndex={wallPostsPagination.startIndex}
+                endIndex={wallPostsPagination.endIndex}
+                onPageChange={wallPostsPagination.setCurrentPage}
+                onPageSizeChange={wallPostsPagination.setPageSize}
+                pageSizeOptions={[8, 16, 32]}
+                itemLabel="posts"
+                className="rounded-2xl border border-[#E3E5F2] dark:border-[#2D2D55]"
+              />
+            </>
           )}
         </div>
         </div>

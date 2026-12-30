@@ -28,6 +28,8 @@ import {
 } from '../../utils/visitorAnalytics';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { ContactCallButton } from '../common/ContactCallButton';
+import { usePagination } from '../../hooks/usePagination';
+import { PaginationBar } from '../common/PaginationBar';
 
 type VisitorLensTab = 'weekly' | 'services' | 'funnel';
 type VisitorFilterMode = 'all' | 'first_timer' | 'returning' | 'needs_followup';
@@ -180,6 +182,15 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
       return true;
     });
   }, [analytics.visitorProfiles, listFilter]);
+
+  const serviceComparisonsPagination = usePagination(analytics.serviceComparisons, {
+    initialPageSize: 6,
+  });
+
+  const visitorsPagination = usePagination(filteredVisitors, {
+    initialPageSize: 6,
+    resetKey: listFilter,
+  });
 
   const handleAssignFirstTimerCare = async (personId: string, fullName: string) => {
     try {
@@ -498,7 +509,7 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
             ) : (
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
-                  data={analytics.serviceComparisons.slice(0, 6)}
+                  data={serviceComparisonsPagination.pageItems}
                   margin={{ top: 10, right: 10, left: -18, bottom: 0 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStrokeColor} />
@@ -536,44 +547,57 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
             )}
           </div>
 
-          <div className="lg:col-span-6 overflow-x-auto rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]">
-            <table className="w-full text-left text-xs border-collapse tabular-nums">
-              <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
-                <tr>
-                  <th className="py-2.5 px-3 font-semibold">Service / Event</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">1st-Time</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Returning</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Total Visitors</th>
-                  <th className="py-2.5 px-3 font-semibold text-right">Share</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
-                {analytics.serviceComparisons.slice(0, 6).map((row) => (
-                  <tr key={row.serviceId}>
-                    <td className="py-2.5 px-3 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                      <div className="truncate max-w-[180px]">{row.serviceName}</div>
-                      {row.date && (
-                        <div className="text-[10px] font-normal text-[#666A86] dark:text-[#A9ACC8]">
-                          {row.date}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
-                      {row.firstTimeVisitors}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-[#6D5CF2] dark:text-[#8C7DFF] font-semibold">
-                      {row.returningVisitors}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
-                      {row.visitorCheckins}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono text-[#666A86] dark:text-[#A9ACC8]">
-                      {row.visitorSharePct}%
-                    </td>
+          <div className="lg:col-span-6 rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden flex flex-col justify-between">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse tabular-nums">
+                <thead className="bg-[#F6F7FC] dark:bg-[#14142E] border-b border-[#E9EBF5] dark:border-[#2D2D55] text-[#666A86] dark:text-[#A9ACC8]">
+                  <tr>
+                    <th className="py-2.5 px-3 font-semibold">Service / Event</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">1st-Time</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Returning</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Total Visitors</th>
+                    <th className="py-2.5 px-3 font-semibold text-right">Share</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                  {serviceComparisonsPagination.pageItems.map((row) => (
+                    <tr key={row.serviceId}>
+                      <td className="py-2.5 px-3 font-semibold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        <div className="truncate max-w-[180px]">{row.serviceName}</div>
+                        {row.date && (
+                          <div className="text-[10px] font-normal text-[#666A86] dark:text-[#A9ACC8]">
+                            {row.date}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-emerald-600 dark:text-emerald-400 font-semibold">
+                        {row.firstTimeVisitors}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-[#6D5CF2] dark:text-[#8C7DFF] font-semibold">
+                        {row.returningVisitors}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono font-bold text-[#1D1B3A] dark:text-[#F2F2FA]">
+                        {row.visitorCheckins}
+                      </td>
+                      <td className="py-2.5 px-3 text-right font-mono text-[#666A86] dark:text-[#A9ACC8]">
+                        {row.visitorSharePct}%
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <PaginationBar
+              compact
+              currentPage={serviceComparisonsPagination.currentPage}
+              totalPages={serviceComparisonsPagination.totalPages}
+              totalItems={serviceComparisonsPagination.totalItems}
+              pageSize={serviceComparisonsPagination.pageSize}
+              startIndex={serviceComparisonsPagination.startIndex}
+              endIndex={serviceComparisonsPagination.endIndex}
+              onPageChange={serviceComparisonsPagination.setCurrentPage}
+              itemLabel="services"
+            />
           </div>
         </div>
       )}
@@ -694,8 +718,9 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
             No visitors match this cohort filter yet.
           </div>
         ) : (
-          <div className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
-            {filteredVisitors.slice(0, 6).map((item) => {
+          <div className="rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] overflow-hidden">
+            <div className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+              {visitorsPagination.pageItems.map((item) => {
               const fullName = `${item.person.firstName} ${item.person.lastName}`.trim();
               return (
                 <div
@@ -795,6 +820,19 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
                 </div>
               );
             })}
+            </div>
+            <PaginationBar
+              currentPage={visitorsPagination.currentPage}
+              totalPages={visitorsPagination.totalPages}
+              totalItems={visitorsPagination.totalItems}
+              pageSize={visitorsPagination.pageSize}
+              startIndex={visitorsPagination.startIndex}
+              endIndex={visitorsPagination.endIndex}
+              onPageChange={visitorsPagination.setCurrentPage}
+              onPageSizeChange={visitorsPagination.setPageSize}
+              pageSizeOptions={[6, 12, 25]}
+              itemLabel="visitors"
+            />
           </div>
         )}
       </div>

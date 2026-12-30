@@ -307,6 +307,8 @@ export const AdminDashboard: React.FC = () => {
     setActiveServiceId,
     activeServiceId,
     currentUser,
+    isSessionVerified,
+    handleUnauthorizedSession,
     updateMember,
     deleteMember,
     refreshMembers,
@@ -437,8 +439,8 @@ export const AdminDashboard: React.FC = () => {
     let cancelled = false;
     const token = currentUser?.token || '';
     const allowed = canViewTrialBanner(currentUser?.role, currentUser?.is_creator);
-    if (!token || !allowed) {
-      setLicenseEval(null);
+    if (!isSessionVerified || !token || !allowed) {
+      if (!token || !allowed) setLicenseEval(null);
       return;
     }
     const controller = new AbortController();
@@ -446,19 +448,35 @@ export const AdminDashboard: React.FC = () => {
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (res) => {
+        if (res.status === 401) {
+          const errData = await res.json().catch(() => ({}));
+          const isTimeout =
+            errData?.error === 'session_timed_out' || errData?.code === 'SESSION_TIMEOUT';
+          handleUnauthorizedSession(401, isTimeout ? 'timeout' : 'unauthorized', token);
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then((json) => {
-        if (cancelled) return;
+        if (cancelled || !json) return;
         setLicenseEval((json?.evaluation as LicenseEvaluationResult) || null);
       })
-      .catch(() => {
-        if (!cancelled) setLicenseEval(null);
+      .catch((err: any) => {
+        if (cancelled || err?.name === 'AbortError') return;
       });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [currentUser?.token, currentUser?.role, currentUser?.is_creator, currentUser?.organization_id, activeTab]);
+  }, [
+    isSessionVerified,
+    currentUser?.token,
+    currentUser?.role,
+    currentUser?.is_creator,
+    currentUser?.organization_id,
+    handleUnauthorizedSession,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -471,14 +489,25 @@ export const AdminDashboard: React.FC = () => {
       role === 'finance' ||
       role === 'super_admin' ||
       role === 'creator';
-    if (!token || !allowed) {
-      setChurchSmsPool(null);
+    if (!isSessionVerified || !token || !allowed) {
+      if (!token || !allowed) setChurchSmsPool(null);
       return;
     }
+    const controller = new AbortController();
     fetch('/api/sms-credits/pool', {
       headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (res) => {
+        if (res.status === 401) {
+          const errData = await res.json().catch(() => ({}));
+          const isTimeout =
+            errData?.error === 'session_timed_out' || errData?.code === 'SESSION_TIMEOUT';
+          handleUnauthorizedSession(401, isTimeout ? 'timeout' : 'unauthorized', token);
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then((json) => {
         if (cancelled || !json) return;
         if (json.pool) {
@@ -488,8 +517,16 @@ export const AdminDashboard: React.FC = () => {
       .catch(() => {});
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [currentUser?.token, currentUser?.role, currentUser?.is_creator, currentUser?.organization_id, activeTab]);
+  }, [
+    isSessionVerified,
+    currentUser?.token,
+    currentUser?.role,
+    currentUser?.is_creator,
+    currentUser?.organization_id,
+    handleUnauthorizedSession,
+  ]);
 
   const churchLogoCandidates = useMemo(
     () => getImageFallbackUrls(systemSettings.churchLogoUrl, 'thumb'),

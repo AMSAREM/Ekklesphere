@@ -29,6 +29,8 @@ import {
 } from '../../utils/serviceStatus';
 import { EditableServiceTarget, EditServiceModal } from './AdminDashboardModals';
 import { ServiceQrModal, ServiceQrTarget } from './ServiceQrModal';
+import { PaginationBar } from '../common/PaginationBar';
+import { usePagination } from '../../hooks/usePagination';
 
 export interface ServiceHistoryAttendee {
   id: string;
@@ -460,6 +462,16 @@ export const ServiceHistoryPanel: React.FC<ServiceHistoryPanelProps> = ({
     );
   }, [selectedService, attendeeSearch]);
 
+  const servicesPagination = usePagination(filteredServices, {
+    initialPageSize: 10,
+    resetKey: `${statusFilter}|${searchQuery}`,
+  });
+
+  const attendeesPagination = usePagination(filteredAttendees, {
+    initialPageSize: 10,
+    resetKey: `${selectedService?.id || ''}|${attendeeSearch}`,
+  });
+
   const unarrivedMembersForSelected = useMemo(() => {
     if (!selectedService) return [];
     const checkedIds = new Set(selectedService.attendees.map((a) => a.personId));
@@ -868,7 +880,7 @@ export const ServiceHistoryPanel: React.FC<ServiceHistoryPanelProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                  {filteredServices.map((svc) => {
+                  {servicesPagination.pageItems.map((svc) => {
                     const isSelected = selectedService?.id === svc.id;
                     const st = BINARY_STATUS_DISPLAY[svc.status];
                     const allowanceMin =
@@ -1044,6 +1056,18 @@ export const ServiceHistoryPanel: React.FC<ServiceHistoryPanelProps> = ({
                 </tbody>
               </table>
             </div>
+            <PaginationBar
+              currentPage={servicesPagination.currentPage}
+              totalPages={servicesPagination.totalPages}
+              totalItems={servicesPagination.totalItems}
+              pageSize={servicesPagination.pageSize}
+              startIndex={servicesPagination.startIndex}
+              endIndex={servicesPagination.endIndex}
+              onPageChange={servicesPagination.setCurrentPage}
+              onPageSizeChange={servicesPagination.setPageSize}
+              pageSizeOptions={[10, 20, 50]}
+              itemLabel="services"
+            />
           </section>
 
           {/* Selected Service Detail Register (5 cols on xl) */}
@@ -1315,7 +1339,7 @@ export const ServiceHistoryPanel: React.FC<ServiceHistoryPanelProps> = ({
               </div>
 
               {/* Attendee List with Uploaded Portraits & Remove Check-In Action */}
-              <div className="max-h-[420px] overflow-y-auto divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+              <div className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
                 {selectedService.attendees.length === 0 ? (
                   <div className="p-8 text-center text-xs text-[#666A86] dark:text-[#A9ACC8]">
                     <Users className="w-6 h-6 text-[#6D5CF2] mx-auto mb-2 opacity-75" />
@@ -1331,7 +1355,7 @@ export const ServiceHistoryPanel: React.FC<ServiceHistoryPanelProps> = ({
                     No attendees match &ldquo;{attendeeSearch}&rdquo;.
                   </div>
                 ) : (
-                  filteredAttendees.map((att) => (
+                  attendeesPagination.pageItems.map((att) => (
                     <div
                       key={att.id}
                       className="px-4 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[#F8F9FD] dark:hover:bg-white/[0.03] transition-colors"
@@ -1388,6 +1412,18 @@ export const ServiceHistoryPanel: React.FC<ServiceHistoryPanelProps> = ({
                   ))
                 )}
               </div>
+              <PaginationBar
+                currentPage={attendeesPagination.currentPage}
+                totalPages={attendeesPagination.totalPages}
+                totalItems={attendeesPagination.totalItems}
+                pageSize={attendeesPagination.pageSize}
+                startIndex={attendeesPagination.startIndex}
+                endIndex={attendeesPagination.endIndex}
+                onPageChange={attendeesPagination.setCurrentPage}
+                onPageSizeChange={attendeesPagination.setPageSize}
+                pageSizeOptions={[10, 20, 50]}
+                itemLabel="attendees"
+              />
             </section>
           )}
         </div>

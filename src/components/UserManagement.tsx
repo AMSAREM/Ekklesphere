@@ -27,6 +27,8 @@ import type { ChurchRole } from '../../lib/auth';
 import { CHURCH_PORTFOLIO_OPTIONS, CHURCH_PORTFOLIOS } from '../constants/portfolios';
 import { ContactCallButton } from './common/ContactCallButton';
 import { PilotCredentialSmsModal } from './admin/PilotCredentialSmsModal';
+import { usePagination } from '../hooks/usePagination';
+import { PaginationBar } from './common/PaginationBar';
 
 export type CredentialStatus =
   | 'active'
@@ -389,6 +391,11 @@ export const UserManagement: React.FC = () => {
       );
     });
   }, [usersList, searchQuery, filterMode]);
+
+  const usersPagination = usePagination(filteredUsers, {
+    initialPageSize: 12,
+    resetKey: `${searchQuery}::${filterMode}`,
+  });
 
   if (!canManageUsers) {
     return (
@@ -1247,7 +1254,7 @@ export const UserManagement: React.FC = () => {
           </div>
         ) : (
           <div className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
-            {filteredUsers.map((u) => {
+            {usersPagination.pageItems.map((u) => {
               const isSelf =
                 Boolean(currentUser?.id) &&
                 (u.id === currentUser?.id || u.memberId === currentUser?.id);
@@ -1545,6 +1552,22 @@ export const UserManagement: React.FC = () => {
               );
             })}
           </div>
+        )}
+
+        {filteredUsers.length > 0 && (
+          <PaginationBar
+            currentPage={usersPagination.currentPage}
+            totalPages={usersPagination.totalPages}
+            totalItems={usersPagination.totalItems}
+            pageSize={usersPagination.pageSize}
+            startIndex={usersPagination.startIndex}
+            endIndex={usersPagination.endIndex}
+            onPageChange={usersPagination.setCurrentPage}
+            onPageSizeChange={usersPagination.setPageSize}
+            pageSizeOptions={[12, 25, 50]}
+            itemLabel="accounts"
+            className="rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55]"
+          />
         )}
       </div>
 

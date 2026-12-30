@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   X,
   Camera,
@@ -11,7 +11,9 @@ import {
   Scan,
   Volume2,
   VolumeX,
-  AlertCircle
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { Person } from '../../types/ekklesphere';
@@ -20,6 +22,7 @@ import { getCanonicalMemberId, findMemberByScannedId } from './DigitalMemberCard
 import { CameraQrScanner } from '../common/CameraQrScanner';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { parseServiceQrPayload } from '../../utils/serviceQr';
+import { usePagination } from '../../hooks/usePagination';
 
 interface MemberQrScannerModalProps {
   isOpen: boolean;
@@ -78,6 +81,30 @@ export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
     setScannedServiceResult(null);
     setIsScanning(true);
   }, [isOpen, initialMode, initialFellowshipContext, currentService.name]);
+
+  // Filter registered members for badge verification (before early return to preserve hook order)
+  const availableMembers = useMemo(
+    () =>
+      members.filter((m) => {
+        if (!searchFilter.trim()) return true;
+        const q = searchFilter.toLowerCase();
+        const canonicalId = getCanonicalMemberId(m).toLowerCase();
+        return (
+          (m.firstName || '').toLowerCase().includes(q) ||
+          (m.lastName || '').toLowerCase().includes(q) ||
+          canonicalId.includes(q) ||
+          (m.memberId && m.memberId.toLowerCase().includes(q)) ||
+          (m.homeCellGroup && m.homeCellGroup.toLowerCase().includes(q)) ||
+          (m.groupName && m.groupName.toLowerCase().includes(q))
+        );
+      }),
+    [members, searchFilter]
+  );
+
+  const memberBadgePagination = usePagination(availableMembers, {
+    initialPageSize: 9,
+    resetKey: `${searchFilter}::${isOpen}`,
+  });
 
   if (!isOpen) return null;
 
@@ -222,21 +249,6 @@ export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
       showToast(`Scanned Code: "${decodedText}" (No matching service QR or member pass found)`);
     }
   };
-
-  // Filter registered members for badge verification
-  const availableMembers = members.filter((m) => {
-    if (!searchFilter.trim()) return true;
-    const q = searchFilter.toLowerCase();
-    const canonicalId = getCanonicalMemberId(m).toLowerCase();
-    return (
-      (m.firstName || '').toLowerCase().includes(q) ||
-      (m.lastName || '').toLowerCase().includes(q) ||
-      canonicalId.includes(q) ||
-      (m.memberId && m.memberId.toLowerCase().includes(q)) ||
-      (m.homeCellGroup && m.homeCellGroup.toLowerCase().includes(q)) ||
-      (m.groupName && m.groupName.toLowerCase().includes(q))
-    );
-  });
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
@@ -528,9 +540,9 @@ export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
                   )}
                 </div>
 
-                {/* Carousel of available members */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
-                  {availableMembers.slice(0, 9).map((member) => {
+                {/* Paginated grid of available members */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {memberBadgePagination.pageItems.map((member) => {
                     const targetSvcId = selectedGatheringServiceId || currentService.id;
                     const isChecked =
                       Boolean(targetSvcId) &&
@@ -580,6 +592,38 @@ export const MemberQrScannerModal: React.FC<MemberQrScannerModalProps> = ({
                     );
                   })}
                 </div>
+                {memberBadgePagination.totalPages > 1 && (
+                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-slate-400 tabular-nums">
+                    <span>
+                      Showing <strong className="text-white">{memberBadgePagination.startIndex + 1}</strong>–
+                      <strong className="text-white">{memberBadgePagination.endIndex}</strong> of{' '}
+                      <strong className="text-white">{memberBadgePagination.totalItems}</strong> members
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={memberBadgePagination.currentPage <= 1}
+                        onClick={() => memberBadgePagination.setCurrentPage(memberBadgePagination.currentPage - 1)}
+                        aria-label="Previous member page"
+                        className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-white hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <span className="font-mono font-bold text-white px-1">
+                        {memberBadgePagination.currentPage} / {memberBadgePagination.totalPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={memberBadgePagination.currentPage >= memberBadgePagination.totalPages}
+                        onClick={() => memberBadgePagination.setCurrentPage(memberBadgePagination.currentPage + 1)}
+                        aria-label="Next member page"
+                        className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-white hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* RECENTLY SCANNED IN THIS SESSION DRAWER */}

@@ -9,6 +9,7 @@ import {
   TEST_ANCHOR_ORGANIZATION_ID,
   expireServerSessionForTests,
   normalizeIdleTimeoutMinutes,
+  rotateServerSession,
   signSessionToken,
   signToken,
   verifyToken,
@@ -125,6 +126,20 @@ describe('User Idle Session Timeout & Keepalive Enforcement', () => {
     expect(keepaliveRes.body.token).toBeTruthy();
     expect(keepaliveRes.body.idleTimeoutMinutes).toBe(30);
     expect(keepaliveRes.body.sessionExpiresAt).toBeTruthy();
+
+    // Concurrent in-flight request with the just-rotated token still succeeds during grace window
+    const graceCheck = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${signed.token}`);
+    expect(graceCheck.status).toBe(200);
+
+    // Once the rotation grace window elapses, the old token is revoked
+    const oldDecoded = verifyToken(signed.token);
+    rotateServerSession(oldDecoded.sid, 0, Date.now() - 1000);
+    const expiredGraceCheck = await request(app)
+      .get('/api/auth/me')
+      .set('Authorization', `Bearer ${signed.token}`);
+    expect(expiredGraceCheck.status).toBe(401);
 
     // Logout immediately revokes the active session ID
     const logoutRes = await request(app)

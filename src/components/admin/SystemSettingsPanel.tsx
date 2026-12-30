@@ -226,15 +226,22 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({ onClos
 
   const loadBillingDetails = useCallback(async () => {
     if (!isSessionVerified || !currentUser?.token || !canManageBilling) return;
+    const token = currentUser.token;
     setIsLoadingBilling(true);
     try {
       const res = await fetch('/api/organisation/plans', {
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${currentUser.token}`,
+          Authorization: `Bearer ${token}`,
         },
       });
-      if (handleUnauthorizedSession(res.status)) return;
+      if (res.status === 401) {
+        const errData = await res.json().catch(() => ({}));
+        const isTimeout =
+          errData?.error === 'session_timed_out' || errData?.code === 'SESSION_TIMEOUT';
+        handleUnauthorizedSession(401, isTimeout ? 'timeout' : 'unauthorized', token);
+        return;
+      }
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data?.plans)) setBillingPlans(data.plans);

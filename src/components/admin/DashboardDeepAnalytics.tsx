@@ -36,6 +36,8 @@ import { ChurchGroupCategory, ChurchGroupCategoryDefinition } from '../../types/
 import { SettingsGroupIntent } from '../../utils/settingsConnections';
 import { getAllGroupCategories, getGroupCategoryMeta } from '../../shared/groupCategories';
 import type { DirectoryStatusFilter } from '../../shared/memberStatus';
+import { usePagination } from '../../hooks/usePagination';
+import { PaginationBar } from '../common/PaginationBar';
 
 export type AnalyticsLens = 'all' | 'departments' | 'ministries' | 'demographics' | 'services';
 
@@ -224,6 +226,26 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
         (s.date && s.date.toLowerCase().includes(queryLower))
     );
   }, [analytics.serviceComparisons, queryLower]);
+
+  const departmentsPagination = usePagination(filteredDepartments, {
+    initialPageSize: 8,
+    resetKey: `${queryLower}::${deptSortKey}`,
+  });
+
+  const leadersPagination = usePagination(filteredLeaders, {
+    initialPageSize: 8,
+    resetKey: `${queryLower}::${ministryViewMode}`,
+  });
+
+  const groupsPagination = usePagination(filteredGroups, {
+    initialPageSize: 8,
+    resetKey: `${queryLower}::${groupCategoryFilter}::${ministryViewMode}`,
+  });
+
+  const servicesPagination = usePagination(filteredServices, {
+    initialPageSize: 8,
+    resetKey: queryLower,
+  });
 
   const axisTickColor = theme === 'dark' ? '#A9ACC8' : '#666A86';
   const gridStrokeColor = theme === 'dark' ? '#2D2D55' : '#E9EBF5';
@@ -557,7 +579,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <div className="xl:col-span-7 min-w-0 w-full">
                 {/* Mobile / Small-Tablet Stack */}
                 <div className="md:hidden divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-[#F8F9FD] dark:bg-[#14142E] tabular-nums">
-                  {filteredDepartments.map((dept) => {
+                  {departmentsPagination.pageItems.map((dept) => {
                     const isGeneral =
                       dept.name.toLowerCase() === 'general' ||
                       dept.name.toLowerCase() === 'general congregation';
@@ -675,7 +697,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                      {filteredDepartments.map((dept) => {
+                      {departmentsPagination.pageItems.map((dept) => {
                         const isGeneral =
                           dept.name.toLowerCase() === 'general' ||
                           dept.name.toLowerCase() === 'general congregation';
@@ -788,6 +810,20 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                     </tbody>
                   </table>
                 </div>
+
+                <PaginationBar
+                  currentPage={departmentsPagination.currentPage}
+                  totalPages={departmentsPagination.totalPages}
+                  totalItems={departmentsPagination.totalItems}
+                  pageSize={departmentsPagination.pageSize}
+                  startIndex={departmentsPagination.startIndex}
+                  endIndex={departmentsPagination.endIndex}
+                  onPageChange={departmentsPagination.setCurrentPage}
+                  onPageSizeChange={departmentsPagination.setPageSize}
+                  pageSizeOptions={[8, 15, 25]}
+                  itemLabel="departments"
+                  className="mt-3 rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]"
+                />
               </div>
             </div>
           )}
@@ -932,7 +968,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <div className="min-w-0 w-full">
                 {/* Mobile Cards for Leadership Accountability */}
                 <div className="md:hidden divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] tabular-nums">
-                  {filteredLeaders.map((leader) => {
+                  {leadersPagination.pageItems.map((leader) => {
                     const primaryGroup = leader.groups[0];
                     return (
                       <div key={leader.id} className="p-3.5 space-y-2.5">
@@ -1062,7 +1098,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                      {filteredLeaders.map((leader) => {
+                      {leadersPagination.pageItems.map((leader) => {
                         const primaryGroup = leader.groups[0];
                         return (
                           <tr
@@ -1170,6 +1206,20 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                     </tbody>
                   </table>
                 </div>
+
+                <PaginationBar
+                  currentPage={leadersPagination.currentPage}
+                  totalPages={leadersPagination.totalPages}
+                  totalItems={leadersPagination.totalItems}
+                  pageSize={leadersPagination.pageSize}
+                  startIndex={leadersPagination.startIndex}
+                  endIndex={leadersPagination.endIndex}
+                  onPageChange={leadersPagination.setCurrentPage}
+                  onPageSizeChange={leadersPagination.setPageSize}
+                  pageSizeOptions={[8, 15, 25]}
+                  itemLabel="leaders"
+                  className="mt-3 rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]"
+                />
               </div>
             )
           ) : filteredGroups.length === 0 ? (
@@ -1270,7 +1320,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
               <div className="xl:col-span-7 min-w-0 w-full">
                 {/* Mobile Cards */}
                 <div className="md:hidden divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55] bg-white dark:bg-[#1D1D3D] tabular-nums">
-                  {filteredGroups.map((group) => (
+                  {groupsPagination.pageItems.map((group) => (
                     <div key={group.id} className="p-3.5 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <button
@@ -1396,7 +1446,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                      {filteredGroups.map((group) => (
+                      {groupsPagination.pageItems.map((group) => (
                         <tr
                           key={group.id}
                           onClick={() => onInspectGroup(group.name)}
@@ -1510,6 +1560,20 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                     </tbody>
                   </table>
                 </div>
+
+                <PaginationBar
+                  currentPage={groupsPagination.currentPage}
+                  totalPages={groupsPagination.totalPages}
+                  totalItems={groupsPagination.totalItems}
+                  pageSize={groupsPagination.pageSize}
+                  startIndex={groupsPagination.startIndex}
+                  endIndex={groupsPagination.endIndex}
+                  onPageChange={groupsPagination.setCurrentPage}
+                  onPageSizeChange={groupsPagination.setPageSize}
+                  pageSizeOptions={[8, 15, 25]}
+                  itemLabel="groups"
+                  className="mt-3 rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]"
+                />
               </div>
             </div>
           )}
@@ -1969,7 +2033,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
             <div className="min-w-0 w-full">
               {/* Mobile & Tablet Cards (<1024px) */}
               <div className="lg:hidden grid grid-cols-1 md:grid-cols-2 gap-3 tabular-nums">
-                {filteredServices.map((svc) => {
+                {servicesPagination.pageItems.map((svc) => {
                   const binaryKey = svc.binaryStatus === 'live' ? 'live' : 'closed';
                   const statusInfo = BINARY_STATUS_LABELS[binaryKey];
                   const isConfirmingDelete = confirmDeleteSvcId === svc.id;
@@ -2149,7 +2213,7 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] tabular-nums">
-                    {filteredServices.map((svc) => {
+                    {servicesPagination.pageItems.map((svc) => {
                       const binaryKey = svc.binaryStatus === 'live' ? 'live' : 'closed';
                       const statusInfo = BINARY_STATUS_LABELS[binaryKey];
                       const isConfirmingDelete = confirmDeleteSvcId === svc.id;
@@ -2304,6 +2368,20 @@ export const DashboardDeepAnalytics: React.FC<DashboardDeepAnalyticsProps> = Rea
                   </tbody>
                 </table>
               </div>
+
+              <PaginationBar
+                currentPage={servicesPagination.currentPage}
+                totalPages={servicesPagination.totalPages}
+                totalItems={servicesPagination.totalItems}
+                pageSize={servicesPagination.pageSize}
+                startIndex={servicesPagination.startIndex}
+                endIndex={servicesPagination.endIndex}
+                onPageChange={servicesPagination.setCurrentPage}
+                onPageSizeChange={servicesPagination.setPageSize}
+                pageSizeOptions={[8, 15, 25]}
+                itemLabel="services"
+                className="mt-3 rounded-2xl border border-[#E9EBF5] dark:border-[#2D2D55]"
+              />
             </div>
           )}
         </div>

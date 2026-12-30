@@ -18,6 +18,8 @@ import { MemberAttendanceFrequencyChart } from './MemberAttendanceFrequencyChart
 import { VisitorTrendsAnalysis } from './VisitorTrendsAnalysis';
 import { MemberAvatar } from '../common/MemberAvatar';
 import { ContactCallButton } from '../common/ContactCallButton';
+import { PaginationBar } from '../common/PaginationBar';
+import { usePagination } from '../../hooks/usePagination';
 import { getMemberPortfolio } from '../../constants/portfolios';
 import {
   GENERAL_CONGREGATION_LABEL,
@@ -534,6 +536,20 @@ export const LiveAttendanceInsights: React.FC<LiveAttendanceInsightsProps> = ({
       );
     });
   }, [tableTab, atRiskAbsentees, unarrivedMembers, tableSearch]);
+
+  const checkedInPagination = usePagination(filteredCheckedInRows, {
+    initialPageSize: 10,
+    resetKey: `${tableTab}|${methodFilter}|${tableSearch}`,
+  });
+
+  const absenteesPagination = usePagination(filteredMemberRows, {
+    initialPageSize: 10,
+    resetKey: `${tableTab}|${tableSearch}`,
+  });
+
+  const signalsPagination = usePagination(telemetrySummary.recentSignals, {
+    initialPageSize: 5,
+  });
 
   const handleManualRefresh = async () => {
     setIsRefreshing(true);
@@ -1274,39 +1290,53 @@ export const LiveAttendanceInsights: React.FC<LiveAttendanceInsightsProps> = ({
                   No raw GPS boundary pings logged in this server window yet. Mobile geofence arrivals will stream here automatically.
                 </p>
               ) : (
-                <div className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] max-h-40 overflow-y-auto">
-                  {telemetrySummary.recentSignals.slice(0, 5).map((sig) => (
-                    <div
-                      key={sig.id}
-                      className="py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
-                    >
-                      <div className="min-w-0">
-                        <span className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] truncate block">
-                          {sig.person_name || sig.person_id || 'Member Device'}
-                        </span>
-                        <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
-                          {sig.source}
-                          {sig.distance_m !== null ? ` · ${sig.distance_m}m` : ''}
+                <>
+                  <div className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55]">
+                    {signalsPagination.pageItems.map((sig) => (
+                      <div
+                        key={sig.id}
+                        className="py-2 flex items-center justify-between gap-2 text-xs tabular-nums"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#1D1B3A] dark:text-[#F2F2FA] truncate block">
+                            {sig.person_name || sig.person_id || 'Member Device'}
+                          </span>
+                          <span className="text-[11px] text-[#666A86] dark:text-[#A9ACC8]">
+                            {sig.source}
+                            {sig.distance_m !== null ? ` · ${sig.distance_m}m` : ''}
+                          </span>
+                        </div>
+                        <span
+                          className={`font-mono text-[11px] font-semibold shrink-0 ${
+                            sig.status === 'accepted'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : sig.status === 'flagged'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {sig.status === 'accepted'
+                            ? 'Accepted'
+                            : sig.status === 'flagged'
+                            ? 'Flagged'
+                            : 'Rejected'}
                         </span>
                       </div>
-                      <span
-                        className={`font-mono text-[11px] font-semibold shrink-0 ${
-                          sig.status === 'accepted'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : sig.status === 'flagged'
-                            ? 'text-amber-600 dark:text-amber-400'
-                            : 'text-rose-600 dark:text-rose-400'
-                        }`}
-                      >
-                        {sig.status === 'accepted'
-                          ? 'Accepted'
-                          : sig.status === 'flagged'
-                          ? 'Flagged'
-                          : 'Rejected'}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                  <PaginationBar
+                    compact
+                    currentPage={signalsPagination.currentPage}
+                    totalPages={signalsPagination.totalPages}
+                    totalItems={signalsPagination.totalItems}
+                    pageSize={signalsPagination.pageSize}
+                    startIndex={signalsPagination.startIndex}
+                    endIndex={signalsPagination.endIndex}
+                    onPageChange={signalsPagination.setCurrentPage}
+                    itemLabel="events"
+                    className="mt-2 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55] px-2.5 py-1.5"
+                  />
+                </>
               )}
             </div>
           </div>
@@ -1473,7 +1503,7 @@ export const LiveAttendanceInsights: React.FC<LiveAttendanceInsightsProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] text-xs">
-                  {filteredCheckedInRows.map(({ record, person, displayName, isLate }) => (
+                  {checkedInPagination.pageItems.map(({ record, person, displayName, isLate }) => (
                     <tr
                       key={record.id}
                       className="hover:bg-[#F6F7FC]/70 dark:hover:bg-white/5 transition-colors"
@@ -1563,7 +1593,7 @@ export const LiveAttendanceInsights: React.FC<LiveAttendanceInsightsProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E9EBF5] dark:divide-[#2D2D55] text-xs">
-                {filteredMemberRows.map((m) => {
+                {absenteesPagination.pageItems.map((m) => {
                   const absences = m.consecutiveAbsences || 0;
                   return (
                     <tr
@@ -1655,6 +1685,33 @@ export const LiveAttendanceInsights: React.FC<LiveAttendanceInsightsProps> = ({
             </table>
           )}
         </div>
+        {tableTab === 'checked_in' ? (
+          <PaginationBar
+            currentPage={checkedInPagination.currentPage}
+            totalPages={checkedInPagination.totalPages}
+            totalItems={checkedInPagination.totalItems}
+            pageSize={checkedInPagination.pageSize}
+            startIndex={checkedInPagination.startIndex}
+            endIndex={checkedInPagination.endIndex}
+            onPageChange={checkedInPagination.setCurrentPage}
+            onPageSizeChange={checkedInPagination.setPageSize}
+            pageSizeOptions={[10, 20, 50]}
+            itemLabel="attendees"
+          />
+        ) : (
+          <PaginationBar
+            currentPage={absenteesPagination.currentPage}
+            totalPages={absenteesPagination.totalPages}
+            totalItems={absenteesPagination.totalItems}
+            pageSize={absenteesPagination.pageSize}
+            startIndex={absenteesPagination.startIndex}
+            endIndex={absenteesPagination.endIndex}
+            onPageChange={absenteesPagination.setCurrentPage}
+            onPageSizeChange={absenteesPagination.setPageSize}
+            pageSizeOptions={[10, 20, 50]}
+            itemLabel={tableTab === 'at_risk' ? 'repeat absentees' : 'absentees'}
+          />
+        )}
       </section>
 
       <VisitorTrendsAnalysis />

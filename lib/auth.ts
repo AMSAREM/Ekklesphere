@@ -286,6 +286,7 @@ interface ServerSessionEntry {
   lastActivityAt: number;
   createdAt: number;
   revoked: boolean;
+  rotatedExpiresAtMs?: number;
 }
 
 const serverSessionRegistry = new Map<string, ServerSessionEntry>();
@@ -371,6 +372,12 @@ export function touchOrValidateServerSession(
     return { ok: false, reason: 'revoked' };
   }
 
+  if (typeof entry.rotatedExpiresAtMs === 'number' && nowMs > entry.rotatedExpiresAtMs) {
+    entry.revoked = true;
+    revokedSessionIds.add(entry.sid);
+    return { ok: false, reason: 'revoked' };
+  }
+
   if (entry.idleTimeoutMs > 0 && nowMs - entry.lastActivityAt > entry.idleTimeoutMs) {
     entry.revoked = true;
     revokedSessionIds.add(entry.sid);
@@ -385,12 +392,34 @@ export function touchOrValidateServerSession(
   };
 }
 
+/**
+ * Marks a session ID as rotated during token keepalive with a short grace window
+ * so concurrent in-flight requests holding the just-rotated token do not fail with 401.
+ * Explicit logout still calls revokeServerSession() for immediate invalidation.
+ */
+export function rotateServerSession(sid?: string, graceMs = 60_000, nowMs = Date.now()): void {
+  if (!sid) return;
+  const existing = serverSessionRegistry.get(sid);
+  if (existing) {
+    if (!existing.revoked) {
+      const nextExpiry = nowMs + Math.max(0, graceMs);
+      existing.rotatedExpiresAtMs =
+        typeof existing.rotatedExpiresAtMs === 'number'
+          ? Math.min(existing.rotatedExpiresAtMs, nextExpiry)
+          : nextExpiry;
+    }
+  } else {
+    revokedSessionIds.add(sid);
+  }
+}
+
 export function revokeServerSession(sid?: string): void {
   if (!sid) return;
   revokedSessionIds.add(sid);
   const existing = serverSessionRegistry.get(sid);
   if (existing) {
     existing.revoked = true;
+    existing.rotatedExpiresAtMs = undefined;
   }
 }
 

@@ -314,7 +314,11 @@ interface EkklesphereContextType {
   currentUser: AuthUser | null;
   isSessionVerified: boolean;
   isVerifyingSession: boolean;
-  handleUnauthorizedSession: (status: number, reason?: 'timeout' | 'unauthorized') => boolean;
+  handleUnauthorizedSession: (
+    status: number,
+    reason?: 'timeout' | 'unauthorized',
+    failedToken?: string | null
+  ) => boolean;
   setCurrentUser: (user: AuthUser | null) => void;
   login: (user: AuthUser) => void;
   loginWithCredentials: (identifier: string, password: string) => Promise<AuthActionResult>;
@@ -1031,46 +1035,70 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
   };
 
+  const getActiveAuthToken = useCallback((): string | null => {
+    const memToken = currentUserRef.current?.token?.trim();
+    if (memToken) return memToken;
+    if (typeof window !== 'undefined') {
+      try {
+        const stored = localStorage.getItem('ekklesphere_token')?.trim();
+        if (stored) return stored;
+      } catch {}
+    }
+    return null;
+  }, []);
+
   const getAuthHeaders = (extraHeaders?: Record<string, string>): Record<string, string> => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       ...extraHeaders,
     };
-    const token =
-      currentUser?.token ||
-      (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
+    const token = getActiveAuthToken();
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
     return headers;
   };
 
-  const handleUnauthorizedSession = (
-    status: number,
-    reason?: 'timeout' | 'unauthorized'
-  ): boolean => {
-    if (status !== 401) return false;
-    setIsSessionVerified(false);
-    setIsVerifyingSession(false);
-    setSessionWarningSecondsLeft(null);
-    setSessionTimeoutOverrideMinutes(null);
-    setCurrentUser(null);
-    if (reason === 'timeout') {
-      const msg = 'Your session timed out due to inactivity. Please sign in again to continue.';
-      setSessionExpiredNotice(msg);
+  const handleUnauthorizedSession = useCallback(
+    (
+      status: number,
+      reason?: 'timeout' | 'unauthorized',
+      failedToken?: string | null
+    ): boolean => {
+      if (status !== 401) return false;
+      // Ignore stale 401s from a token that has already been rotated or replaced
+      const activeToken = getActiveAuthToken();
+      if (failedToken && activeToken && failedToken !== activeToken) {
+        return false;
+      }
+      const hadActiveSession = Boolean(currentUserRef.current?.token || activeToken);
+      setIsSessionVerified(false);
+      setIsVerifyingSession(false);
+      setSessionWarningSecondsLeft(null);
+      setSessionTimeoutOverrideMinutes(null);
+      currentUserRef.current = null;
+      setCurrentUser(null);
+      if (reason === 'timeout' || hadActiveSession) {
+        const msg =
+          reason === 'timeout'
+            ? 'Your session timed out due to inactivity. Please sign in again to continue.'
+            : 'Your session expired or is no longer valid. Please sign in again to continue.';
+        setSessionExpiredNotice(msg);
+        try {
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, msg);
+          }
+        } catch {}
+      }
       try {
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem(SESSION_EXPIRED_NOTICE_KEY, msg);
-        }
+        localStorage.removeItem('ekklesphere_token');
+        localStorage.removeItem('ekklesphere_user');
+        localStorage.removeItem(SESSION_LAST_ACTIVITY_KEY);
       } catch {}
-    }
-    try {
-      localStorage.removeItem('ekklesphere_token');
-      localStorage.removeItem('ekklesphere_user');
-      localStorage.removeItem(SESSION_LAST_ACTIVITY_KEY);
-    } catch {}
-    return true;
-  };
+      return true;
+    },
+    [getActiveAuthToken]
+  );
 
   // Multi-Tenant Platform Management (loaded strictly from server/Supabase API)
   const [tenants, setTenants] = useState<TenantChurch[]>([]);
@@ -1563,6 +1591,10 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setIsVerifyingSession(false);
     setSessionWarningSecondsLeft(null);
     setSessionTimeoutOverrideMinutes(null);
+    currentUserRef.current = null;
+    premisePollAbortRef.current?.abort();
+    premisePollAbortRef.current = null;
+    premisePollInFlightRef.current = false;
     setCurrentUser(null);
     setGoogleAuthError(null);
     setIsChangePasswordModalOpen(false);
@@ -1652,7 +1684,10 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         },
       });
       if (res.status === 401) {
-        logout({ reason: 'timeout' });
+        const latestToken = getActiveAuthToken();
+        if (!latestToken || latestToken === token) {
+          logout({ reason: 'timeout' });
+        }
         return;
       }
       if (!res.ok) return;
@@ -1664,6 +1699,12 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         );
       }
       if (data?.token && typeof data.token === 'string') {
+        if (currentUserRef.current) {
+          currentUserRef.current = { ...currentUserRef.current, token: data.token };
+        }
+        try {
+          localStorage.setItem('ekklesphere_token', data.token);
+        } catch {}
         setCurrentUser((prev) => {
           if (!prev) return prev;
           const updated: AuthUser = { ...prev, token: data.token };
@@ -4180,6 +4221,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const serverPremiseUnavailableErrorsRef = useRef(0);
   const premisePollTicksRef = useRef(0);
+  const premisePollInFlightRef = useRef(false);
+  const premisePollAbortRef = useRef<AbortController | null>(null);
 
   const refreshSystemSettings = async (): Promise<void> => {
     const token =
@@ -4311,10 +4354,14 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
   };
 
   const refreshLivePremise = async () => {
-    const token =
-      currentUser?.token ||
-      (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
+    const token = getActiveAuthToken();
     if (!token) {
+      return;
+    }
+    if (premisePollInFlightRef.current) {
+      return;
+    }
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       return;
     }
 
@@ -4326,21 +4373,43 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       return;
     }
 
+    premisePollInFlightRef.current = true;
+    const controller = new AbortController();
+    premisePollAbortRef.current = controller;
+    const timeoutId =
+      typeof window !== 'undefined' ? window.setTimeout(() => controller.abort(), 12_000) : null;
+
     try {
       let serverData: any = null;
       try {
         const res = await fetch('/api/campus-premise', {
           headers: getAuthHeaders(),
+          signal: controller.signal,
         });
-        if (handleUnauthorizedSession(res.status)) return;
+        if (res.status === 401) {
+          const errData = await res.json().catch(() => ({}));
+          const isTimeout =
+            errData?.error === 'session_timed_out' || errData?.code === 'SESSION_TIMEOUT';
+          handleUnauthorizedSession(401, isTimeout ? 'timeout' : 'unauthorized', token);
+          return;
+        }
         if (res.ok) {
           serverData = await res.json();
           serverPremiseUnavailableErrorsRef.current = 0;
         } else {
           serverPremiseUnavailableErrorsRef.current += 1;
         }
-      } catch {
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          return;
+        }
         serverPremiseUnavailableErrorsRef.current += 1;
+      } finally {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+        if (premisePollAbortRef.current === controller) {
+          premisePollAbortRef.current = null;
+        }
+        premisePollInFlightRef.current = false;
       }
 
       if (serverData?.premiseSettings) {
@@ -5030,8 +5099,13 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   useEffect(() => {
     if (!isSessionVerified || !currentUser?.token) {
+      premisePollAbortRef.current?.abort();
+      premisePollAbortRef.current = null;
+      premisePollInFlightRef.current = false;
       return;
     }
+    serverPremiseUnavailableErrorsRef.current = 0;
+    premisePollTicksRef.current = 0;
     refreshSystemSettings();
     refreshCommunicationStatus();
     if (
@@ -5054,8 +5128,27 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     refreshDonations();
     refreshFollowupTasks();
     refreshMemberConsentsAndRsvps();
-    const interval = setInterval(refreshLivePremise, 4000);
-    return () => clearInterval(interval);
+    const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshLivePremise();
+    }, 10_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        refreshLivePremise();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    return () => {
+      clearInterval(interval);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      premisePollAbortRef.current?.abort();
+      premisePollAbortRef.current = null;
+      premisePollInFlightRef.current = false;
+    };
   }, [isSessionVerified, currentUser?.id, currentUser?.organization_id, currentUser?.token]);
 
   const setChurchPremiseLocation = async (params: {

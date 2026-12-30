@@ -266,6 +266,19 @@ export const PilotCredentialSmsModal: React.FC<PilotCredentialSmsModalProps> = (
 
     setIsSending(true);
     try {
+      const headers = new Headers(getAuthHeaders());
+      const latestStoredToken =
+        typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token')?.trim() : null;
+      if (latestStoredToken) {
+        headers.set('Authorization', `Bearer ${latestStoredToken}`);
+      }
+      const authHeader = headers.get('Authorization') || '';
+      const usedToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+      if (!usedToken) {
+        setErrorMsg('Your session is missing or expired. Please sign in again before sending pilot SMS.');
+        return;
+      }
+
       const payload: Record<string, unknown> = {
         audience,
         autoProvisionMissing,
@@ -279,10 +292,20 @@ export const PilotCredentialSmsModal: React.FC<PilotCredentialSmsModalProps> = (
 
       const res = await fetch('/api/users/pilot-sms', {
         method: 'POST',
-        headers: getAuthHeaders(),
+        headers,
         body: JSON.stringify(payload),
       });
-      if (handleUnauthorizedSession(res.status)) return;
+      if (res.status === 401) {
+        const errData = await res.json().catch(() => ({}));
+        const isTimeout =
+          errData?.error === 'session_timed_out' || errData?.code === 'SESSION_TIMEOUT';
+        setErrorMsg(
+          errData?.message ||
+            'Your session expired. Please sign in again before sending pilot SMS.'
+        );
+        handleUnauthorizedSession(401, isTimeout ? 'timeout' : 'unauthorized', usedToken);
+        return;
+      }
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok && !data?.deliveries) {

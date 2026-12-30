@@ -277,6 +277,11 @@ function touchOrValidateServerSession(user, nowMs = Date.now()) {
   if (entry.revoked) {
     return { ok: false, reason: "revoked" };
   }
+  if (typeof entry.rotatedExpiresAtMs === "number" && nowMs > entry.rotatedExpiresAtMs) {
+    entry.revoked = true;
+    revokedSessionIds.add(entry.sid);
+    return { ok: false, reason: "revoked" };
+  }
   if (entry.idleTimeoutMs > 0 && nowMs - entry.lastActivityAt > entry.idleTimeoutMs) {
     entry.revoked = true;
     revokedSessionIds.add(entry.sid);
@@ -289,12 +294,25 @@ function touchOrValidateServerSession(user, nowMs = Date.now()) {
     idleTimeoutMinutes: entry.idleTimeoutMinutes
   };
 }
+function rotateServerSession(sid, graceMs = 6e4, nowMs = Date.now()) {
+  if (!sid) return;
+  const existing = serverSessionRegistry.get(sid);
+  if (existing) {
+    if (!existing.revoked) {
+      const nextExpiry = nowMs + Math.max(0, graceMs);
+      existing.rotatedExpiresAtMs = typeof existing.rotatedExpiresAtMs === "number" ? Math.min(existing.rotatedExpiresAtMs, nextExpiry) : nextExpiry;
+    }
+  } else {
+    revokedSessionIds.add(sid);
+  }
+}
 function revokeServerSession(sid) {
   if (!sid) return;
   revokedSessionIds.add(sid);
   const existing = serverSessionRegistry.get(sid);
   if (existing) {
     existing.revoked = true;
+    existing.rotatedExpiresAtMs = void 0;
   }
 }
 function signToken(payload, expiresIn = "24h") {
@@ -4072,22 +4090,45 @@ var PlatformStore = class {
   // SUPABASE AUTH IDENTITY & MEMBERSHIP RESOLUTION (Phase 0 #1 & #4)
   // ===========================================================================
   async verifySupabaseAccessToken(accessToken) {
+    const cleanToken2 = typeof accessToken === "string" ? accessToken.trim() : "";
+    if (!cleanToken2 || cleanToken2.split(".").length !== 3) {
+      return null;
+    }
+    const VERIFY_TIMEOUT_MS = 5e3;
     const sb = this.activeSupabase;
     let sbUser = null;
     if (sb) {
-      const { data, error } = await sb.auth.getUser(accessToken);
-      if (error || !data?.user) {
+      let timeoutId;
+      try {
+        const result = await Promise.race([
+          sb.auth.getUser(cleanToken2),
+          new Promise((resolve) => {
+            timeoutId = setTimeout(
+              () => resolve({ data: null, error: new Error("Supabase auth verification timed out") }),
+              VERIFY_TIMEOUT_MS
+            );
+          })
+        ]);
+        if (result?.error || !result?.data?.user) {
+          return null;
+        }
+        sbUser = result.data.user;
+      } catch {
         return null;
+      } finally {
+        if (timeoutId) clearTimeout(timeoutId);
       }
-      sbUser = data.user;
     } else if (!this.isTestRuntime && this.supabaseUrl && this.supabaseAuthKey) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), VERIFY_TIMEOUT_MS);
       try {
         const res = await fetch(`${this.supabaseUrl.replace(/\/+$/, "")}/auth/v1/user`, {
           method: "GET",
           headers: {
             apikey: this.supabaseAuthKey,
-            Authorization: `Bearer ${accessToken}`
-          }
+            Authorization: `Bearer ${cleanToken2}`
+          },
+          signal: controller.signal
         });
         if (!res.ok) return null;
         const payload = await res.json();
@@ -4095,6 +4136,8 @@ var PlatformStore = class {
         sbUser = payload;
       } catch {
         return null;
+      } finally {
+        clearTimeout(timeoutId);
       }
     } else {
       return null;
@@ -28728,7 +28771,7 @@ app.post("/api/auth/session/keepalive", authSessionLimiter, requireUser, async (
     const orgTimeout = await platformStore.getOrganizationSessionTimeoutMinutes(orgId);
     const effectiveTimeout = normalizeIdleTimeoutMinutes(orgTimeout);
     if (verifiedUser.sid) {
-      revokeServerSession(verifiedUser.sid);
+      rotateServerSession(verifiedUser.sid, 6e4);
     }
     const { token, idleTimeoutMinutes, expiresAt } = signSessionToken(
       {
@@ -28736,6 +28779,7 @@ app.post("/api/auth/session/keepalive", authSessionLimiter, requireUser, async (
         email: verifiedUser.email,
         role: verifiedUser.role,
         name: verifiedUser.name,
+        designation: verifiedUser.designation,
         organization_id: orgId,
         tenant_id: orgId,
         campus_id: verifiedUser.campus_id,

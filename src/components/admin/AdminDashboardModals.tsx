@@ -45,6 +45,8 @@ import {
 } from '../../utils/settingsConnections';
 import { computeServiceBinaryStatus } from '../../utils/serviceStatus';
 import type { ServiceQrTarget } from './ServiceQrModal';
+import { usePagination } from '../../hooks/usePagination';
+import { PaginationBar } from '../common/PaginationBar';
 
 function getLiveWindowPreset(): { date: string; startsAt: string; endsAt: string } {
   const now = new Date();
@@ -2141,6 +2143,11 @@ export const FollowupQueueModal = React.memo<FollowupQueueModalProps>(
       }
     }, [isOpen]);
 
+    const tasksPagination = usePagination(followupTasks, {
+      initialPageSize: 8,
+      resetKey: isOpen ? 'open' : 'closed',
+    });
+
     if (!isOpen) return null;
 
     const memberById = new Map(members.map((m) => [m.id, m]));
@@ -2232,7 +2239,7 @@ export const FollowupQueueModal = React.memo<FollowupQueueModalProps>(
                 No pastoral follow-up tasks in the queue yet.
               </div>
             ) : (
-              followupTasks.map((t) => {
+              tasksPagination.pageItems.map((t) => {
                 const person = memberById.get(t.personId);
                 const personPhone = t.personPhone || person?.phoneE164 || person?.phoneNumber;
                 const personEmail = t.personEmail || person?.email;
@@ -2501,6 +2508,21 @@ export const FollowupQueueModal = React.memo<FollowupQueueModalProps>(
               })
             )}
           </div>
+
+          {followupTasks.length > 0 && (
+            <PaginationBar
+              compact
+              currentPage={tasksPagination.currentPage}
+              totalPages={tasksPagination.totalPages}
+              totalItems={tasksPagination.totalItems}
+              pageSize={tasksPagination.pageSize}
+              startIndex={tasksPagination.startIndex}
+              endIndex={tasksPagination.endIndex}
+              onPageChange={tasksPagination.setCurrentPage}
+              itemLabel="care tasks"
+              className="mt-2 rounded-xl border border-[#E9EBF5] dark:border-[#2D2D55]"
+            />
+          )}
 
           <div className="pt-4 mt-3 border-t border-[#E9EBF5] dark:border-[#2D2D55] flex justify-end">
             <button
