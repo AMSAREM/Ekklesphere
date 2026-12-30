@@ -86,6 +86,123 @@ export function getGoogleOAuthRedirectTo(originOverride?: string, inIframeOverri
   return inIframe ? `${origin}/api/auth/google-callback` : `${origin}/app`;
 }
 
+const PUBLIC_CONFIG_CACHE_KEY = 'ekklesphere_public_config_v1';
+const PUBLIC_CONFIG_FRESH_MS = 5 * 60 * 1000;
+const PUBLIC_CONFIG_MAX_STALE_MS = 24 * 60 * 60 * 1000;
+
+interface CachedPublicConfig {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  googleOAuthConfigured: boolean;
+  storageBackend?: string;
+  cachedAt: number;
+}
+
+let backgroundConfigRefreshInFlight: Promise<void> | null = null;
+
+function readCachedPublicConfig(): CachedPublicConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(PUBLIC_CONFIG_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedPublicConfig>;
+    if (
+      typeof parsed?.supabaseUrl !== 'string' ||
+      typeof parsed?.supabaseAnonKey !== 'string' ||
+      typeof parsed?.cachedAt !== 'number'
+    ) {
+      return null;
+    }
+    if (!parsed.supabaseUrl.trim() || !parsed.supabaseAnonKey.trim()) return null;
+    if (Date.now() - parsed.cachedAt > PUBLIC_CONFIG_MAX_STALE_MS) return null;
+    return {
+      supabaseUrl: parsed.supabaseUrl.trim(),
+      supabaseAnonKey: parsed.supabaseAnonKey.trim(),
+      googleOAuthConfigured: Boolean(parsed.googleOAuthConfigured),
+      storageBackend: typeof parsed.storageBackend === 'string' ? parsed.storageBackend : undefined,
+      cachedAt: parsed.cachedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPublicConfig(payload: {
+  supabaseUrl: string;
+  supabaseAnonKey: string;
+  googleOAuthConfigured?: boolean;
+  storageBackend?: string;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cleanUrl = payload.supabaseUrl.trim();
+    const cleanKey = payload.supabaseAnonKey.trim();
+    if (!cleanUrl || !cleanKey) return;
+    const entry: CachedPublicConfig = {
+      supabaseUrl: cleanUrl,
+      supabaseAnonKey: cleanKey,
+      googleOAuthConfigured: Boolean(payload.googleOAuthConfigured ?? (cleanUrl && cleanKey)),
+      storageBackend: payload.storageBackend,
+      cachedAt: Date.now(),
+    };
+    localStorage.setItem(PUBLIC_CONFIG_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function fetchPublicConfigWithTimeout(timeoutMs = 6000): Promise<CachedPublicConfig | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), timeoutMs)
+      : null;
+  try {
+    const res = await fetch('/api/auth/public-config', {
+      method: 'GET',
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const url = typeof data?.supabaseUrl === 'string' ? data.supabaseUrl.trim() : '';
+    const anonKey =
+      typeof data?.supabaseAnonKey === 'string' ? data.supabaseAnonKey.trim() : '';
+    if (!url || !anonKey) return null;
+    const config: CachedPublicConfig = {
+      supabaseUrl: url,
+      supabaseAnonKey: anonKey,
+      googleOAuthConfigured: Boolean(data?.googleOAuthConfigured),
+      storageBackend: typeof data?.storageBackend === 'string' ? data.storageBackend : undefined,
+      cachedAt: Date.now(),
+    };
+    writeCachedPublicConfig(config);
+    return config;
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+function schedulePublicConfigRevalidate(): void {
+  if (backgroundConfigRefreshInFlight || typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return;
+  }
+  backgroundConfigRefreshInFlight = fetchPublicConfigWithTimeout(6000)
+    .then((fresh) => {
+      if (fresh && !cachedSupabaseClient) {
+        const client = createConfiguredClient(fresh.supabaseUrl, fresh.supabaseAnonKey);
+        if (client) cachedSupabaseClient = client;
+      }
+    })
+    .finally(() => {
+      backgroundConfigRefreshInFlight = null;
+    });
+}
+
 export async function ensureSupabaseBrowserClient(): Promise<SupabaseClient | null> {
   if (cachedSupabaseClient) {
     return cachedSupabaseClient;
@@ -93,24 +210,30 @@ export async function ensureSupabaseBrowserClient(): Promise<SupabaseClient | nu
   if (typeof window === 'undefined' || typeof fetch === 'undefined') {
     return null;
   }
+
+  // Stale-while-revalidate: hydrate immediately from non-secret cached public config
+  const cached = readCachedPublicConfig();
+  if (cached) {
+    const client = createConfiguredClient(cached.supabaseUrl, cached.supabaseAnonKey);
+    if (client) {
+      cachedSupabaseClient = client;
+      if (Date.now() - cached.cachedAt > PUBLIC_CONFIG_FRESH_MS) {
+        schedulePublicConfigRevalidate();
+      }
+      return cachedSupabaseClient;
+    }
+  }
+
   if (!pendingClientInit) {
-    pendingClientInit = fetch('/api/auth/public-config', {
-      method: 'GET',
-      cache: 'no-store',
-    })
-      .then(async (res) => {
-        if (!res.ok) return null;
-        const data = await res.json();
-        const url = typeof data?.supabaseUrl === 'string' ? data.supabaseUrl.trim() : '';
-        const anonKey =
-          typeof data?.supabaseAnonKey === 'string' ? data.supabaseAnonKey.trim() : '';
-        const client = createConfiguredClient(url, anonKey);
+    pendingClientInit = fetchPublicConfigWithTimeout(6000)
+      .then((data) => {
+        if (!data) return null;
+        const client = createConfiguredClient(data.supabaseUrl, data.supabaseAnonKey);
         if (client) {
           cachedSupabaseClient = client;
         }
         return client;
       })
-      .catch(() => null)
       .finally(() => {
         if (!cachedSupabaseClient) {
           pendingClientInit = null;

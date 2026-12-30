@@ -101,6 +101,7 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
     followupTasks,
     currentUser,
     isSessionVerified,
+    isLicenseAccessBlocked,
     handleUnauthorizedSession,
     addFollowupTask,
     resolveFollowupTask,
@@ -117,16 +118,25 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
 
   useEffect(() => {
     let cancelled = false;
-    if (!isSessionVerified || !currentUser?.token) return;
+    if (!isSessionVerified || !currentUser?.token || isLicenseAccessBlocked) return;
+    const role = String(currentUser.verifiedRole || currentUser.role || '').toLowerCase();
+    const canFetchTrend =
+      Boolean(currentUser.is_creator) ||
+      ['admin', 'pastor', 'usher', 'group_leader', 'super_admin', 'creator'].includes(role);
+    const hasOrgScope = Boolean(currentUser.organization_id || currentUser.tenant_id);
+    if (!canFetchTrend || !hasOrgScope) return;
 
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     fetch('/api/attendance/weekly-trend', {
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${currentUser.token}`,
       },
+      ...(controller ? { signal: controller.signal } : {}),
     })
       .then((res) => {
-        if (handleUnauthorizedSession(res.status)) return null;
+        if (handleUnauthorizedSession(res.status, undefined, currentUser.token)) return null;
+        if (res.status === 403) return null;
         return res.ok ? (res.json() as Promise<ThirtyDayAttendanceTrendResponse>) : null;
       })
       .then((data) => {
@@ -138,12 +148,18 @@ export const VisitorTrendsAnalysis: React.FC<VisitorTrendsAnalysisProps> = ({
 
     return () => {
       cancelled = true;
+      controller?.abort();
     };
   }, [
     isSessionVerified,
+    isLicenseAccessBlocked,
     attendanceRecords.length,
     services.length,
     currentUser?.token,
+    currentUser?.role,
+    currentUser?.verifiedRole,
+    currentUser?.is_creator,
+    currentUser?.organization_id,
     currentUser?.tenant_id,
     currentUser?.campus_id,
     handleUnauthorizedSession,

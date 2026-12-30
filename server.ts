@@ -2280,7 +2280,7 @@ app.post(
         ? liveResult.message
         : `Test SMS payload validated via ${parsed.data.provider} (Sender ID: ${senderId}).${
             isArkesel && !arkeselConfigured
-              ? ' Save your church Arkesel API key in SMS & Paystack Gateways to transmit live SMS.'
+              ? ' Configure the platform Arkesel API key or save your church Arkesel API key in SMS & Paystack Gateways to transmit live SMS.'
               : ''
           }`,
     });
@@ -6500,43 +6500,62 @@ app.post(
 
 app.get('/api/auth/me', requireUser, enforceOrganizationScope, async (req: Request, res: Response) => {
   try {
-    const [credStatus, memberProfile, org] = await Promise.all([
+    const orgId = req.organizationId || undefined;
+    const [credStatus, orgCore, memberProfile, licenseEval] = await Promise.all([
       platformStore.getCredentialStatus(req.user!.id, req.user!.email),
-      req.organizationId
-        ? platformStore.getMemberProfileForSession(req.organizationId, req.user!.id, req.user!.email)
+      orgId ? platformStore.getOrganisationCoreRow(orgId) : Promise.resolve(null),
+      orgId
+        ? platformStore.getMemberProfileForSession(orgId, req.user!.id, req.user!.email)
         : Promise.resolve(null),
-      req.organizationId
-        ? platformStore.getOrganisationById(req.organizationId)
+      orgId
+        ? platformStore.evaluateOrganizationLicense(orgId).catch(() => null)
         : Promise.resolve(null),
     ]);
-    const sessionTimeoutMinutes = await platformStore.getOrganizationSessionTimeoutMinutes(
-      req.organizationId
-    );
+    const rawSettings =
+      orgCore?.settings && typeof orgCore.settings === 'object'
+        ? (orgCore.settings as Record<string, any>)
+        : {};
+    const rawTimeout = rawSettings.session_timeout_minutes ?? orgCore?.session_timeout_minutes;
+    const parsedTimeout = Number(rawTimeout);
+    const sessionTimeoutMinutes =
+      rawTimeout !== undefined && rawTimeout !== null && Number.isFinite(parsedTimeout)
+        ? parsedTimeout <= 0
+          ? 0
+          : Math.max(1, Math.min(480, Math.round(parsedTimeout)))
+        : 30;
     const resolvedDesignation =
       req.user!.designation ||
       (memberProfile?.designation || memberProfile?.officerName
         ? String(memberProfile.designation || memberProfile.officerName).trim()
-        : undefined) ||
-      (req.organizationId
-        ? await platformStore.resolveUserDesignation(req.organizationId, req.user!.id, req.user!.email)
         : undefined);
+    const orgName = orgCore?.name ? String(orgCore.name) : undefined;
+    const orgCity = rawSettings.city || orgCore?.city || 'Accra';
     return res.status(200).json({
       user: {
         ...req.user,
         ...(resolvedDesignation ? { designation: resolvedDesignation } : {}),
-        organizationName: org?.name || undefined,
+        organizationName: orgName,
         avatar: memberProfile?.imageUrl || undefined,
         mustChangePassword: credStatus.mustChangePassword,
       },
       memberProfile,
       organizationId: req.organizationId,
-      organizationName: org?.name || undefined,
-      organization: org
+      organizationName: orgName,
+      organization: orgCore
         ? {
-            id: org.id,
-            name: org.name,
-            slug: org.slug,
-            city: org.city,
+            id: String(orgCore.id),
+            name: String(orgCore.name),
+            slug: String(orgCore.slug || ''),
+            city: String(orgCity),
+          }
+        : null,
+      license: licenseEval
+        ? {
+            allowed: licenseEval.allowed,
+            code: licenseEval.code,
+            status: licenseEval.status,
+            httpStatus: licenseEval.httpStatus,
+            message: licenseEval.message,
           }
         : null,
       isCreator: isCreatorClaim(req.user),
@@ -7835,7 +7854,7 @@ app.post(
           configured: false,
           error: 'arkesel_not_configured',
           message:
-            'Arkesel API key is not configured. Save your church Arkesel API key in System Settings → Gateways first.',
+            'Arkesel API key is not configured. Configure the platform Arkesel API key in Creator Console or save your church Arkesel API key in System Settings → Gateways first.',
         });
       }
 

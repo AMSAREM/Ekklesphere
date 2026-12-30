@@ -98,13 +98,17 @@ const EkklesphereMain: React.FC = () => {
   if (viewMode === 'creator') {
     if (isVerifyingSession) {
       return (
-        <div className="min-h-dvh w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0B0B1A] text-[#1D1B3A] dark:text-[#F2F2FA]">
-          <div className="flex flex-col items-center gap-3">
-            <div className="w-8 h-8 rounded-full border-2 border-[#6D5CF2] border-t-transparent animate-spin" />
-            <p className="text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8]">
-              Verifying session...
+        <div className="min-h-dvh w-full flex flex-col bg-[#F8F9FD] dark:bg-[#0B0B1A] text-[#1D1B3A] dark:text-[#F2F2FA]">
+          <header className="w-full h-14 px-4 sm:px-6 border-b border-[#E3E5F2] dark:border-[#24244A] bg-white/90 dark:bg-[#12122B]/90 flex items-center justify-between">
+            <span className="text-sm font-bold tracking-tight">Ekklesphere Creator Console</span>
+            <span className="w-4 h-4 rounded-full border-2 border-[#6D5CF2] border-t-transparent animate-spin" aria-hidden="true" />
+          </header>
+          <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 py-8 flex flex-col items-center justify-center gap-3 text-center">
+            <h1 className="text-base font-bold">Restoring your console session</h1>
+            <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+              Checking your verified platform credentials...
             </p>
-          </div>
+          </main>
         </div>
       );
     }
@@ -152,13 +156,29 @@ const EkklesphereMain: React.FC = () => {
   // Standard Church Application Portals View (viewMode === 'app')
   if (isVerifyingSession) {
     return (
-      <div className="min-h-dvh w-full flex items-center justify-center bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA]">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 rounded-full border-2 border-[#6D5CF2] border-t-transparent animate-spin" />
-          <p className="text-xs font-semibold text-[#666A86] dark:text-[#A9ACC8]">
+      <div className="min-h-dvh w-full flex flex-col bg-[#F8F9FD] dark:bg-[#0D0D22] text-[#1D1B3A] dark:text-[#F2F2FA]">
+        <header className="w-full h-14 px-4 sm:px-6 border-b border-[#E3E5F2] dark:border-[#24244A] bg-white/90 dark:bg-[#12122B]/90 flex items-center justify-between">
+          <span className="text-sm font-bold tracking-tight">Ekklesphere</span>
+          <span className="inline-flex items-center gap-2 text-xs font-medium text-[#666A86] dark:text-[#A9ACC8]">
+            <span className="w-3.5 h-3.5 rounded-full border-2 border-[#6D5CF2] border-t-transparent animate-spin" aria-hidden="true" />
             Verifying session...
-          </p>
-        </div>
+          </span>
+        </header>
+        <main className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-6 space-y-4">
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-bold">Loading your church portal</h1>
+            <p className="text-xs text-[#666A86] dark:text-[#A9ACC8]">
+              Confirming your active session and organization access.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3" aria-hidden="true">
+            <div className="h-24 rounded-2xl bg-white dark:bg-[#191938] border border-[#E9EBF5] dark:border-[#2D2D55] animate-pulse" />
+            <div className="h-24 rounded-2xl bg-white dark:bg-[#191938] border border-[#E9EBF5] dark:border-[#2D2D55] animate-pulse" />
+            <div className="h-24 rounded-2xl bg-white dark:bg-[#191938] border border-[#E9EBF5] dark:border-[#2D2D55] animate-pulse" />
+            <div className="h-24 rounded-2xl bg-white dark:bg-[#191938] border border-[#E9EBF5] dark:border-[#2D2D55] animate-pulse" />
+          </div>
+          <div className="h-56 rounded-2xl bg-white dark:bg-[#191938] border border-[#E9EBF5] dark:border-[#2D2D55] animate-pulse" aria-hidden="true" />
+        </main>
       </div>
     );
   }

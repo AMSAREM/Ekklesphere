@@ -252,7 +252,7 @@ export const PilotCredentialSmsModal: React.FC<PilotCredentialSmsModalProps> = (
 
     if (!communicationStatus.arkeselConfigured) {
       setErrorMsg(
-        'Arkesel SMS API key is not configured yet. Open System Settings → Gateways to save your church Arkesel key first.'
+        'Arkesel SMS API key is not configured yet. Ask the platform creator to configure the platform Arkesel key or open System Settings → Gateways to save your church key first.'
       );
       return;
     }

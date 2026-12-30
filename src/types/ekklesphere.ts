@@ -579,7 +579,7 @@ export interface ChurchMessageTemplate {
 
 export interface TenantGatewayConfigSummary {
   arkeselConfigured: boolean;
-  arkeselSource: 'tenant' | 'platform_env' | 'none';
+  arkeselSource: 'tenant' | 'platform_saved' | 'platform_env' | 'none';
   arkeselKeyMasked: string | null;
   resendConfigured: boolean;
   resendSource: 'tenant' | 'platform_env' | 'none';
@@ -1044,7 +1044,7 @@ export interface ChurchWallPost {
 
 export interface ArkeselBalanceDetails {
   configured: boolean;
-  source: 'tenant' | 'platform_env' | 'none';
+  source: 'tenant' | 'platform_saved' | 'platform_env' | 'none';
   smsCredits: number | null;
   mainBalance: number | null;
   currency: string;
@@ -1085,7 +1085,7 @@ export interface ArkeselCreditPurchase {
 
 export interface ArkeselOverviewSummary {
   configured: boolean;
-  source: 'tenant' | 'platform_env' | 'none';
+  source: 'tenant' | 'platform_saved' | 'platform_env' | 'none';
   keyMasked: string | null;
   defaultSenderId: string;
   balance: ArkeselBalanceDetails;

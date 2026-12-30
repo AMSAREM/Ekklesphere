@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { app } from '../server';
 import { signToken, TEST_ANCHOR_ORGANIZATION_ID } from '../lib/auth';
+import { platformStore } from '../src/server/platformStore';
 
 describe('Creator Console Platform SMS & Email Gateways', () => {
   const creatorToken = signToken({
@@ -28,6 +29,7 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
   const origFetch = globalThis.fetch;
 
   beforeEach(() => {
+    platformStore.resetForTests();
     delete process.env.ARKESEL_API_KEY;
     delete process.env.RESEND_API_KEY;
     delete process.env.RESEND_FROM_EMAIL;
@@ -206,5 +208,133 @@ describe('Creator Console Platform SMS & Email Gateways', () => {
     expect(replyRes.body.smsResult?.ok).toBe(true);
     expect(replyRes.body.smsResult?.senderId).toBe('EKKLESPH');
     expect(replyRes.body.smsResult?.recipients).toEqual(['233551234567']);
+  });
+
+  it('routes church test-sms, pilot-sms, and automated pastoral lookups through Creator saved Arkesel key without leaking key tail or reseller balance', async () => {
+    // Creator saves platform Arkesel key (no church key, no ARKESEL_API_KEY env var)
+    const creatorSave = await request(app)
+      .put('/api/console/communications/gateways')
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({
+        arkeselApiKey: 'ark_creator_routed_4321',
+        arkeselSenderId: 'EKKLESPH',
+      });
+    expect(creatorSave.status).toBe(200);
+
+    // Church admin sees Arkesel configured via platform_saved without key plaintext or masked tail
+    const [statusRes, gwRes] = await Promise.all([
+      request(app)
+        .get('/api/communications/status')
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app)
+        .get('/api/system-settings/gateways')
+        .set('Authorization', `Bearer ${adminToken}`),
+    ]);
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body.arkeselConfigured).toBe(true);
+    expect(statusRes.body.arkeselSource).toBe('platform_saved');
+    expect(statusRes.body.arkeselKeyMasked).toBeNull();
+    expect(JSON.stringify(statusRes.body)).not.toContain('ark_creator_routed_4321');
+    expect(JSON.stringify(statusRes.body)).not.toContain('4321');
+
+    expect(gwRes.status).toBe(200);
+    expect(gwRes.body.gateways.arkeselConfigured).toBe(true);
+    expect(gwRes.body.gateways.arkeselSource).toBe('platform_saved');
+    expect(gwRes.body.gateways.arkeselKeyMasked).toBeNull();
+    expect(JSON.stringify(gwRes.body)).not.toContain('ark_creator_routed_4321');
+    expect(JSON.stringify(gwRes.body)).not.toContain('4321');
+
+    const fetchSpy = vi.fn(async (url: string | URL | Request, _init?: RequestInit) => {
+      const target = String(url);
+      if (target.includes('sms.arkesel.com/api/v2/sms/send')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ status: 'success', data: [{ id: 'ark_routed_1' }] }),
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${target}`);
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    // Arkesel overview MUST NOT call account-wide balance/history APIs with the Creator's saved key
+    const overviewRes = await request(app)
+      .get('/api/communications/arkesel/overview')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(overviewRes.status).toBe(200);
+    expect(overviewRes.body.overview.configured).toBe(true);
+    expect(overviewRes.body.overview.source).toBe('platform_saved');
+    expect(overviewRes.body.overview.keyMasked).toBeNull();
+    expect(overviewRes.body.overview.balance.smsCredits).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Church test-sms routes through Creator's saved Arkesel key
+    const testSmsRes = await request(app)
+      .post('/api/system-settings/test-sms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        provider: 'Arkesel SMS',
+        senderId: 'MYCHURCH',
+        recipientPhone: '0245550199',
+        message: 'Creator routed test SMS',
+      });
+    expect(testSmsRes.status).toBe(200);
+    expect(testSmsRes.body.mode).toBe('live');
+    expect(testSmsRes.body.source).toBe('platform_saved');
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect((fetchSpy.mock.calls[0]?.[1] as RequestInit)?.headers).toMatchObject({
+      'api-key': 'ark_creator_routed_4321',
+    });
+
+    // Church pilot-sms routes through Creator's saved Arkesel key instead of returning arkesel_not_configured
+    const memberRes = await request(app)
+      .post('/api/members')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        firstName: 'Ama',
+        lastName: 'Boateng',
+        phoneE164: '+233245550123',
+      });
+    expect(memberRes.status).toBe(201);
+
+    const pilotRes = await request(app)
+      .post('/api/users/pilot-sms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ audience: 'all_temp_password' });
+    expect(pilotRes.status).toBe(200);
+    expect(pilotRes.body.sentCount).toBeGreaterThanOrEqual(1);
+    expect(pilotRes.body.error).not.toBe('arkesel_not_configured');
+    const lastPilotCall = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+    expect((lastPilotCall?.[1] as RequestInit)?.headers).toMatchObject({
+      'api-key': 'ark_creator_routed_4321',
+    });
+
+    // Automated pastoral care key lookup resolves platform_saved
+    const resolvedPastoral = await platformStore.getResolvedArkeselApiKey(TEST_ANCHOR_ORGANIZATION_ID);
+    expect(resolvedPastoral).toEqual({
+      apiKey: 'ark_creator_routed_4321',
+      source: 'platform_saved',
+    });
+
+    // Church-specific key still overrides when explicitly saved by the church
+    await request(app)
+      .put('/api/system-settings/gateways')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ arkeselApiKey: 'ark_church_override_9900' });
+
+    const overrideTest = await request(app)
+      .post('/api/system-settings/test-sms')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        provider: 'Arkesel SMS',
+        senderId: 'MYCHURCH',
+        recipientPhone: '0245550199',
+      });
+    expect(overrideTest.status).toBe(200);
+    expect(overrideTest.body.source).toBe('tenant');
+    const overrideCall = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+    expect((overrideCall?.[1] as RequestInit)?.headers).toMatchObject({
+      'api-key': 'ark_church_override_9900',
+    });
   });
 });

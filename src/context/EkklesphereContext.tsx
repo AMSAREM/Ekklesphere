@@ -76,6 +76,10 @@ import {
   normalizeMemberDepartmentFields,
   resolveMemberDepartments,
 } from '../utils/memberDepartments';
+import {
+  isPublicLandingLocation,
+  resolvePublicLegalPageFromLocation,
+} from '../utils/authRoute';
 
 export interface ServiceQrCheckInResult {
   ok: boolean;
@@ -287,7 +291,7 @@ function normalizePersonRecord(input: Partial<Person> | Record<string, unknown>)
 
 export interface CommunicationGatewayStatusState {
   arkeselConfigured: boolean;
-  arkeselSource?: 'tenant' | 'platform_env' | 'none';
+  arkeselSource?: 'tenant' | 'platform_saved' | 'platform_env' | 'none';
   arkeselKeyMasked?: string | null;
   resendConfigured: boolean;
   resendSource?: 'tenant' | 'platform_env' | 'none';
@@ -314,6 +318,7 @@ interface EkklesphereContextType {
   currentUser: AuthUser | null;
   isSessionVerified: boolean;
   isVerifyingSession: boolean;
+  isLicenseAccessBlocked: boolean;
   handleUnauthorizedSession: (
     status: number,
     reason?: 'timeout' | 'unauthorized',
@@ -842,6 +847,9 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   const [isSessionVerified, setIsSessionVerified] = useState<boolean>(false);
   const [isVerifyingSession, setIsVerifyingSession] = useState<boolean>(() => Boolean(getUsableLocalToken()));
+  const [isLicenseAccessBlocked, setIsLicenseAccessBlocked] = useState<boolean>(false);
+  const isLicenseAccessBlockedRef = useRef<boolean>(false);
+  isLicenseAccessBlockedRef.current = isLicenseAccessBlocked;
   const [sessionWarningSecondsLeft, setSessionWarningSecondsLeft] = useState<number | null>(null);
   const [sessionTimeoutOverrideMinutes, setSessionTimeoutOverrideMinutes] = useState<number | null>(null);
   const [sessionExpiredNotice, setSessionExpiredNotice] = useState<string | null>(() => {
@@ -1074,6 +1082,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const hadActiveSession = Boolean(currentUserRef.current?.token || activeToken);
       setIsSessionVerified(false);
       setIsVerifyingSession(false);
+      setIsLicenseAccessBlocked(false);
       setSessionWarningSecondsLeft(null);
       setSessionTimeoutOverrideMinutes(null);
       currentUserRef.current = null;
@@ -1099,6 +1108,21 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     },
     [getActiveAuthToken]
   );
+
+  const inspectForbiddenLicenseResponse = useCallback((res: Response): boolean => {
+    if (res.status !== 403) return false;
+    void res
+      .clone()
+      .json()
+      .then((errBody) => {
+        const errCode = String(errBody?.error || '');
+        if (errCode === 'license_enforcement_blocked' || errCode === 'unassigned_organization') {
+          setIsLicenseAccessBlocked(true);
+        }
+      })
+      .catch(() => {});
+    return true;
+  }, []);
 
   // Multi-Tenant Platform Management (loaded strictly from server/Supabase API)
   const [tenants, setTenants] = useState<TenantChurch[]>([]);
@@ -1425,6 +1449,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setSessionWarningSecondsLeft(null);
     clearSessionExpiredNotice();
     setCurrentUser(verifiedUser);
+    isLicenseAccessBlockedRef.current = false;
+    setIsLicenseAccessBlocked(false);
     setIsVerifyingSession(false);
     setIsSessionVerified(Boolean(verifiedUser.token));
     if (verifiedUser.role === 'creator' || verifiedUser.role === 'super_admin' || verifiedUser.is_creator) {
@@ -1589,6 +1615,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     setIsSessionVerified(false);
     setIsVerifyingSession(false);
+    isLicenseAccessBlockedRef.current = false;
+    setIsLicenseAccessBlocked(false);
     setSessionWarningSecondsLeft(null);
     setSessionTimeoutOverrideMinutes(null);
     currentUserRef.current = null;
@@ -2145,13 +2173,23 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   useEffect(() => {
     let active = true;
+    let authMeAbort: AbortController | null = null;
+    let authMeTimeoutId: ReturnType<typeof setTimeout> | null = null;
 
     // 1. Validate stored JWT against backend (/api/auth/me) so expired or tampered tokens fail closed
     const storedToken = getUsableLocalToken();
     if (storedToken) {
       setIsVerifyingSession(true);
+      authMeAbort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      authMeTimeoutId =
+        authMeAbort !== null
+          ? setTimeout(() => {
+              authMeAbort?.abort();
+            }, 8000)
+          : null;
       fetch('/api/auth/me', {
         headers: { Authorization: `Bearer ${storedToken}` },
+        ...(authMeAbort ? { signal: authMeAbort.signal } : {}),
       })
         .then(async (res) => {
           if (!active) return;
@@ -2171,6 +2209,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
             localStorage.removeItem('ekklesphere_user');
             localStorage.removeItem(SESSION_LAST_ACTIVITY_KEY);
             setIsSessionVerified(false);
+            isLicenseAccessBlockedRef.current = false;
+            setIsLicenseAccessBlocked(false);
             setCurrentUser(null);
             return;
           }
@@ -2226,6 +2266,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
               resolvedOrgName || undefined
             );
             setCurrentUser(hydrated);
+            setIsLicenseAccessBlocked(Boolean(data.license && data.license.allowed === false));
             setIsSessionVerified(true);
             localStorage.setItem('ekklesphere_user', JSON.stringify(hydrated));
             if (data.memberProfile?.id) {
@@ -2239,8 +2280,18 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
             }
           }
         })
-        .catch(() => {})
+        .catch(() => {
+          if (!active) return;
+          // Fail closed on startup timeout or network outage so UI never hangs on a spinner
+          setIsSessionVerified(false);
+          setIsLicenseAccessBlocked(false);
+          setCurrentUser(null);
+        })
         .finally(() => {
+          if (authMeTimeoutId !== null) {
+            clearTimeout(authMeTimeoutId);
+            authMeTimeoutId = null;
+          }
           if (active) {
             setIsVerifyingSession(false);
           }
@@ -2248,6 +2299,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     } else {
       // Zero-trust rule: never retain cached user/organisation state without a verifiable Bearer token
       setIsSessionVerified(false);
+      isLicenseAccessBlockedRef.current = false;
+      setIsLicenseAccessBlocked(false);
       setIsVerifyingSession(false);
       try {
         localStorage.removeItem('ekklesphere_user');
@@ -2374,23 +2427,38 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     }
 
-    void ensureSupabaseBrowserClient().then((client) => {
-      if (!active || !client) return;
-      const { data: authSub } = client.auth.onAuthStateChange((event, session) => {
-        if (
-          active &&
-          (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
-          session?.access_token &&
-          !completingOAuthCallbackRef.current
-        ) {
-          void exchangeSupabaseAccessToken(session.access_token);
-        }
+    const hasUrlOAuthParams =
+      typeof window !== 'undefined' &&
+      parseOAuthCallbackParams(window.location.search, window.location.hash).hasOAuthParams;
+    const isPublicMarketingRoute =
+      typeof window !== 'undefined' &&
+      !hasUrlOAuthParams &&
+      (isPublicLandingLocation(window.location.pathname, window.location.search) ||
+        Boolean(resolvePublicLegalPageFromLocation(window.location.pathname, window.location.search)));
+
+    if (!isPublicMarketingRoute) {
+      void ensureSupabaseBrowserClient().then((client) => {
+        if (!active || !client) return;
+        const { data: authSub } = client.auth.onAuthStateChange((event, session) => {
+          if (
+            active &&
+            (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
+            session?.access_token &&
+            !completingOAuthCallbackRef.current
+          ) {
+            void exchangeSupabaseAccessToken(session.access_token);
+          }
+        });
+        authUnsubscribe = () => authSub?.subscription?.unsubscribe();
       });
-      authUnsubscribe = () => authSub?.subscription?.unsubscribe();
-    });
+    }
 
     return () => {
       active = false;
+      if (authMeTimeoutId !== null) {
+        clearTimeout(authMeTimeoutId);
+      }
+      authMeAbort?.abort();
       authUnsubscribe?.();
       if (typeof window !== 'undefined') {
         window.removeEventListener('message', handlePopupMessage);
@@ -2659,15 +2727,20 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       setPushPermissionStatus(pushNotificationService.getPermissionStatus());
     }
 
-    if (!isSessionVerified) return;
+    if (!isSessionVerified || isLicenseAccessBlocked) return;
 
     const token =
       currentUser?.token ||
       (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
     const role = currentUser?.verifiedRole || currentUser?.role;
     const canViewSubscribers =
-      role === 'admin' || role === 'pastor' || role === 'super_admin' || role === 'creator';
-    if (!token || !canViewSubscribers) {
+      Boolean(currentUser?.is_creator) ||
+      role === 'admin' ||
+      role === 'pastor' ||
+      role === 'super_admin' ||
+      role === 'creator';
+    const hasOrgScope = Boolean(currentUser?.organization_id || currentUser?.tenant_id);
+    if (!token || !canViewSubscribers || !hasOrgScope) {
       return;
     }
 
@@ -2675,7 +2748,8 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       headers: getAuthHeaders(),
     })
       .then((res) => {
-        if (handleUnauthorizedSession(res.status)) return null;
+        if (handleUnauthorizedSession(res.status, undefined, token)) return null;
+        if (inspectForbiddenLicenseResponse(res)) return null;
         return res.ok ? res.json() : null;
       })
       .then((data) => {
@@ -2684,7 +2758,19 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       })
       .catch(() => {});
-  }, [isSessionVerified, currentUser?.id, currentUser?.organization_id, currentUser?.role, currentUser?.token]);
+  }, [
+    isSessionVerified,
+    isLicenseAccessBlocked,
+    currentUser?.id,
+    currentUser?.organization_id,
+    currentUser?.tenant_id,
+    currentUser?.role,
+    currentUser?.verifiedRole,
+    currentUser?.is_creator,
+    currentUser?.token,
+    handleUnauthorizedSession,
+    inspectForbiddenLicenseResponse,
+  ]);
 
   const requestPushPermission = async (): Promise<boolean> => {
     if (!pushNotificationService.isSupported()) {
@@ -4274,13 +4360,15 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const token =
       currentUser?.token ||
       (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
-    if (!token) return;
+    const hasOrgScope = Boolean(currentUser?.organization_id || currentUser?.tenant_id);
+    if (!token || !hasOrgScope || isLicenseAccessBlockedRef.current) return;
 
     try {
       const res = await fetch('/api/church-groups', {
         headers: getAuthHeaders(),
       });
-      if (handleUnauthorizedSession(res.status)) return;
+      if (handleUnauthorizedSession(res.status, undefined, token)) return;
+      if (inspectForbiddenLicenseResponse(res)) return;
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data?.groups)) {
@@ -4298,14 +4386,16 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const token =
       currentUser?.token ||
       (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
-    if (!token) return;
+    const hasOrgScope = Boolean(currentUser?.organization_id || currentUser?.tenant_id);
+    if (!token || !hasOrgScope || isLicenseAccessBlockedRef.current) return;
 
     setIsLoadingLeadershipHistory(true);
     try {
       const res = await fetch('/api/church-groups/leadership-history?limit=250', {
         headers: getAuthHeaders(),
       });
-      if (handleUnauthorizedSession(res.status)) return;
+      if (handleUnauthorizedSession(res.status, undefined, token)) return;
+      if (inspectForbiddenLicenseResponse(res)) return;
       if (!res.ok) return;
       const data = await res.json();
       if (Array.isArray(data?.history)) {
@@ -5024,10 +5114,12 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const token =
       currentUser?.token ||
       (typeof window !== 'undefined' ? localStorage.getItem('ekklesphere_token') : null);
-    if (!token) return;
+    const hasOrgScope = Boolean(currentUser?.organization_id || currentUser?.tenant_id);
+    if (!token || !hasOrgScope || isLicenseAccessBlockedRef.current) return;
     try {
       const res = await fetch('/api/donations', { headers: getAuthHeaders() });
-      if (handleUnauthorizedSession(res.status)) return;
+      if (handleUnauthorizedSession(res.status, undefined, token)) return;
+      if (inspectForbiddenLicenseResponse(res)) return;
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
         if (Array.isArray(data?.donations)) {
@@ -6778,6 +6870,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       currentUser,
       isSessionVerified,
       isVerifyingSession,
+      isLicenseAccessBlocked,
       handleUnauthorizedSession,
       setCurrentUser,
       login,
@@ -6969,6 +7062,7 @@ export const EkklesphereProvider: React.FC<{ children: React.ReactNode }> = ({ c
       currentUser,
       isSessionVerified,
       isVerifyingSession,
+      isLicenseAccessBlocked,
       effectiveSessionTimeoutMinutes,
       sessionWarningSecondsLeft,
       sessionExpiredNotice,

@@ -3763,6 +3763,10 @@ var PlatformStore = class {
     this.gatewaySecretsByOrg = /* @__PURE__ */ new Map();
     this.arkeselPurchasesByOrg = /* @__PURE__ */ new Map();
     this.platformGatewaySecrets = {};
+    this.plansCache = null;
+    this.orgCoreCache = /* @__PURE__ */ new Map();
+    this.licenseEvalCache = /* @__PURE__ */ new Map();
+    this.latestLicenseCache = /* @__PURE__ */ new Map();
     this.createOrganization = this.createOrganisation.bind(this);
     this.getOrganizationById = this.getOrganisationById.bind(this);
     this.listOrganizations = this.listOrganisations.bind(this);
@@ -3778,6 +3782,19 @@ var PlatformStore = class {
     if (this.isTestRuntime) {
       this.seedBaselineState();
     }
+  }
+  invalidateLicenseCache(organizationId) {
+    if (!organizationId) {
+      this.plansCache = null;
+      this.orgCoreCache.clear();
+      this.licenseEvalCache.clear();
+      this.latestLicenseCache.clear();
+      return;
+    }
+    const orgId = organizationId.toLowerCase();
+    this.orgCoreCache.delete(orgId);
+    this.licenseEvalCache.delete(orgId);
+    this.latestLicenseCache.delete(orgId);
   }
   get activeSupabase() {
     return this.customSupabaseClientOverride || this.supabase;
@@ -3864,6 +3881,7 @@ var PlatformStore = class {
     this.userCredentials.clear();
     this.tempPasswordByCredId.clear();
     this.gatewaySecretsByOrg.clear();
+    this.platformGatewaySecrets = {};
     this.arkeselPurchasesByOrg.clear();
     this.customSupabaseClientOverride = null;
     this.useSupabaseOverrideForAllTables = false;
@@ -4091,7 +4109,7 @@ var PlatformStore = class {
   // ===========================================================================
   async verifySupabaseAccessToken(accessToken) {
     const cleanToken2 = typeof accessToken === "string" ? accessToken.trim() : "";
-    if (!cleanToken2 || cleanToken2.split(".").length !== 3) {
+    if (!cleanToken2 || !this.isTestRuntime && cleanToken2.split(".").length !== 3) {
       return null;
     }
     const VERIFY_TIMEOUT_MS = 5e3;
@@ -4192,7 +4210,7 @@ var PlatformStore = class {
       if (fallbackMembership.name) resolvedName = fallbackMembership.name;
     }
     if (!isCreator && resolvedOrgId) {
-      const org = await this.getOrganisationById(resolvedOrgId);
+      const org = await this.getOrganisationCoreRow(resolvedOrgId);
       if (org && (org.status === "suspended" || org.status === "archived")) {
         return null;
       }
@@ -6156,12 +6174,31 @@ var PlatformStore = class {
   // ===========================================================================
   async evaluateOrganizationLicense(organizationId) {
     const orgId = organizationId.toLowerCase();
-    const org = await this.getOrganisationById(orgId);
-    const license = await this.getLatestLicenseForOrg(orgId);
-    const seatsUsed = await this.getMemberCountForOrg(orgId);
-    const sitesUsed = (await this.getSitesForOrg(orgId)).filter((s) => s.active).length;
+    if (this.supabase) {
+      const cached = this.licenseEvalCache.get(orgId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+    }
+    const [orgCore, license, seatsUsed, sites] = await Promise.all([
+      this.getOrganisationCoreRow(orgId),
+      this.getLatestLicenseForOrg(orgId),
+      this.getMemberCountForOrg(orgId),
+      this.getSitesForOrg(orgId)
+    ]);
+    const orgStatus = orgCore?.status;
+    const sitesUsed = sites.filter((s) => s.active).length;
+    const finalize = (result) => {
+      if (this.supabase) {
+        this.licenseEvalCache.set(orgId, {
+          data: result,
+          expiresAt: Date.now() + 1e4
+        });
+      }
+      return result;
+    };
     if (!license) {
-      return {
+      return finalize({
         allowed: false,
         code: "LICENSE_MISSING",
         httpStatus: 403,
@@ -6179,15 +6216,15 @@ var PlatformStore = class {
         daysRemaining: null,
         graceDaysRemaining: null,
         message: "Access blocked: No valid Ekklesphere license exists for this organisation."
-      };
+      });
     }
     const plan = await this.getPlan(license.tier) || DEFAULT_PLANS.grace_starter;
     const overrides = license.overrides || {};
     const seatsLimit = overrides.seatsLimit ?? license.seatsLimit ?? plan.seatsLimit;
     const sitesLimit = overrides.sitesLimit ?? license.sitesLimit ?? plan.sitesLimit;
     const monthlyCheckinsLimit = overrides.monthlyCheckinsLimit ?? license.monthlyCheckinsLimit ?? plan.monthlyCheckinsLimit;
-    if (org?.status === "suspended" || license.status === "suspended") {
-      return {
+    if (orgStatus === "suspended" || license.status === "suspended") {
+      return finalize({
         allowed: false,
         code: "LICENSE_SUSPENDED",
         httpStatus: 403,
@@ -6206,10 +6243,10 @@ var PlatformStore = class {
         daysRemaining: 0,
         graceDaysRemaining: 0,
         message: "Organisation subscription is currently suspended. Contact platform support."
-      };
+      });
     }
     if (license.status === "revoked") {
-      return {
+      return finalize({
         allowed: false,
         code: "LICENSE_REVOKED",
         httpStatus: 403,
@@ -6228,7 +6265,7 @@ var PlatformStore = class {
         daysRemaining: 0,
         graceDaysRemaining: 0,
         message: "License has been revoked by the platform owner."
-      };
+      });
     }
     const nowMs = Date.now();
     const expiresDt = new Date(
@@ -6242,7 +6279,7 @@ var PlatformStore = class {
     if (nowMs > expiresMs) {
       if (nowMs <= graceEndsMs && license.status !== "expired") {
         const graceDaysRemaining = Math.max(1, Math.ceil((graceEndsMs - nowMs) / DAY_MS));
-        return {
+        return finalize({
           allowed: true,
           code: "LICENSE_GRACE_PERIOD",
           httpStatus: 200,
@@ -6261,9 +6298,9 @@ var PlatformStore = class {
           daysRemaining: 0,
           graceDaysRemaining,
           message: `License expired; operating within ${graceDaysRemaining}-day renewal grace period.`
-        };
+        });
       }
-      return {
+      return finalize({
         allowed: false,
         code: "LICENSE_EXPIRED",
         httpStatus: 402,
@@ -6282,11 +6319,11 @@ var PlatformStore = class {
         daysRemaining: 0,
         graceDaysRemaining: 0,
         message: "License and 7-day grace period have expired. Please renew to restore access."
-      };
+      });
     }
     const daysRemaining = Math.max(0, Math.ceil((expiresMs - nowMs) / DAY_MS));
     const effectiveStatus = license.status === "trial" ? "trial" : "active";
-    return {
+    return finalize({
       allowed: true,
       code: effectiveStatus === "trial" ? "LICENSE_TRIAL" : "LICENSE_OK",
       httpStatus: 200,
@@ -6305,7 +6342,7 @@ var PlatformStore = class {
       daysRemaining,
       graceDaysRemaining: GRACE_PERIOD_DAYS,
       message: effectiveStatus === "trial" ? `14-day onboarding trial active (${daysRemaining} day(s) remaining).` : "License active and in good standing."
-    };
+    });
   }
   // ===========================================================================
   // TENANT OPERATIONAL METHODS (Sites, Premise, Check-ins, Raw Events, Members, Events, Push)
@@ -7199,8 +7236,10 @@ var PlatformStore = class {
     const orgId = (organizationId || "").trim().toLowerCase();
     const row = orgId ? await this.readEncryptedGatewayRow(orgId) : {};
     const tenantArkesel = unsealTenantSecret(row.arkeselApiKeyEnc);
+    const platformRow = tenantArkesel ? null : await this.readPlatformGatewaySecretsRow().catch(() => null);
+    const platformSavedArkesel = platformRow ? unsealTenantSecret(platformRow.arkeselApiKeyEnc) : "";
     const envArkesel = (process.env.ARKESEL_API_KEY || "").trim();
-    const arkeselSource = tenantArkesel ? "tenant" : envArkesel ? "platform_env" : "none";
+    const arkeselSource = tenantArkesel ? "tenant" : platformSavedArkesel ? "platform_saved" : envArkesel ? "platform_env" : "none";
     const tenantResend = unsealTenantSecret(row.resendApiKeyEnc);
     const envResend = (process.env.RESEND_API_KEY || "").trim();
     const resendSource = tenantResend ? "tenant" : envResend ? "platform_env" : "none";
@@ -7214,7 +7253,8 @@ var PlatformStore = class {
     return {
       arkeselConfigured: arkeselSource !== "none",
       arkeselSource,
-      arkeselKeyMasked: tenantArkesel ? row.arkeselApiKeyMasked || maskSecretTail(tenantArkesel) : envArkesel ? maskSecretTail(envArkesel) : null,
+      // Never leak the Creator's saved platform Arkesel key tail to church tenants.
+      arkeselKeyMasked: tenantArkesel ? row.arkeselApiKeyMasked || maskSecretTail(tenantArkesel) : arkeselSource === "platform_saved" ? null : envArkesel ? maskSecretTail(envArkesel) : null,
       resendConfigured: resendSource !== "none",
       resendSource,
       resendKeyMasked: tenantResend ? row.resendApiKeyMasked || maskSecretTail(tenantResend) : envResend ? maskSecretTail(envResend) : null,
@@ -7235,6 +7275,11 @@ var PlatformStore = class {
       if (tenantKey) {
         return { apiKey: tenantKey, source: "tenant" };
       }
+    }
+    const platformRow = await this.readPlatformGatewaySecretsRow().catch(() => null);
+    const savedPlatformKey = platformRow ? unsealTenantSecret(platformRow.arkeselApiKeyEnc) : "";
+    if (savedPlatformKey) {
+      return { apiKey: savedPlatformKey, source: "platform_saved" };
     }
     const envKey = (process.env.ARKESEL_API_KEY || "").trim();
     if (envKey) {
@@ -7791,13 +7836,14 @@ var PlatformStore = class {
       this.listArkeselPurchases(orgId).catch(() => [])
     ]);
     const defaultSenderId = (settingsRes?.settings?.smsSenderId || process.env.ARKESEL_SENDER_ID || "EKKLESPHERE").trim().toUpperCase().slice(0, 11);
-    const [balanceRes, historyRes] = resolvedArkesel.apiKey ? await Promise.all([
+    const canFetchDirectArkeselTelemetry = Boolean(resolvedArkesel.apiKey) && resolvedArkesel.source !== "platform_saved";
+    const [balanceRes, historyRes] = canFetchDirectArkeselTelemetry ? await Promise.all([
       fetchArkeselBalanceDetails({ apiKey: resolvedArkesel.apiKey }),
       fetchArkeselSmsHistory({ apiKey: resolvedArkesel.apiKey, limit: 40 })
     ]) : [
       {
         ok: false,
-        configured: false,
+        configured: Boolean(resolvedArkesel.apiKey),
         smsCredits: null,
         mainBalance: null,
         currency: settingsRes?.settings?.currency || "GHS",
@@ -10003,16 +10049,42 @@ var PlatformStore = class {
       onboardingCredentials
     };
   }
-  async getMemberProfileForSession(organizationId, userId, email) {
+  async getMemberProfileForSession(organizationId, userId, email, options) {
     const orgId = organizationId.toLowerCase();
     const cleanEmail = (email || "").trim().toLowerCase();
+    const sb = this.operationalSupabase;
+    let credentialMemberId = options?.prefetchedCredentialMemberId;
+    if (!options?.skipCredentialLookup && credentialMemberId === void 0) {
+      const cred = await this.findCredentialByContactOrMember({
+        memberId: userId,
+        email: cleanEmail || void 0
+      });
+      credentialMemberId = cred?.memberId || null;
+    }
+    if (sb) {
+      const orFilters = [];
+      if (userId && UUID_REGEX2.test(userId)) {
+        orFilters.push(`id.eq.${userId}`, `user_id.eq.${userId}`);
+      }
+      if (credentialMemberId && UUID_REGEX2.test(credentialMemberId)) {
+        orFilters.push(`id.eq.${credentialMemberId}`);
+      }
+      if (cleanEmail) {
+        orFilters.push(`email.ilike.${cleanEmail}`);
+      }
+      if (orFilters.length > 0) {
+        const { data: row, error } = await sb.from("members").select("*").eq("organization_id", orgId).or(orFilters.join(",")).limit(1).maybeSingle();
+        if (!error && row) {
+          return this.mapSupabaseMemberRow(orgId, row);
+        }
+        if (!error && !row) {
+          return null;
+        }
+      }
+    }
     const list = await this.getMembers(orgId);
-    const cred = await this.findCredentialByContactOrMember({
-      memberId: userId,
-      email: cleanEmail || void 0
-    });
     const matched = list.find(
-      (m) => m.id === userId || cred?.memberId && m.id === cred.memberId || cleanEmail && String(m.email || "").toLowerCase() === cleanEmail
+      (m) => m.id === userId || credentialMemberId && m.id === credentialMemberId || cleanEmail && String(m.email || "").toLowerCase() === cleanEmail
     );
     return matched || null;
   }
@@ -10886,29 +10958,31 @@ var PlatformStore = class {
   async listPlans() {
     this.assertDatabaseAvailable();
     if (this.supabase) {
+      if (this.plansCache && this.plansCache.expiresAt > Date.now()) {
+        return this.plansCache.data;
+      }
       const { data, error } = await this.supabase.from("plans").select("*").order("annual_cost_usd", { ascending: true });
       if (error) {
         throw new Error(`Failed to fetch plans from Supabase: ${error.message}`);
       }
-      if (Array.isArray(data)) {
-        return data.map((row) => ({
-          id: row.id,
-          name: String(row.name),
-          description: String(row.description || ""),
-          monthlyCostUSD: Number(row.monthly_cost_usd),
-          annualCostUSD: Number(row.annual_cost_usd),
-          seatsLimit: Number(row.seats_limit),
-          sitesLimit: Number(row.sites_limit),
-          monthlyCheckinsLimit: Number(row.monthly_checkins_limit),
-          featureFlags: {
-            ...DEFAULT_PLANS[row.id]?.featureFlags,
-            ...row.feature_flags || {}
-          },
-          isActive: Boolean(row.is_active ?? true),
-          updatedAt: String(row.updated_at || (/* @__PURE__ */ new Date()).toISOString())
-        }));
-      }
-      return [];
+      const mapped = Array.isArray(data) ? data.map((row) => ({
+        id: row.id,
+        name: String(row.name),
+        description: String(row.description || ""),
+        monthlyCostUSD: Number(row.monthly_cost_usd),
+        annualCostUSD: Number(row.annual_cost_usd),
+        seatsLimit: Number(row.seats_limit),
+        sitesLimit: Number(row.sites_limit),
+        monthlyCheckinsLimit: Number(row.monthly_checkins_limit),
+        featureFlags: {
+          ...DEFAULT_PLANS[row.id]?.featureFlags,
+          ...row.feature_flags || {}
+        },
+        isActive: Boolean(row.is_active ?? true),
+        updatedAt: String(row.updated_at || (/* @__PURE__ */ new Date()).toISOString())
+      })) : [];
+      this.plansCache = { data: mapped, expiresAt: Date.now() + 6e4 };
+      return mapped;
     }
     return Array.from(this.plans.values());
   }
@@ -10945,9 +11019,11 @@ var PlatformStore = class {
       if (error) {
         throw new Error(`Failed to update plan in Supabase: ${error.message}`);
       }
+      this.invalidateLicenseCache();
       return merged;
     }
     this.plans.set(planId, merged);
+    this.invalidateLicenseCache();
     return merged;
   }
   async listOrganisations(filters) {
@@ -11050,11 +11126,110 @@ var PlatformStore = class {
       return true;
     });
   }
+  async getOrganisationCoreRow(organizationId) {
+    this.assertDatabaseAvailable();
+    const orgId = organizationId.toLowerCase();
+    if (this.supabase) {
+      const cached = this.orgCoreCache.get(orgId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+      const { data: row, error } = await this.supabase.from("organizations").select("*").eq("id", orgId).maybeSingle();
+      if (error) {
+        throw new Error(`Failed to load organisation from Supabase: ${error.message}`);
+      }
+      const normalized = row ? { ...row, id: String(row.id).toLowerCase() } : null;
+      this.orgCoreCache.set(orgId, { data: normalized, expiresAt: Date.now() + 15e3 });
+      return normalized;
+    }
+    const memOrg = this.orgs.get(orgId);
+    if (!memOrg) return null;
+    return {
+      id: memOrg.id,
+      name: memOrg.name,
+      slug: memOrg.slug,
+      city: memOrg.city,
+      status: memOrg.status,
+      settings: {
+        session_timeout_minutes: this.systemSettingsByOrg.get(orgId)?.sessionTimeoutMinutes
+      }
+    };
+  }
   async getOrganisationById(organizationId) {
     this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    const list = await this.listOrganisations();
-    return list.find((o) => o.id === orgId) || null;
+    if (this.supabase) {
+      const [row, lic2, memberCount2, sites2] = await Promise.all([
+        this.getOrganisationCoreRow(orgId),
+        this.getLatestLicenseForOrg(orgId),
+        this.getMemberCountForOrg(orgId),
+        this.getSitesForOrg(orgId)
+      ]);
+      if (!row) return null;
+      const plan2 = DEFAULT_PLANS[lic2?.tier || "grace_starter"];
+      const settings = row.settings && typeof row.settings === "object" ? row.settings : {};
+      return {
+        id: orgId,
+        name: String(row.name),
+        slug: String(row.slug),
+        logoUrl: row.logo_url ? String(row.logo_url) : settings.church_logo_url ? String(settings.church_logo_url) : void 0,
+        orgType: settings.org_type || row.org_type || "church",
+        campusCode: settings.campus_code || row.campus_code || String(row.slug).slice(0, 8).toUpperCase(),
+        city: settings.city || row.city || "Accra",
+        country: settings.country || row.country || "Ghana",
+        seniorPastor: settings.senior_pastor || row.senior_pastor || settings.contact_name || row.contact_name || "Administrator",
+        contactName: settings.contact_name || row.contact_name || "",
+        contactEmail: row.email || settings.contact_email || row.contact_email || "",
+        contactPhone: row.phone || settings.contact_phone || row.contact_phone || "",
+        status: row.status || settings.status || "trial",
+        memberCount: memberCount2,
+        maxCapacity: lic2?.overrides?.seatsLimit ?? lic2?.seatsLimit ?? plan2.seatsLimit,
+        sitesCount: sites2.length,
+        sitesLimit: lic2?.overrides?.sitesLimit ?? lic2?.sitesLimit ?? plan2.sitesLimit,
+        licenseKey: lic2?.key || "UNLICENSED",
+        licenseTier: lic2?.tier || "grace_starter",
+        licenseStatus: lic2?.status || "expired",
+        renewalDate: lic2?.expiresDate || "",
+        billingCycle: lic2?.billingCycle || "annual",
+        customDomain: row.website || settings.custom_domain || row.custom_domain || void 0,
+        geofenceRadiusMeters: Number(settings.outer_geofence_m || row.outer_geofence_m || 300),
+        geofenceConfigured: sites2.length > 0,
+        smsConfigured: Boolean(settings.sms_configured || row.sms_configured),
+        pushConfigured: Boolean(settings.push_configured || row.push_configured),
+        features: {
+          ...plan2.featureFlags,
+          ...lic2?.overrides?.features || {}
+        },
+        createdAt: String(row.created_at)
+      };
+    }
+    const org = this.orgs.get(orgId);
+    if (!org) return null;
+    const [lic, memberCount, sites] = await Promise.all([
+      this.getLatestLicenseForOrg(orgId),
+      this.getMemberCountForOrg(orgId),
+      this.getSitesForOrg(orgId)
+    ]);
+    const plan = lic && await this.getPlan(lic.tier) || DEFAULT_PLANS.grace_starter;
+    const checkins30d = this.computeOrg30dAggregateCheckins(orgId);
+    return {
+      ...org,
+      memberCount,
+      sitesCount: sites.length,
+      maxCapacity: lic?.overrides?.seatsLimit ?? lic?.seatsLimit ?? plan.seatsLimit,
+      sitesLimit: lic?.overrides?.sitesLimit ?? lic?.sitesLimit ?? plan.sitesLimit,
+      licenseKey: lic?.key || "UNLICENSED",
+      licenseTier: lic?.tier || org.licenseTier,
+      licenseStatus: lic?.status,
+      renewalDate: lic?.expiresDate || org.renewalDate,
+      billingCycle: lic?.billingCycle || org.billingCycle,
+      geofenceConfigured: sites.length > 0,
+      checkins30d,
+      features: {
+        ...plan.featureFlags,
+        ...lic?.overrides?.features || {}
+      }
+    };
   }
   async createOrganisation(params) {
     this.assertDatabaseAvailable();
@@ -11333,6 +11508,7 @@ var PlatformStore = class {
       if (updateResult.error) {
         throw new Error(`Failed to update organisation: ${updateResult.error.message}`);
       }
+      this.invalidateLicenseCache(orgId);
       const refreshed = await this.getOrganisationById(orgId);
       if (!refreshed) throw new Error("Organisation not found");
       return refreshed;
@@ -11345,6 +11521,7 @@ var PlatformStore = class {
       customDomain: updates.customDomain === null ? void 0 : updates.customDomain ?? existing.customDomain
     };
     this.orgs.set(orgId, updated);
+    this.invalidateLicenseCache(orgId);
     return await this.getOrganisationById(orgId);
   }
   async revokeOrganisation(organizationId, reason) {
@@ -11432,6 +11609,7 @@ var PlatformStore = class {
         });
       }
     }
+    this.invalidateLicenseCache(orgId);
     const refreshedOrg = await this.getOrganisationById(orgId);
     const refreshedLic = await this.getLatestLicenseForOrg(orgId);
     return {
@@ -11537,6 +11715,7 @@ var PlatformStore = class {
         }
       }
     }
+    this.invalidateLicenseCache(orgId);
     this.orgs.delete(orgId);
     for (const [licId, lic] of this.licenses.entries()) {
       if ((lic.organizationId || lic.tenantId).toLowerCase() === orgId) {
@@ -11652,9 +11831,64 @@ var PlatformStore = class {
     return result;
   }
   async getLatestLicenseForOrg(organizationId) {
+    this.assertDatabaseAvailable();
     const orgId = organizationId.toLowerCase();
-    const all = await this.listLicenses();
-    return all.find((l) => (l.organizationId || l.tenantId).toLowerCase() === orgId) || null;
+    if (this.supabase) {
+      const cached = this.latestLicenseCache.get(orgId);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.data;
+      }
+      let row = null;
+      let query = await this.supabase.from("licenses").select("*").eq("organization_id", orgId).order("created_at", { ascending: false }).limit(1).maybeSingle();
+      if (query.error && /column .* does not exist|Could not find the '[^']+' column|schema cache/i.test(
+        query.error.message || ""
+      )) {
+        query = await this.supabase.from("licenses").select("*").eq("tenant_id", orgId).order("created_at", { ascending: false }).limit(1).maybeSingle();
+      }
+      if (query.error) {
+        throw new Error(`Failed to fetch licence from Supabase: ${query.error.message}`);
+      }
+      row = query.data;
+      let mapped = null;
+      if (row) {
+        const tier = row.tier || row.plan_id || "grace_starter";
+        const plan = DEFAULT_PLANS[tier] || DEFAULT_PLANS.grace_starter;
+        const overrides = row.overrides || {};
+        const rawGrace = row.grace_ends_at || row.grace_ends_date || null;
+        const orgCore = this.orgCoreCache.get(orgId)?.data;
+        mapped = {
+          id: String(row.id),
+          key: String(row.key || row.license_key),
+          tier,
+          tenantId: orgId,
+          organizationId: orgId,
+          tenantName: String(orgCore?.name || "Organisation"),
+          seatsLimit: Number(overrides.seatsLimit ?? row.seats_limit ?? plan.seatsLimit),
+          sitesLimit: Number(overrides.sitesLimit ?? plan.sitesLimit),
+          monthlyCheckinsLimit: Number(overrides.monthlyCheckinsLimit ?? plan.monthlyCheckinsLimit),
+          status: row.status || "trial",
+          issuedDate: String(row.issued_date || row.issued_at || (/* @__PURE__ */ new Date()).toISOString()).slice(0, 10),
+          expiresDate: String(row.expires_date || row.expires_at || (/* @__PURE__ */ new Date()).toISOString()).slice(0, 10),
+          graceEndsDate: rawGrace ? String(rawGrace).slice(0, 10) : null,
+          billingCycle: row.billing_cycle || "annual",
+          annualCostUSD: Number(row.annual_cost_usd ?? plan.annualCostUSD),
+          overrides,
+          notes: row.notes || void 0,
+          enabledFeatures: Array.isArray(row.enabled_features) && row.enabled_features.length > 0 ? row.enabled_features : enabledFeatureLabelsFromFlags({
+            ...plan.featureFlags,
+            ...overrides.features || {}
+          })
+        };
+      }
+      this.latestLicenseCache.set(orgId, { data: mapped, expiresAt: Date.now() + 1e4 });
+      return mapped;
+    }
+    for (const lic of this.licenses.values()) {
+      if ((lic.organizationId || lic.tenantId).toLowerCase() === orgId) {
+        return lic;
+      }
+    }
+    return null;
   }
   async issueLicense(params) {
     this.assertDatabaseAvailable();
@@ -11733,6 +11967,7 @@ var PlatformStore = class {
       if (insertResult.error || !insertResult.data) {
         throw new Error(`Failed to issue license: ${insertResult.error?.message || "Unknown error"}`);
       }
+      this.invalidateLicenseCache(orgId);
       return await this.getLatestLicenseForOrg(orgId);
     }
     for (const [existingId, existingLic] of this.licenses.entries()) {
@@ -11880,6 +12115,7 @@ var PlatformStore = class {
       } else if (actionPayload.action === "reactivate" || actionPayload.action === "renew") {
         await this.updateOrganisation(orgId, { status: "active" });
       }
+      this.invalidateLicenseCache(orgId);
       return (await this.listLicenses()).find((l) => l.id === licenseId);
     }
     const updated = {
@@ -13143,7 +13379,17 @@ var PlatformStore = class {
   async getOrganizationSessionTimeoutMinutes(organizationId) {
     if (!organizationId) return DEFAULT_IDLE_SESSION_TIMEOUT_MINUTES;
     try {
-      const res = await this.getSystemSettings(organizationId);
+      const orgId = organizationId.toLowerCase();
+      if (this.supabase) {
+        const core = await this.getOrganisationCoreRow(orgId);
+        const raw = core?.settings && typeof core.settings === "object" ? core.settings : {};
+        const value = raw.session_timeout_minutes ?? core?.session_timeout_minutes;
+        if (value !== void 0 && value !== null) {
+          return normalizeIdleTimeoutMinutes(value);
+        }
+        return DEFAULT_IDLE_SESSION_TIMEOUT_MINUTES;
+      }
+      const res = await this.getSystemSettings(orgId);
       return normalizeIdleTimeoutMinutes(res.settings.sessionTimeoutMinutes);
     } catch {
       return DEFAULT_IDLE_SESSION_TIMEOUT_MINUTES;
@@ -29931,7 +30177,7 @@ app.post(
       provider: parsed.data.provider,
       senderId,
       dispatchedAt,
-      message: liveResult?.ok ? liveResult.message : `Test SMS payload validated via ${parsed.data.provider} (Sender ID: ${senderId}).${isArkesel && !arkeselConfigured ? " Save your church Arkesel API key in SMS & Paystack Gateways to transmit live SMS." : ""}`
+      message: liveResult?.ok ? liveResult.message : `Test SMS payload validated via ${parsed.data.provider} (Sender ID: ${senderId}).${isArkesel && !arkeselConfigured ? " Configure the platform Arkesel API key or save your church Arkesel API key in SMS & Paystack Gateways to transmit live SMS." : ""}`
     });
   }
 );
@@ -33503,31 +33749,43 @@ app.post(
 );
 app.get("/api/auth/me", requireUser, enforceOrganizationScope, async (req, res) => {
   try {
-    const [credStatus, memberProfile, org] = await Promise.all([
+    const orgId = req.organizationId || void 0;
+    const [credStatus, orgCore, memberProfile, licenseEval] = await Promise.all([
       platformStore.getCredentialStatus(req.user.id, req.user.email),
-      req.organizationId ? platformStore.getMemberProfileForSession(req.organizationId, req.user.id, req.user.email) : Promise.resolve(null),
-      req.organizationId ? platformStore.getOrganisationById(req.organizationId) : Promise.resolve(null)
+      orgId ? platformStore.getOrganisationCoreRow(orgId) : Promise.resolve(null),
+      orgId ? platformStore.getMemberProfileForSession(orgId, req.user.id, req.user.email) : Promise.resolve(null),
+      orgId ? platformStore.evaluateOrganizationLicense(orgId).catch(() => null) : Promise.resolve(null)
     ]);
-    const sessionTimeoutMinutes = await platformStore.getOrganizationSessionTimeoutMinutes(
-      req.organizationId
-    );
-    const resolvedDesignation = req.user.designation || (memberProfile?.designation || memberProfile?.officerName ? String(memberProfile.designation || memberProfile.officerName).trim() : void 0) || (req.organizationId ? await platformStore.resolveUserDesignation(req.organizationId, req.user.id, req.user.email) : void 0);
+    const rawSettings = orgCore?.settings && typeof orgCore.settings === "object" ? orgCore.settings : {};
+    const rawTimeout = rawSettings.session_timeout_minutes ?? orgCore?.session_timeout_minutes;
+    const parsedTimeout = Number(rawTimeout);
+    const sessionTimeoutMinutes = rawTimeout !== void 0 && rawTimeout !== null && Number.isFinite(parsedTimeout) ? parsedTimeout <= 0 ? 0 : Math.max(1, Math.min(480, Math.round(parsedTimeout))) : 30;
+    const resolvedDesignation = req.user.designation || (memberProfile?.designation || memberProfile?.officerName ? String(memberProfile.designation || memberProfile.officerName).trim() : void 0);
+    const orgName = orgCore?.name ? String(orgCore.name) : void 0;
+    const orgCity = rawSettings.city || orgCore?.city || "Accra";
     return res.status(200).json({
       user: {
         ...req.user,
         ...resolvedDesignation ? { designation: resolvedDesignation } : {},
-        organizationName: org?.name || void 0,
+        organizationName: orgName,
         avatar: memberProfile?.imageUrl || void 0,
         mustChangePassword: credStatus.mustChangePassword
       },
       memberProfile,
       organizationId: req.organizationId,
-      organizationName: org?.name || void 0,
-      organization: org ? {
-        id: org.id,
-        name: org.name,
-        slug: org.slug,
-        city: org.city
+      organizationName: orgName,
+      organization: orgCore ? {
+        id: String(orgCore.id),
+        name: String(orgCore.name),
+        slug: String(orgCore.slug || ""),
+        city: String(orgCity)
+      } : null,
+      license: licenseEval ? {
+        allowed: licenseEval.allowed,
+        code: licenseEval.code,
+        status: licenseEval.status,
+        httpStatus: licenseEval.httpStatus,
+        message: licenseEval.message
       } : null,
       isCreator: isCreatorClaim(req.user),
       mustChangePassword: credStatus.mustChangePassword,
@@ -34628,7 +34886,7 @@ app.post(
           success: false,
           configured: false,
           error: "arkesel_not_configured",
-          message: "Arkesel API key is not configured. Save your church Arkesel API key in System Settings \u2192 Gateways first."
+          message: "Arkesel API key is not configured. Configure the platform Arkesel API key in Creator Console or save your church Arkesel API key in System Settings \u2192 Gateways first."
         });
       }
       const settings = settingsRes.settings;
