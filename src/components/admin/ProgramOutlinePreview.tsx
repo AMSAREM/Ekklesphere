@@ -399,7 +399,7 @@ export const ProgramOutlinePreview: React.FC<ProgramOutlinePreviewProps> = ({
                     src={churchLogoUrl}
                     alt={`${churchName} logo`}
                     referrerPolicy="no-referrer"
-                    className="h-12 w-auto max-w-[120px] object-contain"
+                    className="h-12 w-auto max-w-[120px] object-contain bg-transparent"
                   />
                 ) : (
                   <div

@@ -5,26 +5,6 @@ const MAX_LOGO_CACHE_ENTRIES = 200;
 const transparentLogoCache = new Map<string, string>();
 const inFlightLogoJobs = new Map<string, Promise<string | null>>();
 
-let cachedWebpAlphaSupport: boolean | null = null;
-
-function supportsWebpAlphaEncoding(): boolean {
-  if (cachedWebpAlphaSupport !== null) return cachedWebpAlphaSupport;
-  if (typeof document === 'undefined') {
-    cachedWebpAlphaSupport = false;
-    return false;
-  }
-  try {
-    const c = document.createElement('canvas');
-    c.width = 2;
-    c.height = 2;
-    const encoded = c.toDataURL('image/webp', 0.9);
-    cachedWebpAlphaSupport = encoded.startsWith('data:image/webp');
-  } catch {
-    cachedWebpAlphaSupport = false;
-  }
-  return cachedWebpAlphaSupport;
-}
-
 function setCachedTransparentLogo(key: string, value: string): void {
   if (transparentLogoCache.has(key)) {
     transparentLogoCache.delete(key);
@@ -36,9 +16,10 @@ function setCachedTransparentLogo(key: string, value: string): void {
 }
 
 /**
- * Pure pixel-level edge flood-fill that strips uniform white/light solid backgrounds
- * from church logos while keeping interior white highlights (like crosses or text inside
- * a crest) completely intact and smoothly anti-aliasing edges.
+ * Pure pixel-level edge flood-fill that strips uniform solid exterior backgrounds
+ * (white, off-white, cream, light gray, dark/black, or flat solid color boxes)
+ * from church logos while keeping enclosed interior artwork (like crosses or text
+ * inside a crest) completely intact and smoothly anti-aliasing edges.
  * Returns true if any background pixels were made transparent.
  */
 export function removeSolidLightLogoBackground(imageData: ImageData): boolean {
@@ -61,55 +42,89 @@ export function removeSolidLightLogoBackground(imageData: ImageData): boolean {
   ];
 
   let transparentCornerCount = 0;
-  const lightSamples: Array<[number, number, number]> = [];
-
-  const isLightLowChroma = (r: number, g: number, b: number) =>
-    r >= 218 && g >= 218 && b >= 218 && Math.max(r, g, b) - Math.min(r, g, b) <= 36;
+  const opaqueCorners: Array<[number, number, number]> = [];
 
   for (const [cx, cy] of corners) {
     const idx = (cy * width + cx) * 4;
     const a = data[idx + 3];
     if (a < 245) {
       transparentCornerCount++;
-    } else if (isLightLowChroma(data[idx], data[idx + 1], data[idx + 2])) {
-      lightSamples.push([data[idx], data[idx + 1], data[idx + 2]]);
+    } else {
+      opaqueCorners.push([data[idx], data[idx + 1], data[idx + 2]]);
     }
   }
 
   // If the logo already has transparent corners, keep its original alpha untouched.
-  if (transparentCornerCount >= 3) {
+  if (transparentCornerCount >= 3 || opaqueCorners.length < 3) {
     return false;
   }
 
-  for (const [mx, my] of edgeMidpoints) {
-    const idx = (my * width + mx) * 4;
-    if (data[idx + 3] >= 245 && isLightLowChroma(data[idx], data[idx + 1], data[idx + 2])) {
-      lightSamples.push([data[idx], data[idx + 1], data[idx + 2]]);
+  const distRGB = (
+    r1: number,
+    g1: number,
+    b1: number,
+    r2: number,
+    g2: number,
+    b2: number
+  ) => Math.hypot(r1 - r2, g1 - g2, b1 - b2);
+
+  const isLightNeutral = (r: number, g: number, b: number) =>
+    r >= 170 && g >= 170 && b >= 170 && Math.max(r, g, b) - Math.min(r, g, b) <= 64;
+
+  // Find the dominant corner color cluster
+  let bestCluster: Array<[number, number, number]> = [];
+  let bestTolerance = 42;
+  let bestIsLight = false;
+
+  for (const seed of opaqueCorners) {
+    const seedLight = isLightNeutral(seed[0], seed[1], seed[2]);
+    const tol = seedLight ? 42 : 28;
+    const cluster = opaqueCorners.filter(
+      (c) => distRGB(c[0], c[1], c[2], seed[0], seed[1], seed[2]) <= tol
+    );
+    if (
+      cluster.length > bestCluster.length ||
+      (cluster.length === bestCluster.length && seedLight && !bestIsLight)
+    ) {
+      bestCluster = cluster;
+      bestTolerance = tol;
+      bestIsLight = seedLight;
     }
   }
 
-  if (lightSamples.length < 3) {
+  if (bestCluster.length < 3) {
     return false;
   }
 
-  const bgR = lightSamples.reduce((sum, s) => sum + s[0], 0) / lightSamples.length;
-  const bgG = lightSamples.reduce((sum, s) => sum + s[1], 0) / lightSamples.length;
-  const bgB = lightSamples.reduce((sum, s) => sum + s[2], 0) / lightSamples.length;
+  const seedR = bestCluster.reduce((s, c) => s + c[0], 0) / bestCluster.length;
+  const seedG = bestCluster.reduce((s, c) => s + c[1], 0) / bestCluster.length;
+  const seedB = bestCluster.reduce((s, c) => s + c[2], 0) / bestCluster.length;
+
+  const samples: Array<[number, number, number]> = [...bestCluster];
+  let matchingMidpoints = 0;
+  for (const [mx, my] of edgeMidpoints) {
+    const idx = (my * width + mx) * 4;
+    if (
+      data[idx + 3] >= 245 &&
+      distRGB(data[idx], data[idx + 1], data[idx + 2], seedR, seedG, seedB) <= bestTolerance
+    ) {
+      samples.push([data[idx], data[idx + 1], data[idx + 2]]);
+      matchingMidpoints++;
+    }
+  }
+
+  // For non-light solid backgrounds (black, navy, colored boxes), require stronger
+  // border consensus so full-bleed photos or rounded cards are never erased by mistake.
+  if (!bestIsLight && bestCluster.length < 4 && matchingMidpoints < 1) {
+    return false;
+  }
+
+  const bgR = samples.reduce((sum, s) => sum + s[0], 0) / samples.length;
+  const bgG = samples.reduce((sum, s) => sum + s[1], 0) / samples.length;
+  const bgB = samples.reduce((sum, s) => sum + s[2], 0) / samples.length;
 
   const colorDist = (r: number, g: number, b: number) =>
     Math.hypot(r - bgR, g - bgG, b - bgB);
-
-  let matchingCorners = 0;
-  for (const [cx, cy] of corners) {
-    const idx = (cy * width + cx) * 4;
-    const a = data[idx + 3];
-    if (a < 245 || colorDist(data[idx], data[idx + 1], data[idx + 2]) <= 42) {
-      matchingCorners++;
-    }
-  }
-  if (matchingCorners < 3) {
-    return false;
-  }
 
   const totalPixels = width * height;
   const visited = new Uint8Array(totalPixels);
@@ -117,9 +132,9 @@ export function removeSolidLightLogoBackground(imageData: ImageData): boolean {
   let head = 0;
   let tail = 0;
 
-  const FLOOD_CORE_TOLERANCE = 34;
-  const HARD_TRANSPARENT_DIST = 26;
-  const SOFT_FRINGE_DIST = 58;
+  const FLOOD_CORE_TOLERANCE = bestIsLight ? 36 : 30;
+  const HARD_TRANSPARENT_DIST = bestIsLight ? 26 : 22;
+  const SOFT_FRINGE_DIST = bestIsLight ? 60 : 48;
 
   const tryEnqueue = (pixelIndex: number) => {
     if (visited[pixelIndex]) return;
@@ -144,21 +159,17 @@ export function removeSolidLightLogoBackground(imageData: ImageData): boolean {
     return false;
   }
 
-  let clearedCount = 0;
+  // Work on a lightweight alpha/visited pass first so we can bail out safely
+  // if the image is a completely uniform solid rectangle with no foreground mark.
+  let fullyClearedCount = 0;
 
   while (head < tail) {
     const curr = queue[head++];
     const c4 = curr * 4;
-    const dist = colorDist(data[c4], data[c4 + 1], data[c4 + 2]);
-
     if (data[c4 + 3] > 0) {
-      if (dist <= HARD_TRANSPARENT_DIST) {
-        data[c4 + 3] = 0;
-        clearedCount++;
-      } else {
-        const factor = Math.min(1, Math.max(0, (dist - HARD_TRANSPARENT_DIST) / (SOFT_FRINGE_DIST - HARD_TRANSPARENT_DIST)));
-        data[c4 + 3] = Math.round(data[c4 + 3] * factor);
-        clearedCount++;
+      const dist = colorDist(data[c4], data[c4 + 1], data[c4 + 2]);
+      if (dist <= SOFT_FRINGE_DIST) {
+        fullyClearedCount++;
       }
     }
 
@@ -169,6 +180,31 @@ export function removeSolidLightLogoBackground(imageData: ImageData): boolean {
     if (x < width - 1) tryEnqueue(curr + 1);
     if (y > 0) tryEnqueue(curr - width);
     if (y < height - 1) tryEnqueue(curr + width);
+  }
+
+  const minCleared = Math.max(8, Math.floor(totalPixels * 0.01));
+  const maxCleared = Math.floor(totalPixels * 0.94);
+  if (fullyClearedCount < minCleared || fullyClearedCount > maxCleared) {
+    return false;
+  }
+
+  let clearedCount = 0;
+  for (let i = 0; i < totalPixels; i++) {
+    if (!visited[i]) continue;
+    const c4 = i * 4;
+    if (data[c4 + 3] === 0) continue;
+    const dist = colorDist(data[c4], data[c4 + 1], data[c4 + 2]);
+    if (dist <= HARD_TRANSPARENT_DIST) {
+      data[c4 + 3] = 0;
+      clearedCount++;
+    } else {
+      const factor = Math.min(
+        1,
+        Math.max(0, (dist - HARD_TRANSPARENT_DIST) / (SOFT_FRINGE_DIST - HARD_TRANSPARENT_DIST))
+      );
+      data[c4 + 3] = Math.round(data[c4 + 3] * factor);
+      clearedCount++;
+    }
   }
 
   // Smoothly feather the 1px fringe bordering the flooded region without leaking inward
@@ -201,7 +237,7 @@ export function removeSolidLightLogoBackground(imageData: ImageData): boolean {
     }
   }
 
-  return clearedCount >= Math.max(8, Math.floor(totalPixels * 0.01));
+  return clearedCount >= minCleared;
 }
 
 /**
@@ -296,8 +332,7 @@ async function processLogoUrlToTransparent(src: string): Promise<string | null> 
     return src;
   }
 
-  const mimeType = supportsWebpAlphaEncoding() ? 'image/webp' : 'image/png';
-  const transparentUrl = canvas.toDataURL(mimeType, 0.92);
+  const transparentUrl = canvas.toDataURL('image/png');
   setCachedTransparentLogo(src, transparentUrl);
   return transparentUrl;
 }

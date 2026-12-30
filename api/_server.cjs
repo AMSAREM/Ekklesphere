@@ -12872,24 +12872,31 @@ var PlatformStore = class {
       this.listOrganisations(),
       this.listUsageDaily(void 0, 90)
     ]);
-    const enrolledActiveOrgs = orgs.filter(
-      (o) => o.status === "active" && Boolean(o.name && o.name.trim())
+    const resolveDisplayStatus = (org) => {
+      if (org.licenseStatus === "expired") return "expired";
+      if (org.licenseStatus === "grace_period") return "grace_period";
+      if (org.licenseStatus === "trial" || org.status === "trial") return "trial";
+      return "active";
+    };
+    const enrolledPublicOrgs = orgs.filter(
+      (o) => (o.status === "active" || o.status === "trial") && o.licenseStatus !== "revoked" && o.licenseStatus !== "suspended" && Boolean(o.name && o.name.trim())
     );
-    const activeSitesCount = enrolledActiveOrgs.reduce((acc, o) => acc + (o.sitesCount || 0), 0);
+    const activeSitesCount = enrolledPublicOrgs.reduce((acc, o) => acc + (o.sitesCount || 0), 0);
     const totalCheckinsRecorded = usage.reduce((acc, u) => acc + (u.checkinsCount || 0), 0);
-    const activeChurches = enrolledActiveOrgs.map((o) => ({
+    const activeChurches = enrolledPublicOrgs.map((o) => ({
       id: o.id,
       name: o.name.trim(),
       slug: o.slug,
       ...o.logoUrl ? { logoUrl: o.logoUrl } : {},
       ...o.city ? { city: o.city } : {},
-      ...o.country ? { country: o.country } : {}
+      ...o.country ? { country: o.country } : {},
+      displayStatus: resolveDisplayStatus(o)
     }));
     return {
       landingConfig,
       plans: allPlans.filter((p) => p.isActive),
       liveStats: {
-        activeChurchesCount: enrolledActiveOrgs.length,
+        activeChurchesCount: enrolledPublicOrgs.length,
         activeSitesCount,
         totalCheckinsRecorded
       },
@@ -22438,7 +22445,8 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
     return { buffer, contentType };
   }
   try {
-    let pipeline = sharp(buffer, { failOn: "none" }).rotate().resize({
+    const meta = await sharp(buffer, { failOn: "none" }).metadata();
+    const pipeline = sharp(buffer, { failOn: "none" }).rotate().resize({
       width: options.width,
       height: options.width,
       fit: "inside",
@@ -22449,6 +22457,9 @@ async function optimizeProxiedImageBuffer(buffer, contentType, options) {
     if (options.preferWebp) {
       outBuffer = await pipeline.webp({ quality: options.quality, effort: 4 }).toBuffer();
       outContentType = "image/webp";
+    } else if (meta.hasAlpha) {
+      outBuffer = await pipeline.png({ compressionLevel: 8 }).toBuffer();
+      outContentType = "image/png";
     } else {
       outBuffer = await pipeline.jpeg({ quality: options.quality, mozjpeg: true }).toBuffer();
       outContentType = "image/jpeg";

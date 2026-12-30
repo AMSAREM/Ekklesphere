@@ -490,7 +490,8 @@ export async function optimizeProxiedImageBuffer(
   }
 
   try {
-    let pipeline = sharp(buffer, { failOn: 'none' }).rotate().resize({
+    const meta = await sharp(buffer, { failOn: 'none' }).metadata();
+    const pipeline = sharp(buffer, { failOn: 'none' }).rotate().resize({
       width: options.width,
       height: options.width,
       fit: 'inside',
@@ -503,6 +504,9 @@ export async function optimizeProxiedImageBuffer(
     if (options.preferWebp) {
       outBuffer = await pipeline.webp({ quality: options.quality, effort: 4 }).toBuffer();
       outContentType = 'image/webp';
+    } else if (meta.hasAlpha) {
+      outBuffer = await pipeline.png({ compressionLevel: 8 }).toBuffer();
+      outContentType = 'image/png';
     } else {
       outBuffer = await pipeline.jpeg({ quality: options.quality, mozjpeg: true }).toBuffer();
       outContentType = 'image/jpeg';

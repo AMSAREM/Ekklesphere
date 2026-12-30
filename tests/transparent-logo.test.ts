@@ -74,4 +74,75 @@ describe('Church Logo Transparent Background Extraction', () => {
     const modified = removeSolidLightLogoBackground(img);
     expect(modified).toBe(false);
   });
+
+  it('clears warm cream and light gray exterior padding while keeping interior artwork intact', () => {
+    const img = createSolidBoxLogoImageData(28, 28);
+    // Replace outer white padding with warm cream (235, 228, 212)
+    for (let y = 0; y < 28; y++) {
+      for (let x = 0; x < 28; x++) {
+        const inShield = x >= 6 && x <= 21 && y >= 6 && y <= 21;
+        if (inShield) continue;
+        const idx = (y * 28 + x) * 4;
+        img.data[idx] = 235;
+        img.data[idx + 1] = 228;
+        img.data[idx + 2] = 212;
+        img.data[idx + 3] = 255;
+      }
+    }
+
+    expect(removeSolidLightLogoBackground(img)).toBe(true);
+    expect(img.data[3]).toBe(0);
+    // Inner white emblem remains intact
+    const innerIdx = (14 * 28 + 14) * 4;
+    expect(img.data[innerIdx + 3]).toBe(255);
+  });
+
+  it('clears solid dark exterior backgrounds around a colored emblem without erasing the emblem', () => {
+    const width = 28;
+    const height = 28;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4;
+        const inEmblem = x >= 7 && x <= 20 && y >= 7 && y <= 20;
+        if (inEmblem) {
+          // Gold emblem
+          data[idx] = 200;
+          data[idx + 1] = 150;
+          data[idx + 2] = 46;
+          data[idx + 3] = 255;
+        } else {
+          // Solid black outer padding
+          data[idx] = 10;
+          data[idx + 1] = 12;
+          data[idx + 2] = 16;
+          data[idx + 3] = 255;
+        }
+      }
+    }
+    const img = { width, height, data, colorSpace: 'srgb' } as ImageData;
+    expect(removeSolidLightLogoBackground(img)).toBe(true);
+    // Outer black corner cleared
+    expect(img.data[3]).toBe(0);
+    // Gold emblem preserved opaque
+    const centerIdx = (14 * width + 14) * 4;
+    expect(img.data[centerIdx]).toBe(200);
+    expect(img.data[centerIdx + 3]).toBe(255);
+  });
+
+  it('does not erase a completely uniform solid rectangle with no foreground artwork', () => {
+    const width = 20;
+    const height = 20;
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i++) {
+      const idx = i * 4;
+      data[idx] = 255;
+      data[idx + 1] = 255;
+      data[idx + 2] = 255;
+      data[idx + 3] = 255;
+    }
+    const img = { width, height, data, colorSpace: 'srgb' } as ImageData;
+    expect(removeSolidLightLogoBackground(img)).toBe(false);
+    expect(img.data[3]).toBe(255);
+  });
 });
